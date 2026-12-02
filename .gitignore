@@ -1,0 +1,7 @@
+.codex/
+.workspace-admission-*.json
+.DS_Store
+.env
+.env.*
+*.log
+*.tmp
