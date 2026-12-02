@@ -10,7 +10,7 @@ workspace:
   agents_digest: sha256:c923cf5d7561f8ed1a6c83fbafb1c6d513226b92f622d71556cc93e2b820e202
   generator_version: 0.1.0
 assets:
-  skills_digest: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  skills_digest: sha256:5b2da805df58fa9affdea9b314114fe3a2cfaf9bb359f4701180f53600313103
   roles_digest: sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 adapter:
   name: orca-opencode
