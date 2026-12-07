@@ -1,0 +1,135 @@
+import { ECONOMY, RECIPES, WORKER_CAP_BY_LEVEL, type RecipeId } from './config.ts';
+import { apprenticeLinesAllowed, apprenticeLinesOpen } from './production.ts';
+import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
+
+/** 动作结果：失败时不修改状态，并说明缺什么 */
+export type Result = { ok: true } | { ok: false; reason: string };
+
+const ok: Result = { ok: true };
+const fail = (reason: string): Result => ({ ok: false, reason });
+
+export function workerCap(s: GameState): number {
+  return WORKER_CAP_BY_LEVEL[s.mechanicLevel] ?? 0;
+}
+
+function findLine(s: GameState, lineId: string): Line | undefined {
+  return s.lines.find((l) => l.id === lineId);
+}
+
+// ---------- 招募与欠薪 ----------
+
+/** 招募锁定原因；三种门槛分开说明 */
+export function recruitBlock(s: GameState): string | null {
+  if (s.wageDebt > 0) return `欠薪未清（${s.wageDebt} 金），请先偿还`;
+  if (s.workers >= workerCap(s)) return `人力已达上限 ${workerCap(s)}`;
+  if (s.money < ECONOMY.recruitFee) return `余额不足：招募需 ${ECONOMY.recruitFee} 金`;
+  return null;
+}
+
+export function recruit(s: GameState): Result {
+  const b = recruitBlock(s);
+  if (b) return fail(b);
+  s.money -= ECONOMY.recruitFee;
+  s.workers += 1;
+  return ok;
+}
+
+export function repayDebt(s: GameState, amount: number): Result {
+  const a = Math.floor(amount);
+  if (a <= 0) return fail('还款金额须大于 0');
+  if (s.wageDebt <= 0) return fail('没有欠薪');
+  if (a > s.wageDebt) return fail(`还款超过欠薪（${s.wageDebt} 金）`);
+  if (a > s.money) return fail(`余额不足：还款需 ${a} 金`);
+  s.money -= a;
+  s.wageDebt -= a;
+  return ok;
+}
+
+// ---------- 岗位 ----------
+
+export function setLineStaff(s: GameState, lineId: string, staff: number): Result {
+  const line = findLine(s, lineId);
+  if (!line) return fail('产线不存在');
+  const n = Math.floor(staff);
+  if (n < 0) return fail('人数不能为负');
+  if (n > 5) return fail('每条线最多 5 个工位');
+  const available = idleWorkers(s) + line.staff;
+  if (n > available) return fail(`待命人力不足：可用 ${available} 人`);
+  line.staff = n;
+  return ok;
+}
+
+export function assignCaptain(s: GameState, post: GameState['captain']): Result {
+  if (post.kind === 'line' && !findLine(s, post.lineId)) return fail('产线不存在');
+  if (post.kind !== 'contract') s.contractProgressMs = 0;
+  s.captain = post;
+  return ok;
+}
+
+export function setLineRecipe(s: GameState, lineId: string, recipe: RecipeId | null): Result {
+  const line = findLine(s, lineId);
+  if (!line) return fail('产线不存在');
+  if (line.kind === 'apprentice') return fail('专用线只能生产对应配方');
+  if (recipe && !s.learned[recipe]) return fail(`尚未学会配方：${RECIPES[recipe].name}`);
+  line.recipe = recipe;
+  return ok;
+}
+
+export function setLineActive(s: GameState, lineId: string, active: boolean): Result {
+  const line = findLine(s, lineId);
+  if (!line) return fail('产线不存在');
+  line.active = active;
+  return ok;
+}
+
+export function openApprenticeLine(s: GameState, recipe: RecipeId): Result {
+  const allowed = apprenticeLinesAllowed(s, recipe);
+  const open = apprenticeLinesOpen(s, recipe);
+  if (open >= allowed) return fail(`${RECIPES[recipe].name} 熟练度不足，专用线名额 ${allowed}`);
+  s.lines.push(makeLine(`apprentice-${recipe}-${open + 1}`, 'apprentice', recipe));
+  return ok;
+}
+
+// ---------- 黑市 ----------
+
+export function buyMaterials(s: GameState, qty: number): Result {
+  const n = Math.floor(qty);
+  if (n <= 0) return fail('数量须大于 0');
+  const cost = n * ECONOMY.materialPrice;
+  if (s.money < cost) return fail(`余额不足：需 ${cost} 金`);
+  s.money -= cost;
+  s.materials += n;
+  return ok;
+}
+
+export function buyAmmoBatch(s: GameState, recipe: RecipeId): Result {
+  const r = RECIPES[recipe];
+  if (s.money < r.buyBatchPrice) return fail(`余额不足：需 ${r.buyBatchPrice} 金`);
+  s.money -= r.buyBatchPrice;
+  s.ammo[recipe] += r.roundsPerBatch;
+  return ok;
+}
+
+export function sellAmmoBatch(s: GameState, recipe: RecipeId): Result {
+  const r = RECIPES[recipe];
+  if (s.ammo[recipe] < r.roundsPerBatch) return fail(`库存不足 ${r.roundsPerBatch} 发`);
+  s.ammo[recipe] -= r.roundsPerBatch;
+  s.money += r.sellBatchPrice;
+  return ok;
+}
+
+export function buyRecipe(s: GameState, recipe: RecipeId): Result {
+  const r = RECIPES[recipe];
+  if (s.learned[recipe]) return fail('已学会该配方');
+  if (s.money < r.recipePrice) return fail(`余额不足：需 ${r.recipePrice} 金`);
+  s.money -= r.recipePrice;
+  s.learned[recipe] = true;
+  return ok;
+}
+
+export function buyPistol(s: GameState): Result {
+  if (s.money < ECONOMY.sparePistolPrice) return fail(`余额不足：需 ${ECONOMY.sparePistolPrice} 金`);
+  s.money -= ECONOMY.sparePistolPrice;
+  s.pistols += 1;
+  return ok;
+}

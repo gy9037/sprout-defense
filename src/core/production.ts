@@ -1,0 +1,120 @@
+import { ECONOMY, PROFICIENCY_TIERS, RECIPES, type ProficiencyTier, type RecipeId } from './config.ts';
+import type { GameState, Line } from './state.ts';
+import type { Report } from './report.ts';
+
+export function tierOf(batches: number): ProficiencyTier {
+  let t = PROFICIENCY_TIERS[0]!;
+  for (const tier of PROFICIENCY_TIERS) if (batches >= tier.minBatches) t = tier;
+  return t;
+}
+
+export function speedFactor(s: GameState, recipe: RecipeId): number {
+  return 100 + tierOf(s.proficiency[recipe]).speedBonusPct;
+}
+
+/** 该线可用人手：普通制造人力 + 队长（仅当队长在此线） */
+export function linePersons(s: GameState, line: Line): number {
+  const captainHere = s.captain.kind === 'line' && s.captain.lineId === line.id ? 1 : 0;
+  return line.staff + captainHere;
+}
+
+export type StationStatus = 'empty' | 'working' | 'no-staff' | 'waiting-handoff';
+
+/** 计算某一时刻各工位的显示状态（与 stepLine 的派工规则一致：下游优先） */
+export function stationStatuses(s: GameState, line: Line): StationStatus[] {
+  let persons = linePersons(s, line);
+  const out: StationStatus[] = new Array(5).fill('empty');
+  for (let i = 4; i >= 0; i--) {
+    const b = line.stations[i];
+    if (!b) continue;
+    if (b.waitingHandoff) out[i] = 'waiting-handoff';
+    else if (persons > 0) {
+      persons--;
+      out[i] = 'working';
+    } else out[i] = 'no-staff';
+  }
+  return out;
+}
+
+export type LineBlock = null | 'inactive' | 'no-recipe' | 'not-learned' | 'no-material' | 'no-staff' | 'station-occupied';
+
+/** 新批次为何没开始（只针对领料工位） */
+export function lineStartBlock(s: GameState, line: Line): LineBlock {
+  if (!line.active) return 'inactive';
+  if (!line.recipe) return 'no-recipe';
+  if (!s.learned[line.recipe]) return 'not-learned';
+  if (line.stations[0]) return 'station-occupied';
+  if (linePersons(s, line) <= workingBatches(line)) return 'no-staff';
+  if (s.materials < RECIPES[line.recipe].materialsPerBatch) return 'no-material';
+  return null;
+}
+
+function workingBatches(line: Line): number {
+  return line.stations.filter((b) => b && !b.waitingHandoff).length;
+}
+
+/** 推进一条产线 dt 毫秒 */
+export function stepLine(s: GameState, line: Line, dt: number, report: Report): void {
+  const st = line.stations;
+
+  // 1. 处理等待移交（下游优先），每批只移交一次
+  for (let i = 3; i >= 0; i--) {
+    const b = st[i];
+    if (b && b.waitingHandoff && !st[i + 1]) {
+      st[i + 1] = { ...b, stage: i + 1, progress: 0, waitingHandoff: false };
+      st[i] = null;
+    }
+  }
+
+  // 2. 开新批：领料工位空、有空闲人手、原料足够；启动即扣料
+  if (lineStartBlock(s, line) === null && line.recipe) {
+    const r = RECIPES[line.recipe];
+    s.materials -= r.materialsPerBatch;
+    report.materialsUsed += r.materialsPerBatch;
+    st[0] = { id: s.nextBatchId++, recipe: line.recipe, stage: 0, progress: 0, waitingHandoff: false };
+  }
+
+  // 3. 派工推进（下游优先，一人只服务一个工位）
+  let persons = linePersons(s, line);
+  for (let i = 4; i >= 0; i--) {
+    const b = st[i];
+    if (!b || b.waitingHandoff || persons <= 0) continue;
+    persons--;
+    b.progress += dt * speedFactor(s, b.recipe);
+    const need = RECIPES[b.recipe].stageMs[i]! * 100;
+    if (b.progress < need) continue;
+    if (i === 4) {
+      completeBatch(s, b.recipe, report);
+      st[4] = null;
+    } else if (!st[i + 1]) {
+      // 同一人顺序推进时保留本 tick 溢出，避免加速档位因取整丢时间
+      st[i + 1] = { ...b, stage: i + 1, progress: b.progress - need };
+      st[i] = null;
+    } else {
+      b.progress = need;
+      b.waitingHandoff = true;
+    }
+  }
+}
+
+function completeBatch(s: GameState, recipe: RecipeId, report: Report): void {
+  const r = RECIPES[recipe];
+  s.ammo[recipe] += r.roundsPerBatch;
+  s.proficiency[recipe] += 1;
+  report.ammoProduced[recipe] += r.roundsPerBatch;
+  report.batchesCompleted += 1;
+  if (!s.flags.firstAmmoTaskPaid) {
+    s.flags.firstAmmoTaskPaid = true;
+    s.money += ECONOMY.firstAmmoTaskReward;
+    report.income += ECONOMY.firstAmmoTaskReward;
+    report.events.push('首次制弹任务完成：+40 金');
+  }
+}
+
+export function apprenticeLinesAllowed(s: GameState, recipe: RecipeId): number {
+  return tierOf(s.proficiency[recipe]).extraLines;
+}
+
+export function apprenticeLinesOpen(s: GameState, recipe: RecipeId): number {
+  return s.lines.filter((l) => l.kind === 'apprentice' && l.recipe === recipe).length;
+}
