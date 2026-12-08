@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "smoke:m1": "npm run build && node scripts/smoke-m1.mjs",
+    "build:standalone": "npm run build && node scripts/make-standalone.mjs",
+    "smoke:m1": "npm run build:standalone && node scripts/smoke-m1.mjs",
     "test": "node --test \"tests/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },

@@ -17,7 +17,9 @@ header.bar { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; pad
 header.bar b { color: var(--accent); }
 header.bar .debt { color: var(--warn); }
 nav.tabs { display: flex; gap: 6px; margin: 12px 0; }
-nav.tabs button.on { background: var(--accent); color: #1b1d1a; }
+button.on { background: var(--accent); color: #1b1d1a; }
+section.panel.test { border-color: #6a7fb0; background: #232838; }
+.hint { margin-top: 6px; padding: 6px 10px; border-left: 3px solid var(--accent); background: #2f2c22; }
 section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
 section.panel h3 { margin: 0 0 8px; font-size: 15px; }
 button { background: #3a3e36; color: var(--text); border: 1px solid #555a4e; border-radius: 4px; padding: 5px 10px; cursor: pointer; font: inherit; }
