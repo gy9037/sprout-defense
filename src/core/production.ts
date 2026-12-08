@@ -20,7 +20,7 @@ export function linePersons(s: GameState, line: Line): number {
 
 export type StationStatus = 'empty' | 'working' | 'no-staff' | 'waiting-handoff';
 
-/** 计算某一时刻各工位的显示状态（与 progressLine 的派工规则一致：下游优先） */
+/** 计算某一时刻各工位的显示状态（与 accrueLine 的派工规则一致：下游优先） */
 export function stationStatuses(s: GameState, line: Line): StationStatus[] {
   let persons = linePersons(s, line);
   const out: StationStatus[] = new Array(5).fill('empty');
@@ -87,23 +87,47 @@ function workingStations(s: GameState, line: Line): number[] {
   return out;
 }
 
+/** 各配方在一个时间段内使用的产速（×100）。在时段开始时快照，时段内升档不影响本时段 */
+export type SpeedSnapshot = Record<RecipeId, number>;
+
+export function speedSnapshot(s: GameState): SpeedSnapshot {
+  const out = {} as SpeedSnapshot;
+  for (const r of Object.keys(RECIPES) as RecipeId[]) out[r] = speedFactor(s, r);
+  return out;
+}
+
 /** 距本线下一次工段完成的毫秒数；没有推进中的工位时为 Infinity */
-export function nextLineEventMs(s: GameState, line: Line): number {
+export function nextLineEventMs(s: GameState, line: Line, speeds: SpeedSnapshot): number {
   let next = Infinity;
   for (const i of workingStations(s, line)) {
     const b = line.stations[i]!;
     const need = RECIPES[b.recipe].stageMs[i]! * 100;
-    next = Math.min(next, Math.max(1, Math.ceil((need - b.progress) / speedFactor(s, b.recipe))));
+    next = Math.min(next, Math.max(1, Math.ceil((need - b.progress) / speeds[b.recipe])));
   }
   return next;
 }
 
-/** 推进一条产线 dt 毫秒；调用方保证 dt 不越过下一次工段完成（见 nextLineEventMs） */
-export function progressLine(s: GameState, line: Line, dt: number, report: Report): void {
-  const st = line.stations;
+/**
+ * 第一步：按时段开始时的派工与产速，给本线推进中的工位累加 dt 毫秒进度。
+ * 不结算完工；全部产线都累加完，再调用 resolveLine。
+ * 调用方保证 dt 不越过下一次工段完成（见 nextLineEventMs）。
+ */
+export function accrueLine(s: GameState, line: Line, dt: number, speeds: SpeedSnapshot): void {
   for (const i of workingStations(s, line)) {
-    const b = st[i]!;
-    b.progress += dt * speedFactor(s, b.recipe);
+    const b = line.stations[i]!;
+    b.progress += dt * speeds[b.recipe];
+  }
+}
+
+/**
+ * 第二步：结算本线已达到本段所需进度的批次（下游优先）。入库会提高熟练度，
+ * 但新的产速只在下一时段的快照中生效，不会倒算到本时段其他批次。
+ */
+export function resolveLine(s: GameState, line: Line, report: Report): void {
+  const st = line.stations;
+  for (let i = 4; i >= 0; i--) {
+    const b = st[i];
+    if (!b || b.waitingHandoff) continue;
     const need = RECIPES[b.recipe].stageMs[i]! * 100;
     if (b.progress < need) continue;
     if (i === 4) {

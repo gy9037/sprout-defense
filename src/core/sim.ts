@@ -1,7 +1,7 @@
 import { ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
-import { nextLineEventMs, progressLine, settleLine } from './production.ts';
+import { accrueLine, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
 
 function settle(s: GameState, report: Report): void {
   for (const line of s.lines) settleLine(s, line, report);
@@ -12,16 +12,20 @@ function settle(s: GameState, report: Report): void {
  * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成或工段完成中最早者，
  * 因此结果只取决于总时长，与调用如何切分（每帧、每次刷新、离线一次补算）无关。
  * 同一时刻先结产出与收入，后付工资；每个整分钟结算一次工资，区间归属唯一。
+ * 每段内产速按段首快照：全部产线先累加进度，再统一结算完工，
+ * 因此某批入库带来的升档只从下一段起生效，与产线顺序、切分方式无关。
  */
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
   let remaining = Math.max(0, Math.floor(ms));
   settle(s, report);
   while (remaining > 0) {
+    const speeds = speedSnapshot(s);
     let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
     if (s.captain.kind === 'contract') dt = Math.min(dt, ECONOMY.contractMs - s.contractProgressMs);
-    for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line));
+    for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
 
-    for (const line of s.lines) progressLine(s, line, dt, report);
+    for (const line of s.lines) accrueLine(s, line, dt, speeds);
+    for (const line of s.lines) resolveLine(s, line, report);
     stepContract(s, dt, report);
     s.clockMs += dt;
     remaining -= dt;
