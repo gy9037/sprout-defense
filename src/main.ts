@@ -25,19 +25,6 @@ let toast = '';
 let toastTimer = 0;
 let offlineReport: Report | null = null;
 
-// ---------- 启动 ----------
-
-const loaded = loadAndSync(kv, Date.now());
-if (loaded) {
-  state = loaded.state;
-  if (loaded.report.elapsedMs >= 5_000) offlineReport = loaded.report;
-}
-
-setInterval(tick, 200);
-setInterval(() => state && save(kv, state), 5_000);
-window.addEventListener('beforeunload', () => state && save(kv, state));
-render();
-
 function tick(): void {
   if (!state) return;
   const r = syncToReal(state, Date.now());
@@ -353,3 +340,16 @@ function onClick(b: HTMLButtonElement): void {
   kv.removeItem(SAVE_KEY);
   location.reload();
 };
+
+// ---------- 启动 ----------
+
+const loaded = loadAndSync(kv, Date.now());
+if (loaded) {
+  state = loaded.state;
+  if (loaded.report.elapsedMs >= 5_000) offlineReport = loaded.report;
+}
+
+setInterval(tick, 200);
+setInterval(() => state && save(kv, state), 5_000);
+window.addEventListener('beforeunload', () => state && save(kv, state));
+render();

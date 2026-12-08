@@ -10,13 +10,12 @@
 - 验收：A01、A02、A03、A13、A14、A15、A16、A17 有自动化测试并通过；页面能手动走通注册→制弹→领奖→招人。
 - 依赖：无。
 
-### M1 进度（2026-12-08，分支 feat/m1-warehouse，未 push）
+### M1 进度（2026-12-08，分支 feat/m1-warehouse）
 
-- 已完成：规则层（8d1358f）、存档与离线对账（77fbc24）、依赖锁定（d2ff25f，用户本地安装）、仓库/招募/黑市页面与产量净收支预览（b2c3518）。
-- 已验证：`npm test` 16/16；`npm run typecheck`、`npm run build` 通过；`vite preview` 能返回页面和脚本（HTTP 200）。
-- 未验证：浏览器实际操作。执行环境里无头 Chrome 启动超时，`scripts/smoke-m1.mjs` 尚未跑过；需在本机先 `npm run build && npx vite preview --port 4173`，再运行 `node scripts/smoke-m1.mjs`。
-- 未完成：Issue 和 PR 尚未建立——执行器只有只读的 GitHub 入口（2026-12-08 查询：没有未关闭的 Issue 或 PR）；页面的手动走查。
-- 下一步：本机冒烟与手动走查通过后，push 分支，建立 M1–M4 Issue 和 M1 PR，PR 正文引用本节。
+- 规则层、存档、仓库、招募和黑市页面已实现。
+- `npm test` 通过 16 项测试。`npm run smoke:m1` 构建生产版本，自行启动本机预览和无头 Chrome，退出时关闭两者。此工作台已安装全局 Puppeteer 和 Chrome。其他浏览器可用 `CHROME_PATH` 指定。
+- 浏览器实测从新档开工、离开 31 秒再进入，首批入库 12 发、领取 40 金。立即刷新后仍为 40 金，招募一人后为 34 金。页面无脚本或控制台错误。[验收截图](previews/m1-warehouse-smoke.png)
+- 开发会话负责运行冒烟和提交任务分支。远端交付以 GitHub 的分支、Issue 与 PR 记录为准。
 
 ## M2 首探与整备
 
