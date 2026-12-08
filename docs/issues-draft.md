@@ -10,6 +10,14 @@
 - 验收：A01、A02、A03、A13、A14、A15、A16、A17 有自动化测试并通过；页面能手动走通注册→制弹→领奖→招人。
 - 依赖：无。
 
+### M1 进度（2026-12-08，分支 feat/m1-warehouse，未 push）
+
+- 已完成：规则层（8d1358f）、存档与离线对账（77fbc24）、依赖锁定（d2ff25f，用户本地安装）、仓库/招募/黑市页面与产量净收支预览（b2c3518）。
+- 已验证：`npm test` 16/16；`npm run typecheck`、`npm run build` 通过；`vite preview` 能返回页面和脚本（HTTP 200）。
+- 未验证：浏览器实际操作。执行环境里无头 Chrome 启动超时，`scripts/smoke-m1.mjs` 尚未跑过；需在本机先 `npm run build && npx vite preview --port 4173`，再运行 `node scripts/smoke-m1.mjs`。
+- 未完成：Issue 和 PR 尚未建立——执行器只有只读的 GitHub 入口（2026-12-08 查询：没有未关闭的 Issue 或 PR）；页面的手动走查。
+- 下一步：本机冒烟与手动走查通过后，push 分支，建立 M1–M4 Issue 和 M1 PR，PR 正文引用本节。
+
 ## M2 首探与整备
 
 - 目标：区域派遣与出发快照；教学残骸一次性奖励；整备台研究/部署/拆/修；步枪弹配方与制造；教学防误拆保护。
