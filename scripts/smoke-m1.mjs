@@ -103,7 +103,8 @@ try {
     await click('[data-act=captain-idle]');
     await click('[data-act=staff][data-line=base][data-d="-1"]');
     st = await states();
-    assert.equal(st.filter((x) => x === 'no-staff').length, 2, '撤人后缺人暂停：' + st);
+    // 撤人后没有工位在推进；未完成本段的批次显示缺人暂停（已完成本段的可能在等待移交）
+    assert.ok(!st.includes('working') && st.includes('no-staff'), '撤人后缺人暂停：' + st);
     const before = await page.$$eval('.bar-fg', (els) => els.map((e) => e.style.width).join());
     await ff(30000);
     const after = await page.$$eval('.bar-fg', (els) => els.map((e) => e.style.width).join());
