@@ -247,6 +247,7 @@ try {
   const pvText = (k) => page.$eval(`[data-pv="${k}"]`, (e) => e.textContent.replace(/\s+/g, ' ').trim());
   await check('调岗预览', async () => {
     await preset('A02'); // 队长＋1 人在基础线，手枪弹，余额 0，1 名在册
+    assert.equal(await page.$('.toast'), null, '载入存档不带入上一存档的提示');
     assert.match(await pvText('staff--base'), /−1 人：手枪弹 48→24 发\/分 · 净收支 −1→−1 金\/分/);
     assert.match(await pvText('captain-idle-base'), /队长回到待命：手枪弹 48→24 发\/分 · 净收支 −1→−1 金\/分/);
     assert.equal(await page.$('[data-pv="staff+-base"]'), null, '无待命人力时不显示 ＋1 预览');

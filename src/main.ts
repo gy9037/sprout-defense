@@ -95,6 +95,7 @@ function switchMode(next: Mode): void {
   mode = next;
   kv.setItem(MODE_KEY, next);
   ledger.length = 0;
+  toast = '';
   offlineReport = null;
   boot();
   render();
@@ -106,6 +107,7 @@ function loadPreset(id: string): void {
   state = p.make(Date.now());
   kv.setItem(PRESET_KEY, id);
   ledger.length = 0;
+  toast = ''; // 不把上一个存档的提示带进新存档
   ledger.unshift(`已载入测试存档 ${p.title}`);
   persist();
   tab = id === 'A13' || id === 'A14' || id === 'A17' ? 'crew' : 'warehouse';
