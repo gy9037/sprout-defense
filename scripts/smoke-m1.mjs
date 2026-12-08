@@ -202,17 +202,17 @@ try {
 
   await check('A16-等待移交', async () => {
     await preset('A16');
-    // 预设：乙批差 1 秒完成冲压，甲批检测需 6 秒。等约 2 秒（真实时间），乙批应等待移交、甲批仍在检测
-    await delay(2000);
+    // 预设：乙批差 1 秒完成装填，甲批冲压需 8 秒。等 1.5 秒（真实时间），乙批应等待移交、甲批仍在冲压
+    await delay(1500);
     let st = await states();
-    assert.deepEqual(st, ['empty', 'empty', 'waiting-handoff', 'working', 'empty'], String(st));
+    assert.deepEqual(st, ['empty', 'waiting-handoff', 'working', 'empty', 'empty'], String(st));
     await click('[data-act=staff][data-line=base][data-d="-1"]');
     st = await states();
-    assert.equal(st[2], 'waiting-handoff', '转岗后乙批仍等待移交');
-    assert.equal(st[3], 'working', '队长继续甲批');
-    await ff(5000);
+    assert.equal(st[1], 'waiting-handoff', '转岗后乙批仍等待移交');
+    assert.equal(st[2], 'working', '队长继续甲批');
+    await ff(30000);
     st = await states();
-    assert.equal(st[2], 'empty', '下游腾空后已移交');
+    assert.equal(st[1], 'empty', '下游腾空后已移交');
     await ff(60000);
     await ff(60000);
     assert.equal(await num('pistol1'), 24);

@@ -91,11 +91,14 @@ test('预设 A16：等待移交不占人，转岗后只移交一次', () => {
   const s = make('A16');
   const line = s.lines[0]!;
   advance(s, 1.1 * S);
-  assert.deepEqual(stationStatuses(s, line), ['empty', 'empty', 'waiting-handoff', 'working', 'empty']);
+  assert.deepEqual(stationStatuses(s, line), ['empty', 'waiting-handoff', 'working', 'empty', 'empty']);
   act.setLineStaff(s, 'base', 0);
   advance(s, 5 * S);
-  assert.equal(line.stations[3]?.id, 2);
-  assert.equal(line.stations[4]?.id, 1);
+  assert.equal(line.stations[1]?.waitingHandoff, true, '甲批未离开冲压前，乙批一直等待');
+  advance(s, 2.1 * S);
+  assert.equal(line.stations[2]?.id, 2, '下游腾空后乙批移交到冲压');
+  assert.equal(line.stations[3]?.id, 1);
+  assert.equal(line.stations[1], null);
   advance(s, 60 * S);
   assert.equal(s.ammo.pistol1, 24);
   assert.equal(s.proficiency.pistol1, 2);

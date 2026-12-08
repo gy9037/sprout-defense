@@ -99,7 +99,7 @@ export const PRESETS: readonly Preset[] = [
     id: 'A16',
     title: 'A16 等待移交',
     guide:
-      '甲批刚进「检测」（需 6 秒），乙批在「冲压」差 1 秒完成；队长＋1 名队员在线。约 1 秒后乙批显示「等待移交」，不占人。点「−」让队员转岗：甲批继续（队长）、乙批停在冲压。甲批进入入库后，乙批移交到检测，只移交一次。最终库存 24 发、熟练度 +2、原料不变。',
+      '甲批刚进「冲压」（需 8 秒），乙批在「装填」差 1 秒完成；队长＋1 名队员在线。约 1 秒后乙批显示「等待移交」，不占人。点「−」让队员转岗：甲批继续（队长）、乙批停在装填。甲批进入检测后，乙批移交到冲压，只移交一次。最终库存 24 发、熟练度 +2、原料不变。',
     make(now) {
       const s = base(now);
       s.workers = 1;
@@ -107,8 +107,8 @@ export const PRESETS: readonly Preset[] = [
       const line = s.lines[0]!;
       line.recipe = 'pistol1';
       line.staff = 1;
-      line.stations[3] = { id: 1, recipe: 'pistol1', stage: 3, progress: 0, waitingHandoff: false };
-      line.stations[2] = { id: 2, recipe: 'pistol1', stage: 2, progress: 7_000 * 100, waitingHandoff: false };
+      line.stations[2] = { id: 1, recipe: 'pistol1', stage: 2, progress: 0, waitingHandoff: false };
+      line.stations[1] = { id: 2, recipe: 'pistol1', stage: 1, progress: 7_000 * 100, waitingHandoff: false };
       s.nextBatchId = 3;
       s.captain = { kind: 'line', lineId: 'base' };
       return s;
