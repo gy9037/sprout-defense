@@ -96,7 +96,9 @@ try {
     await preset('A02');
     await ff(5000);
     let st = await states();
-    assert.equal(st.filter((x) => x === 'working').length, 2, '两人两批分处不同工位：' + st);
+    // 两批分处不同工位、都有人负责（推进中或已完成本段等待移交），不出现缺人
+    assert.equal(st.filter((x) => x !== 'empty').length, 2, '两批分处不同工位：' + st);
+    assert.ok(st.includes('working') && !st.includes('no-staff'), '两人时无缺人：' + st);
     assert.equal(await num('materials'), 0);
     await click('[data-act=captain-idle]');
     await click('[data-act=staff][data-line=base][data-d="-1"]');
