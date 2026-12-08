@@ -243,6 +243,24 @@ try {
     assert.ok((await states()).includes('no-staff'), '在制批次缺人暂停');
   });
 
+  // ---------- 返工①：调岗前后对比（点击前可见，点击后与预测一致） ----------
+  const pvText = (k) => page.$eval(`[data-pv="${k}"]`, (e) => e.textContent.replace(/\s+/g, ' ').trim());
+  await check('调岗预览', async () => {
+    await preset('A02'); // 队长＋1 人在基础线，手枪弹，余额 0，1 名在册
+    assert.match(await pvText('staff--base'), /−1 人：手枪弹 48→24 发\/分 · 净收支 −1→−1 金\/分/);
+    assert.match(await pvText('captain-idle-base'), /队长回到待命：手枪弹 48→24 发\/分 · 净收支 −1→−1 金\/分/);
+    assert.equal(await page.$('[data-pv="staff+-base"]'), null, '无待命人力时不显示 ＋1 预览');
+    await click('[data-act=staff][data-line=base][data-d="-1"]');
+    assert.match(await pvText('staff+-base'), /＋1 人：手枪弹 24→48 发\/分 · 净收支 −1→−1 金\/分/, '点击后变为 24，预览反向');
+    await click('[data-tab=crew]');
+    assert.match(await pvText('captain-contract'), /开始代加工：手枪弹 24→0 发\/分 · 净收支 −1→\+3 金\/分/);
+    assert.match(await pvText('recruit'), /招募 1 人：手枪弹 24→24 发\/分 · 净收支 −1→−2 金\/分/);
+    await click('[data-act=captain-contract]');
+    assert.match(await pvText('captain-idle'), /停止代加工：产量 0→0 发\/分 · 净收支 \+3→−1 金\/分/);
+    await click('[data-tab=warehouse]');
+    assert.match(await pvText('captain-line-base'), /队长停代加工、到此线：手枪弹 0→24 发\/分 · 净收支 \+3→−1 金\/分/);
+  });
+
   await check('测试存档与正式存档分离', async () => {
     await click('[data-act=mode-play]');
     // 正式存档在测试期间按真实时间照常结算工资（1 人 1 金/分），但物资与进度不受测试影响
@@ -251,6 +269,52 @@ try {
     assert.equal(await num('workers'), 1);
     const m = await num('money');
     assert.ok(m <= 34 && m >= 30, '余额只因真实时间工资减少：' + m);
+  });
+
+  // ---------- 返工③：重开、取消、普通刷新（整个脚本使用全新的无头浏览器配置，与用户本机存档隔离） ----------
+  const raw = (key) => page.evaluate((k) => localStorage.getItem(k), key);
+  await check('重开取消与刷新保档', async () => {
+    const before = JSON.parse(await raw('sprout-defense/save'));
+    assert.ok(before, '正式存档存在');
+    // 普通刷新：保档
+    await page.reload();
+    assert.equal(await num('pistol1'), 12, '刷新后仍是同一存档');
+    // 点重开后取消：保档
+    await click('[data-act=reset]');
+    assert.match(await text(), /确定清除正式存档/);
+    await click('[data-act=reset-no]');
+    assert.equal(await num('pistol1'), 12);
+    await page.reload();
+    assert.equal(await num('pistol1'), 12, '取消后刷新仍保档');
+    // 测试档里重开，不影响正式档
+    await click('[data-act=mode-test]');
+    await preset('A15');
+    await click('[data-act=reset]');
+    await click('[data-act=reset-yes]');
+    assert.equal(await raw('sprout-defense/test-save'), null, '测试档已清除');
+    await page.reload();
+    assert.equal(await raw('sprout-defense/test-save'), null, '刷新（含 beforeunload 保存）后测试档未复活');
+    await click('[data-act=mode-play]');
+    assert.equal(await num('pistol1'), 12, '正式档不受测试档重开影响');
+    // 确认重开正式档：清除后立即刷新、关闭再打开，都不能复活旧档
+    await click('[data-act=reset]');
+    await click('[data-act=reset-yes]');
+    assert.equal(await raw('sprout-defense/save'), null);
+    assert.ok(await page.$('[data-act=register]'), '回到注册页');
+    await page.reload();
+    assert.equal(await raw('sprout-defense/save'), null, '刷新后旧档未被 beforeunload 写回');
+    assert.ok(await page.$('[data-act=register]'));
+    await page.goto('about:blank');
+    await delay(5_500); // 超过 5 秒自动保存周期
+    await page.goto(url);
+    assert.equal(await raw('sprout-defense/save'), null, '关闭再打开仍为新档');
+    // 重开后新注册：从初始物资开始，旧进度不残留
+    await click('[data-act=register]');
+    assert.equal(await num('materials'), 2);
+    assert.equal(await num('pistol1'), 0);
+    assert.equal(await num('money'), 0);
+    await page.reload();
+    assert.equal(await num('materials'), 2, '新档刷新保留');
   });
 
   await page.screenshot({ path: `${shotDir}/final.png`, fullPage: true });

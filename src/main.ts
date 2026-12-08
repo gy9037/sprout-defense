@@ -1,7 +1,7 @@
 import './ui/style.css';
 import { ECONOMY, MINUTE_MS, RECIPES, STAGE_NAMES, type RecipeId } from './core/config.ts';
 import * as act from './core/actions.ts';
-import { forecast } from './core/preview.ts';
+import { forecast, previewChange, type ForecastChange } from './core/preview.ts';
 import {
   apprenticeLinesAllowed,
   apprenticeLinesOpen,
@@ -244,11 +244,13 @@ function warehouseView(s: GameState): string {
     </section>`;
 }
 
-function staffPreview(s: GameState, l: Line, delta: number): string {
-  const f = forecast(s, { staff: { lineId: l.id, staff: l.staff + delta } });
-  const r = l.recipe ?? 'pistol1';
-  return `${delta > 0 ? '＋1' : '−1'} 后约 ${f.rounds[r].toFixed(0)} 发/分`;
+/** 操作按钮旁的前后对比，点击前即可看到（PRD 第 03、09 节） */
+function pv(key: string, label: string, change: ForecastChange): string {
+  return `<div class="preview" data-pv="${key}"><b>${label}</b>：${esc(previewChange(state!, change).text)}</div>`;
 }
+
+const CAPTAIN_IDLE: ForecastChange = { captain: { kind: 'idle' } };
+const CAPTAIN_CONTRACT: ForecastChange = { captain: { kind: 'contract' } };
 
 function lineView(s: GameState, l: Line): string {
   const statuses = stationStatuses(s, l);
@@ -277,12 +279,20 @@ function lineView(s: GameState, l: Line): string {
       : `<span>${RECIPES[l.recipe!].name}（专用）</span>`;
   const f = forecast(s);
   const persons = l.staff + (captainHere ? 1 : 0);
+  const canAdd = idleWorkers(s) > 0 && l.staff < 5;
+  const toLine: ForecastChange = { captain: { kind: 'line', lineId: l.id } };
   const captainBtn =
     l.kind !== 'base'
       ? ''
       : captainHere
         ? `<button data-act="captain-idle">队长回到待命</button>`
         : `<button data-act="captain-line" data-line="${l.id}">指派队长到此线</button>`;
+  const captainPv =
+    l.kind !== 'base'
+      ? ''
+      : captainHere
+        ? pv(`captain-idle-${l.id}`, '队长回到待命', CAPTAIN_IDLE)
+        : pv(`captain-line-${l.id}`, s.captain.kind === 'contract' ? '队长停代加工、到此线' : '指派队长到此线', toLine);
   return `
     <section class="panel" data-line-panel="${l.id}">
       <h3>${l.kind === 'base' ? '基础手工线（队长提供，通用）' : '专用学徒线'} · ${esc(l.id)}</h3>
@@ -291,9 +301,15 @@ function lineView(s: GameState, l: Line): string {
         ${captainBtn}
       </div>
       <div class="row">普通人力 <b>${l.staff}</b>
-        <button data-act="staff" data-line="${l.id}" data-d="-1" ${l.staff <= 0 ? 'disabled' : ''} title="${l.staff > 0 ? staffPreview(s, l, -1) : ''}">−</button>
-        <button data-act="staff" data-line="${l.id}" data-d="1" ${idleWorkers(s) <= 0 || l.staff >= 5 ? `disabled title="${l.staff >= 5 ? '每条线最多 5 个工位' : '没有待命人力'}"` : `title="${staffPreview(s, l, 1)}"`}>＋</button>
-        <span class="muted">${l.staff > 0 ? staffPreview(s, l, -1) + '；' : ''}${idleWorkers(s) > 0 && l.staff < 5 ? staffPreview(s, l, 1) : '无待命人力可加'}（工资不变：待命也计薪）</span>
+        <button data-act="staff" data-line="${l.id}" data-d="-1" ${l.staff <= 0 ? 'disabled' : ''}>−</button>
+        <button data-act="staff" data-line="${l.id}" data-d="1" ${canAdd ? '' : 'disabled'}>＋</button>
+        <span class="muted">${canAdd ? '' : l.staff >= 5 ? '每条线最多 5 个工位' : '没有待命人力可加（去招募）'}</span>
+      </div>
+      <div class="previews">
+        ${captainPv}
+        ${canAdd ? pv(`staff+-${l.id}`, '＋1 人', { staff: { lineId: l.id, staff: l.staff + 1 } }) : ''}
+        ${l.staff > 0 ? pv(`staff--${l.id}`, '−1 人', { staff: { lineId: l.id, staff: l.staff - 1 } }) : ''}
+        <div class="muted">调普通人力只改产量；工资按在册人数计，待命也计薪，所以净收支不变。自用或未售成品不计收入。</div>
       </div>
       <div class="stations">${stations}</div>
       <div class="muted">${block && block !== 'station-occupied' ? `<span class="warn" data-k="block-${l.id}">${BLOCK_TEXT[block]}</span> · ` : ''}在岗 ${persons} 人 · 全部线预计 手枪弹 ${f.rounds.pistol1.toFixed(0)} 发/分、步枪弹 ${f.rounds.rifle1.toFixed(0)} 发/分 · 耗料 ${f.materialsPerMinute.toFixed(1)} 份/分</div>
@@ -302,8 +318,6 @@ function lineView(s: GameState, l: Line): string {
 
 function crewView(s: GameState): string {
   const block = act.recruitBlock(s);
-  const now = forecast(s);
-  const after = forecast(s, { workersDelta: 1 });
   const capPost =
     s.captain.kind === 'idle' ? '待命' : s.captain.kind === 'contract' ? '代加工' : `产线 ${s.captain.lineId}`;
   return `
@@ -322,8 +336,9 @@ function crewView(s: GameState): string {
       <h3>招募</h3>
       <div class="row">
         <button data-act="recruit" ${block ? 'disabled' : ''}>招募 1 人（${ECONOMY.recruitFee} 金）</button>
-        <span class="muted">名额 ${s.workers}/${act.workerCap(s)} · 每分钟净收支 ${now.netPerMinute} → ${after.netPerMinute}</span>
+        <span class="muted">名额 ${s.workers}/${act.workerCap(s)}</span>
       </div>
+      <div class="previews">${pv('recruit', '招募 1 人', { workersDelta: 1 })}<div class="muted">新人默认待命，计薪但不产出；到「仓库／制造」用 ＋ 派上产线。</div></div>
       ${block ? `<div class="warn" data-k="recruit-block">无法招募：${esc(block)}</div>` : ''}
     </section>
     <section class="panel">
@@ -336,10 +351,14 @@ function crewView(s: GameState): string {
     <section class="panel">
       <h3>队长</h3>
       <div class="row">当前：${capPost}
-        ${s.captain.kind === 'contract' ? `<button data-act="captain-idle">停止代加工</button> <span>本单 ${(s.contractProgressMs / 1000).toFixed(0)}/30 秒</span>` : `<button data-act="captain-contract">开始代加工</button>`}
+        ${s.captain.kind === 'contract' ? `<button data-act="captain-idle">停止代加工</button> <span>本单 ${(s.contractProgressMs / 1000).toFixed(0)}/30 秒（停止后本单进度清零）</span>` : `<button data-act="captain-contract">开始代加工</button>`}
         ${s.captain.kind === 'line' ? '<button data-act="captain-idle">队长回到待命</button>' : ''}
       </div>
-      <div class="muted">代加工：委托方供料，30 秒/单得 ${ECONOMY.contractPay} 金，不得自有成品；与队长自制互斥（开始后队长离开产线）。开始后每分钟净收支 ${forecast(s, { captain: { kind: 'contract' } }).netPerMinute}</div>
+      <div class="previews">
+        ${s.captain.kind === 'contract' ? pv('captain-idle', '停止代加工', CAPTAIN_IDLE) : pv('captain-contract', '开始代加工', CAPTAIN_CONTRACT)}
+        ${s.captain.kind === 'line' ? pv('captain-idle-crew', '队长回到待命', CAPTAIN_IDLE) : ''}
+      </div>
+      <div class="muted">代加工：委托方供料，30 秒/单得 ${ECONOMY.contractPay} 金，不得自有成品；与队长自制互斥（开始后队长离开产线）。</div>
     </section>`;
 }
 

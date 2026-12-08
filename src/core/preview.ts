@@ -51,4 +51,28 @@ export function forecast(s: GameState, change: ForecastChange = {}): Forecast {
   };
 }
 
+export interface ChangePreview {
+  before: Forecast;
+  after: Forecast;
+  /** 玩家可读的前后对比，例如「手枪弹 24→48 发/分 · 净收支 −1→−1 金/分」 */
+  text: string;
+}
+
+const fmtNet = (n: number): string => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
+
+/** 调岗、招募、队长改岗前的前后对比（PRD 第 03、09 节：操作前显示预计产量与每分钟净收支） */
+export function previewChange(s: GameState, change: ForecastChange): ChangePreview {
+  const before = forecast(s);
+  const after = forecast(s, change);
+  const parts: string[] = [];
+  for (const r of Object.keys(RECIPES) as RecipeId[]) {
+    const b = Math.round(before.rounds[r]);
+    const a = Math.round(after.rounds[r]);
+    if (b || a) parts.push(`${RECIPES[r].name.replace('一级', '')} ${b}→${a} 发/分`);
+  }
+  if (!parts.length) parts.push('产量 0→0 发/分');
+  parts.push(`净收支 ${fmtNet(before.netPerMinute)}→${fmtNet(after.netPerMinute)} 金/分`);
+  return { before, after, text: parts.join(' · ') };
+}
+
 export { linePersons };
