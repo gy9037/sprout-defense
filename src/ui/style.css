@@ -1,0 +1,43 @@
+:root {
+  --bg: #1b1d1a;
+  --panel: #262924;
+  --line: #3a3e36;
+  --text: #e6e4dc;
+  --muted: #9a9a8e;
+  --accent: #d9a441;
+  --ok: #7fb069;
+  --warn: #e07a5f;
+  font-family: system-ui, -apple-system, 'PingFang SC', sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+body { margin: 0; }
+#app { max-width: 1180px; margin: 0 auto; padding: 16px; }
+header.bar { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+header.bar b { color: var(--accent); }
+header.bar .debt { color: var(--warn); }
+nav.tabs { display: flex; gap: 6px; margin: 12px 0; }
+nav.tabs button.on { background: var(--accent); color: #1b1d1a; }
+section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
+section.panel h3 { margin: 0 0 8px; font-size: 15px; }
+button { background: #3a3e36; color: var(--text); border: 1px solid #555a4e; border-radius: 4px; padding: 5px 10px; cursor: pointer; font: inherit; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.muted { color: var(--muted); font-size: 13px; }
+.warn { color: var(--warn); }
+.ok { color: var(--ok); }
+.stations { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0; }
+.station { border: 1px solid var(--line); border-radius: 4px; padding: 6px; min-height: 56px; font-size: 13px; }
+.station .name { color: var(--muted); }
+.station.working { border-color: var(--ok); }
+.station.no-staff { border-color: var(--warn); }
+.station.waiting-handoff { border-color: var(--accent); }
+.bar-bg { height: 6px; background: #111; border-radius: 3px; margin-top: 4px; overflow: hidden; }
+.bar-fg { height: 100%; background: var(--ok); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #402a24; border: 1px solid var(--warn); padding: 8px 14px; border-radius: 6px; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; }
+.modal > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 22px; max-width: 520px; }
+input[type=number] { width: 64px; background: #111; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px; }
