@@ -16,7 +16,7 @@ TypeScript + Vite + Phaser 3（战场）+ DOM（经营页）。规则层为纯 T
 
 按 PRD 第 10 节里程碑推进。Issue 草稿见 [docs/issues-draft.md](docs/issues-draft.md)；远端 Issue、PR 和合并由项目负责人处理。
 
-- **M1 注册与仓库**：分支 `feat/m1-warehouse`，版本 `0.1.0-m1 · d545492`
+- **M1 注册与仓库**：分支 `feat/m1-warehouse`，版本 `0.1.0-m1 · ebe663e`
   - AI 自测已通过：单元测试 23/23、typecheck、build、浏览器界面验收 9/9（A01 A02 A03 A13 A14 A15 A16 A17 + 存档分离）
   - **等待用户体验**：试玩入口 [萌芽守卫-M1试玩.html](docs/previews/萌芽守卫-M1试玩.html)，步骤与记录表见 [M1 验收与试玩说明](docs/M1-验收与试玩.md)
   - 远端手续：push、Issue、PR、合并 main 待负责人处理
