@@ -20,7 +20,7 @@ export function linePersons(s: GameState, line: Line): number {
 
 export type StationStatus = 'empty' | 'working' | 'no-staff' | 'waiting-handoff';
 
-/** 计算某一时刻各工位的显示状态（与 stepLine 的派工规则一致：下游优先） */
+/** 计算某一时刻各工位的显示状态（与 progressLine 的派工规则一致：下游优先） */
 export function stationStatuses(s: GameState, line: Line): StationStatus[] {
   let persons = linePersons(s, line);
   const out: StationStatus[] = new Array(5).fill('empty');
@@ -53,11 +53,12 @@ function workingBatches(line: Line): number {
   return line.stations.filter((b) => b && !b.waitingHandoff).length;
 }
 
-/** 推进一条产线 dt 毫秒 */
-export function stepLine(s: GameState, line: Line, dt: number, report: Report): void {
+/**
+ * 同一时刻的状态整理（不消耗时间）：等待移交的批次在下游腾空时移交（下游优先，每批只移交一次），
+ * 然后在领料工位空、有空闲人手、原料足够时开新批（启动即扣料）。重复调用无副作用。
+ */
+export function settleLine(s: GameState, line: Line, report: Report): void {
   const st = line.stations;
-
-  // 1. 处理等待移交（下游优先），每批只移交一次
   for (let i = 3; i >= 0; i--) {
     const b = st[i];
     if (b && b.waitingHandoff && !st[i + 1]) {
@@ -65,21 +66,43 @@ export function stepLine(s: GameState, line: Line, dt: number, report: Report): 
       st[i] = null;
     }
   }
-
-  // 2. 开新批：领料工位空、有空闲人手、原料足够；启动即扣料
   if (lineStartBlock(s, line) === null && line.recipe) {
     const r = RECIPES[line.recipe];
     s.materials -= r.materialsPerBatch;
     report.materialsUsed += r.materialsPerBatch;
     st[0] = { id: s.nextBatchId++, recipe: line.recipe, stage: 0, progress: 0, waitingHandoff: false };
   }
+}
 
-  // 3. 派工推进（下游优先，一人只服务一个工位）
+/** 本线正在推进的工位（下游优先派人，一人只服务一个工位） */
+function workingStations(s: GameState, line: Line): number[] {
   let persons = linePersons(s, line);
-  for (let i = 4; i >= 0; i--) {
-    const b = st[i];
-    if (!b || b.waitingHandoff || persons <= 0) continue;
+  const out: number[] = [];
+  for (let i = 4; i >= 0 && persons > 0; i--) {
+    const b = line.stations[i];
+    if (!b || b.waitingHandoff) continue;
     persons--;
+    out.push(i);
+  }
+  return out;
+}
+
+/** 距本线下一次工段完成的毫秒数；没有推进中的工位时为 Infinity */
+export function nextLineEventMs(s: GameState, line: Line): number {
+  let next = Infinity;
+  for (const i of workingStations(s, line)) {
+    const b = line.stations[i]!;
+    const need = RECIPES[b.recipe].stageMs[i]! * 100;
+    next = Math.min(next, Math.max(1, Math.ceil((need - b.progress) / speedFactor(s, b.recipe))));
+  }
+  return next;
+}
+
+/** 推进一条产线 dt 毫秒；调用方保证 dt 不越过下一次工段完成（见 nextLineEventMs） */
+export function progressLine(s: GameState, line: Line, dt: number, report: Report): void {
+  const st = line.stations;
+  for (const i of workingStations(s, line)) {
+    const b = st[i]!;
     b.progress += dt * speedFactor(s, b.recipe);
     const need = RECIPES[b.recipe].stageMs[i]! * 100;
     if (b.progress < need) continue;
@@ -87,7 +110,7 @@ export function stepLine(s: GameState, line: Line, dt: number, report: Report): 
       completeBatch(s, b.recipe, report);
       st[4] = null;
     } else if (!st[i + 1]) {
-      // 同一人顺序推进时保留本 tick 溢出，避免加速档位因取整丢时间
+      // 保留不足 1ms 的溢出，避免加速档位因取整丢时间
       st[i + 1] = { ...b, stage: i + 1, progress: b.progress - need };
       st[i] = null;
     } else {

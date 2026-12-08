@@ -1,24 +1,36 @@
-import { ECONOMY, MINUTE_MS, OFFLINE_CAP_MS, TICK_MS } from './config.ts';
+import { ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
-import { stepLine } from './production.ts';
+import { nextLineEventMs, progressLine, settleLine } from './production.ts';
+
+function settle(s: GameState, report: Report): void {
+  for (const line of s.lines) settleLine(s, line, report);
+}
 
 /**
- * 推进游戏时钟。在线与离线共用：同一时刻先结产出与收入，后付工资。
- * 每个整分钟边界结算一次工资，区间归属唯一（以 clockMs 为准，不会重复）。
+ * 推进游戏时钟。在线与离线共用。
+ * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成或工段完成中最早者，
+ * 因此结果只取决于总时长，与调用如何切分（每帧、每次刷新、离线一次补算）无关。
+ * 同一时刻先结产出与收入，后付工资；每个整分钟结算一次工资，区间归属唯一。
  */
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
   let remaining = Math.max(0, Math.floor(ms));
+  settle(s, report);
   while (remaining > 0) {
-    const dt = Math.min(TICK_MS, remaining);
-    const before = s.clockMs;
-    for (const line of s.lines) stepLine(s, line, dt, report);
+    let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
+    if (s.captain.kind === 'contract') dt = Math.min(dt, ECONOMY.contractMs - s.contractProgressMs);
+    for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line));
+
+    for (const line of s.lines) progressLine(s, line, dt, report);
     stepContract(s, dt, report);
     s.clockMs += dt;
     remaining -= dt;
     report.elapsedMs += dt;
-    const minutesCrossed = Math.floor(s.clockMs / MINUTE_MS) - Math.floor(before / MINUTE_MS);
-    for (let i = 0; i < minutesCrossed; i++) payWages(s, report);
+    settle(s, report); // 本时刻的移交与开新批
+    if (s.clockMs % MINUTE_MS === 0) {
+      payWages(s, report); // 收入已在上面结清，再付工资
+      settle(s, report);
+    }
   }
   return report;
 }

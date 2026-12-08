@@ -175,10 +175,12 @@ test('A16 等待移交不占人；下游腾空只移交一次', () => {
   assert.deepEqual(stationStatuses(s, line), ['empty', 'empty', 'waiting-handoff', 'working', 'empty']);
   // 乙批工作人员转岗；甲批仍有队长
   act.setLineStaff(s, 'base', 0);
-  advance(s, 5.8 * S); // 甲批检测完成→入库段
-  assert.equal(line.stations[2]?.waitingHandoff, true, '同一 tick 内尚未移交');
-  advance(s, 0.1 * S); // 下一 tick 移交
+  advance(s, 5.7 * S); // 甲批检测还差 0.1 秒
+  assert.equal(line.stations[2]?.waitingHandoff, true, '下游未腾空前一直等待');
+  assert.equal(line.stations[3]?.id, 1);
+  advance(s, 0.1 * S); // 甲批检测完成进入入库，同一时刻乙批移交
   assert.equal(line.stations[3]?.id, 2, '下游腾空后乙批移交');
+  assert.equal(line.stations[3]?.progress, 0, '移交后从 0 计时，不带走等待时间');
   assert.equal(line.stations[4]?.id, 1);
   assert.equal(line.stations[2], null);
   advance(s, 60 * S);

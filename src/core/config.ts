@@ -1,6 +1,5 @@
 // 首测初值（PRD v1.1）。改初值需重新走通首轮资源账（PRD 第 05 节）。
 
-export const TICK_MS = 100;
 export const MINUTE_MS = 60_000;
 export const OFFLINE_CAP_MS = 8 * 60 * MINUTE_MS;
 
