@@ -2,14 +2,15 @@ import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 
-/** 版本号：package 版本 + 构建所用源码提交；工作区有未提交改动时加 +dirty */
+/** 影响游戏产物的源码路径；只改文档的提交不改变版本号，重建结果逐字节一致 */
+const SOURCE = 'src index.html vite.config.ts package.json package-lock.json';
+
+/** 版本号：package 版本 + 最近一次修改源码的提交；源码有未提交改动时加 +dirty */
 function buildId(): string {
   const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
   try {
-    const hash = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
-    const dirty = execSync('git status --porcelain -- src index.html vite.config.ts package.json', {
-      encoding: 'utf8',
-    }).trim();
+    const hash = execSync(`git log -1 --format=%h -- ${SOURCE}`, { encoding: 'utf8' }).trim();
+    const dirty = execSync(`git status --porcelain -- ${SOURCE}`, { encoding: 'utf8' }).trim();
     return `${version}-m1 · ${hash}${dirty ? '+dirty' : ''}`;
   } catch {
     return `${version}-m1`;
