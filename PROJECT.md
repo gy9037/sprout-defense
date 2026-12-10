@@ -1,4 +1,4 @@
-# 萌芽守卫（暂定）
+# 末世方舟
 
 项目 ID：sprout-defense
 负责人：user
@@ -16,9 +16,9 @@ TypeScript + Vite + Phaser 3（战场）+ DOM（经营页）。规则层为纯 T
 
 按 PRD 第 10 节里程碑推进。M1 验收单为 GitHub #3，草稿 PR #4；远端推送、PR 更新和合并由跟进者／项目负责人处理。其余里程碑草稿见 [docs/issues-draft.md](docs/issues-draft.md)。
 
-- **M1 注册与仓库**：分支 `feat/m1-warehouse`，版本 `0.1.0-m1 · 90a14ed`
+- **M1 注册与仓库**：分支 `feat/m1-warehouse`，版本 `0.1.0-m1 · f4692af`
   - AI 自测已通过：单元测试 36/36、typecheck、build、浏览器界面验收 11/11（A01 A02 A03 A13 A14 A15 A16 A17、调岗预览、存档分离、重开与刷新保档）
-  - **等待用户体验**：试玩入口 [萌芽守卫-M1试玩.html](docs/previews/萌芽守卫-M1试玩.html)，步骤与记录表见 [M1 验收与试玩说明](docs/M1-验收与试玩.md)
+  - **等待用户体验**：试玩入口 [末世方舟-M1试玩.html](docs/previews/末世方舟-M1试玩.html)，步骤与记录表见 [M1 验收与试玩说明](docs/M1-验收与试玩.md)
   - 远端：验收单 #3、草稿 PR #4，后续提交由跟进者推送并更新；合并 main 需负责人确认
 - M2 首探与整备：未开始，待 M1 用户体验通过
 - M3 占领与持续产出：未开始
