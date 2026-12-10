@@ -159,6 +159,9 @@ function registerView(): string {
       <p>城外的旧世界已经塌了，基地靠探险队从废墟里带回物资活下去。你是基地里的机械师，今天来登记自己的探险队。</p>
       <p class="muted">登记后获得：仓库、队长、一把手枪、一级手枪弹配方、2 份子弹原料。</p>
       <button data-act="register">注册探险队</button>
+      ${location.protocol === 'file:' && decodeURIComponent(location.pathname).endsWith('/末世方舟-M1试玩.html')
+        ? '<p class="muted"><a data-previous-playtest href="./萌芽守卫-M1试玩.html" style="color:inherit">从原离线文件继续旧存档</a></p>'
+        : ''}
     </section>`;
 }
 

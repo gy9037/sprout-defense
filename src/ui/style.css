@@ -12,7 +12,8 @@
   background: var(--bg);
 }
 body { margin: 0; }
-#app { max-width: 1180px; margin: 0 auto; padding: 16px; }
+.game > h1 { margin: 0 0 12px; font-size: 22px; }
+.game { max-width: 1180px; margin: 0 auto; padding: 16px; }
 header.bar { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 header.bar b { color: var(--accent); }
 header.bar .debt { color: var(--warn); }

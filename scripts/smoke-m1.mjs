@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/萌芽守卫-M1试玩.html', shotDir = 'dist/smoke'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-M1试玩.html', shotDir = 'dist/smoke'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -54,6 +54,8 @@ try {
   };
 
   await page.goto(url);
+  assert.equal(await page.title(), "末世方舟");
+  assert.equal(await page.$eval("h1", el => el.textContent.trim()), "末世方舟");
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 
