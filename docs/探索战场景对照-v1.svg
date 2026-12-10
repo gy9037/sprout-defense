@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 510" role="img" aria-labelledby="title desc">
+<title id="title">探索战 · 三种战场构图</title><desc id="desc">同一批成员和敌人分别置于横向连廊、双门作业场和环形调度场。蓝色为成员，橙色为敌人，黄色为目标位置。</desc>
+<defs>
+  <pattern id="floor" width="32" height="32" patternUnits="userSpaceOnUse"><rect width="32" height="32" fill="#465563"/><path d="M0 31.5H32M31.5 0V32" stroke="#51616e"/></pattern>
+  <pattern id="pit" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="#263440"/><path d="M0 10L10 0" stroke="#31404a"/></pattern>
+  <g id="crate"><rect x="-15" y="-9" width="32" height="26" rx="2" fill="#29343a"/><rect x="-16" y="-14" width="32" height="25" rx="2" fill="#948676" stroke="#baac95"/><path d="M-12 -10L12 7M12 -10L-12 7" stroke="#665e54" stroke-width="3"/></g>
+  <g id="unit"><ellipse cy="6" rx="12" ry="6" fill="#26343d"/><path d="M-9 7Q-11 -3 0 -4Q11 -3 9 7Z" fill="#61cae2"/><circle cy="-5" r="6" fill="#cbf4fa" stroke="#36778b" stroke-width="2"/></g>
+  <g id="enemy"><ellipse cy="6" rx="11" ry="5" fill="#29333a"/><path d="M-9 3L-10 -7L-4 -4Q0 -7 4 -4L10 -7L9 3L4 8H-4Z" fill="#f79372"/><path d="M-5 0H-2M2 0H5" stroke="#573b38" stroke-width="2"/></g>
+  <g id="goal"><path d="M-14 1L0 -6L14 1V9L0 16L-14 9Z" fill="#99743d"/><path d="M-14 1L0 -6L14 1L0 9Z" fill="#ffdd83"/><path d="M0 1V-19L12 -15L0 -10" fill="#ffdb79" stroke="#ffdb79" stroke-width="2"/></g>
+</defs>
+<rect width="960" height="510" rx="16" fill="#192631"/>
+<g font-family="system-ui,sans-serif" fill="#ecf3f5">
+<text x="24" y="39" font-size="24" font-weight="bold">探索战 / 三种战场构图</text><text x="24" y="66" fill="#aec2cb" font-size="15">同一瞬间：两名成员已部署，三名敌人接近目标。俯视草图 · v1</text>
+<g transform="translate(18 94)"><text y="21" font-size="20">A　横向装卸连廊</text>
+<rect y="39" width="296" height="245" rx="8" fill="url(#pit)"/><path d="M0 123H102V102H207V129H296V201H203V218H100V201H0Z" fill="url(#floor)" stroke="#81939d" stroke-width="4"/>
+<path d="M0 155H296" stroke="#bab292" stroke-width="2" stroke-dasharray="14 8" opacity=".65"/><use href="#crate" x="122" y="120"/><use href="#crate" x="176" y="201"/><use href="#goal" x="94" y="159"/><use href="#unit" x="58" y="177"/><use href="#unit" x="148" y="149"/><use href="#enemy" x="214" y="159"/><use href="#enemy" x="248" y="181"/><use href="#enemy" x="269" y="147"/>
+<text y="319" font-size="17">一眼看到前排与后排</text><text y="346" fill="#b9cbd2" font-size="15">右侧来敌；队员沿连廊前移或后撤。</text></g>
+<g transform="translate(332 94)"><text y="21" font-size="20">B　双门作业场</text>
+<rect y="39" width="296" height="245" rx="8" fill="url(#pit)"/><path d="M30 79H93V39H134V79H261V119H296V161H261V260H30Z" fill="url(#floor)" stroke="#81939d" stroke-width="4"/><path d="M112 52V154H250" fill="none" stroke="#a6a48c" stroke-width="2" stroke-dasharray="10 8"/><use href="#crate" x="59" y="105"/><use href="#crate" x="78" y="126"/><use href="#crate" x="220" y="223"/><use href="#goal" x="132" y="190"/><use href="#unit" x="106" y="140"/><use href="#unit" x="184" y="166"/><use href="#enemy" x="112" y="80"/><use href="#enemy" x="240" y="140"/><use href="#enemy" x="270" y="130"/>
+<text y="319" font-size="17">同时看见两条来路</text><text y="346" fill="#b9cbd2" font-size="15">上门与右门来敌；两名队员可分守。</text></g>
+<g transform="translate(646 94)"><text y="21" font-size="20">C　环形调度场</text>
+<rect y="39" width="296" height="245" rx="8" fill="url(#pit)"/><ellipse cx="148" cy="160" rx="119" ry="92" fill="url(#floor)" stroke="#81939d" stroke-width="4"/><ellipse cx="148" cy="160" rx="62" ry="43" fill="url(#pit)" stroke="#81939d" stroke-width="4"/><rect x="126" y="108" width="43" height="97" fill="url(#floor)" stroke="#81939d" stroke-width="2"/><use href="#goal" x="148" y="164"/><use href="#crate" x="172" y="93"/><use href="#crate" x="105" y="222"/><use href="#unit" x="137" y="106"/><use href="#unit" x="161" y="211"/><use href="#enemy" x="78" y="117"/><use href="#enemy" x="221" y="201"/><use href="#enemy" x="242" y="181"/>
+<text y="319" font-size="17">目标居中，两侧可以绕行</text><text y="346" fill="#b9cbd2" font-size="15">队员可守桥头，也可沿外圈支援。</text></g>
+<path d="M20 457H940" stroke="#465763"/><use href="#unit" x="36" y="483"/><text x="56" y="488">成员</text><use href="#enemy" x="146" y="483"/><text x="166" y="488">敌人</text><use href="#goal" x="258" y="481"/><text x="280" y="488">目标位置</text><text x="480" y="488" fill="#aec2cb" font-size="14">地面与道具仅用来读图，不代表已定的世界观。</text></g>
+</svg>
