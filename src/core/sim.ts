@@ -1,4 +1,5 @@
 import { ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
+import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
@@ -9,7 +10,7 @@ function settle(s: GameState, report: Report): void {
 
 /**
  * 推进游戏时钟。在线与离线共用。
- * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成或工段完成中最早者，
+ * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达或工段完成中最早者，
  * 因此结果只取决于总时长，与调用如何切分（每帧、每次刷新、离线一次补算）无关。
  * 同一时刻先结产出与收入，后付工资；每个整分钟结算一次工资，区间归属唯一。
  * 每段内产速按段首快照：全部产线先累加进度，再统一结算完工，
@@ -22,11 +23,13 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     const speeds = speedSnapshot(s);
     let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
     if (s.captain.kind === 'contract') dt = Math.min(dt, ECONOMY.contractMs - s.contractProgressMs);
+    if (s.expedition) dt = Math.min(dt, Math.max(1, s.expedition.remainingMs));
     for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
 
     for (const line of s.lines) accrueLine(s, line, dt, speeds);
     for (const line of s.lines) resolveLine(s, line, report);
     stepContract(s, dt, report);
+    stepExpedition(s, dt, report);
     s.clockMs += dt;
     remaining -= dt;
     report.elapsedMs += dt;

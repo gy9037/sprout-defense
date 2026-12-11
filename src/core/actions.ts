@@ -2,6 +2,9 @@ import { ECONOMY, RECIPES, WORKER_CAP_BY_LEVEL, type RecipeId } from './config.t
 import { apprenticeLinesAllowed, apprenticeLinesOpen } from './production.ts';
 import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
 
+export * from './workbench.ts';
+export * from './expedition.ts';
+
 /** 动作结果：失败时不修改状态，并说明缺什么 */
 export type Result = { ok: true } | { ok: false; reason: string };
 

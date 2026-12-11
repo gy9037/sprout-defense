@@ -1,9 +1,9 @@
 // 把 vite build 产物（dist/）内联为一个自包含 HTML，双击即可在浏览器打开，无需安装或终端。
-// 用法：npm run build:standalone（先构建，再写出 docs/previews/末世方舟-M1试玩.html）
+// 用法：npm run build:standalone（先构建，再写出 docs/previews/末世方舟-M2试玩.html）
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const out = process.argv[2] ?? 'docs/previews/末世方舟-M1试玩.html';
+const out = process.argv[2] ?? 'docs/previews/末世方舟-M2试玩.html';
 const dist = 'dist';
 const read = (rel) => readFileSync(join(dist, rel), 'utf8');
 let html = read('index.html');
@@ -21,8 +21,4 @@ html = html.replace('</body>', () => `<script type="module">\n${js.replaceAll('<
 
 if (/(src|href)="\.\/assets/.test(html)) throw new Error('仍有外部资源引用');
 writeFileSync(out, html);
-if (!process.argv[2]) {
-  // 原离线地址仍能读取按文件地址隔离的旧存档。
-  writeFileSync('docs/previews/萌芽守卫-M1试玩.html', html);
-}
 console.log(`已写出 ${out}（${(html.length / 1024).toFixed(1)} KB）`);

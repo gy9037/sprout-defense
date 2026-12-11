@@ -4,6 +4,7 @@ export const MINUTE_MS = 60_000;
 export const OFFLINE_CAP_MS = 8 * 60 * MINUTE_MS;
 
 export type RecipeId = 'pistol1' | 'rifle1';
+export type WeaponId = 'pistol' | 'ak47';
 
 export interface Recipe {
   id: RecipeId;
@@ -42,6 +43,18 @@ export const RECIPES: Record<RecipeId, Recipe> = {
   },
 };
 
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  ammoRecipe: RecipeId;
+  defaultRounds: number;
+}
+
+export const WEAPONS: Record<WeaponId, WeaponDef> = {
+  pistol: { id: 'pistol', name: '手枪', ammoRecipe: 'pistol1', defaultRounds: 12 },
+  ak47: { id: 'ak47', name: 'AK-47', ammoRecipe: 'rifle1', defaultRounds: 12 },
+};
+
 export interface ProficiencyTier {
   name: string;
   minBatches: number;
@@ -72,4 +85,36 @@ export const ECONOMY = {
   contractPay: 2,
   firstAmmoTaskReward: 40,
   sparePistolPrice: 12,
+} as const;
+
+export const WORKBENCH = {
+  researchMoneyCost: 4,
+  researchBlueprintCost: 1,
+  deployDevicePartsCost: 3,
+  dismantleGunPartsYield: 2,
+  repairGunPartsCost: 2,
+  repairMoneyCost: 4,
+  gunPartSellPrice: 2,
+  damagedWeaponSellPrice: 2,
+} as const;
+
+export const TUTORIAL_WRECK_LOOT = {
+  workbenchBlueprint: 1,
+  deviceParts: 3,
+  damagedTutorialAk47: 1,
+  damagedWeapons: 1,
+  materials: 3,
+} as const;
+
+export const EXPEDITION = {
+  tutorialWreckDurationMs: 10_000,
+  resourcePointYieldPerMinute: 3,
+} as const;
+
+export const MAP_TILE_IDS = {
+  ark: '1,2',
+  tutorialWreck: '2,2',
+  salvageYard: '3,2',
+  exploreNorth: '2,1',
+  exploreSouth: '3,3',
 } as const;

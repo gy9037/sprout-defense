@@ -1,5 +1,5 @@
 // 验收用测试存档。只在「测试存档」模式使用，与正式存档分开保存（PRD 第 11 节）。
-import { MINUTE_MS } from './config.ts';
+import { MINUTE_MS, TUTORIAL_WRECK_LOOT } from './config.ts';
 import { newGame, type GameState } from './state.ts';
 
 export interface Preset {
@@ -54,6 +54,70 @@ export const PRESETS: readonly Preset[] = [
       line.recipe = 'pistol1';
       line.active = true;
       s.captain = { kind: 'line', lineId: 'base' };
+      return s;
+    },
+  },
+  {
+    id: 'A04',
+    title: 'A04 招人、调岗、预览出发并正式派遣',
+    guide:
+      '余额 40 金、手枪 1、一级手枪弹 12 发、普通人力 0/3。①切到「区域图／备战」可见队长不可出征，待命不足无法出发；②切「招募／调度」招 1 人（余额 34、待命 1），若派上产线则待命 0 无法出发，调回待命后可出发；③选「教学残骸」查看出发前人数、装备、余弹与收支预览，点「正式派遣」：待命 0、出征 1，出发后快照锁定，点击增援或调回均被拒。',
+    make(now) {
+      const s = base(now);
+      s.money = 40;
+      s.ammo.pistol1 = 12;
+      s.proficiency.pistol1 = 1;
+      return s;
+    },
+  },
+  {
+    id: 'A05',
+    title: 'A05 教学残骸首探、刷新与重访',
+    guide:
+      '1 名待命队员、手枪 1、一级手枪弹 12 发、余额 30 金。①在「区域图／备战」选「教学残骸」并正式派遣；②快进 10 秒完成首探：无战斗、无控制权、不扣普通点配额，固定入库图纸 1、设备零件 3、待修 AK-47 1、待拆损坏件 1、子弹原料 3；③刷新并再次派往教学残骸，快进 10 秒后不重复发奖。',
+    make(now) {
+      const s = base(now);
+      s.money = 30;
+      s.workers = 1;
+      s.ammo.pistol1 = 12;
+      s.proficiency.pistol1 = 1;
+      return s;
+    },
+  },
+  {
+    id: 'A06',
+    title: 'A06 整备台研究部署、拆一修一与首批步枪弹',
+    guide:
+      '首探完成态：余额 34、图纸 1、设备零件 3、待修 AK-47 1、待拆损坏件 1、原料 3、普通队员 1、手枪 1、手枪弹 12。①在「黑市／整备台」研究整备台（−4 金）、部署整备台（−3 设备零件，机械师升 Ⅱ 级上限 3→5）；②拆待拆损坏件得 2 枪械零件，修教学 AK-47（−2 枪械零件 −4 金）得完好 AK-47；③黑市买一级步枪弹配方（−8 金），在「仓库／制造」用首探 3 份原料造 12 发步枪弹（45 秒）；④补招第 2 人（−6 金），切「区域图／备战」为 2 名队员分别配手枪+12 弹与 AK-47+12 弹校验通过。',
+    make(now) {
+      const s = base(now);
+      s.money = 34;
+      s.workers = 1;
+      s.ammo.pistol1 = 12;
+      s.proficiency.pistol1 = 1;
+      s.world.tutorialWreckClaimed = true;
+      s.workbenchBlueprint = TUTORIAL_WRECK_LOOT.workbenchBlueprint;
+      s.deviceParts = TUTORIAL_WRECK_LOOT.deviceParts;
+      s.damagedTutorialAk47 = TUTORIAL_WRECK_LOOT.damagedTutorialAk47;
+      s.damagedWeapons = TUTORIAL_WRECK_LOOT.damagedWeapons;
+      s.materials = TUTORIAL_WRECK_LOOT.materials;
+      return s;
+    },
+  },
+  {
+    id: 'A18',
+    title: 'A18 教学防误拆与防误卖保护',
+    guide:
+      '整备台已部署、余额 20、待修 AK-47 1、待拆损坏件 1、枪械零件 0。①尝试拆解或出售教学待修 AK-47，以及出售唯一待拆损坏件，均提示教学保护并拒绝，库存与余额不变；②拆解待拆损坏件得 2 枪械零件，再尝试出售枪械零件同样被保护拒绝；③修好 AK-47（−2 枪械零件 −4 金）解除保护后，若获得余料即可按 2 金/件正常出售。',
+    make(now) {
+      const s = base(now);
+      s.money = 20;
+      s.mechanicLevel = 2;
+      s.workbench.researched = true;
+      s.workbench.deployed = true;
+      s.world.tutorialWreckClaimed = true;
+      s.damagedTutorialAk47 = 1;
+      s.damagedWeapons = 1;
       return s;
     },
   },

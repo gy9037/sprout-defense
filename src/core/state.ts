@@ -1,4 +1,5 @@
-import { ECONOMY, RECIPES, type RecipeId } from './config.ts';
+import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
+import { createInitialWorld, type WorldState } from './world.ts';
 
 export const SAVE_VERSION = 1;
 
@@ -29,6 +30,31 @@ export interface Line {
 
 export type CaptainPost = { kind: 'idle' } | { kind: 'line'; lineId: string } | { kind: 'contract' };
 
+export interface WorkbenchState {
+  researched: boolean;
+  deployed: boolean;
+  /** 首把教学 AK-47 是否已修好；修好前开启 A18 教学防误拆/防误卖保护 */
+  firstRifleRepaired: boolean;
+}
+
+export interface SquadMemberLoadout {
+  weapon: WeaponId;
+  ammo: number;
+}
+
+export interface ActiveExpedition {
+  targetTileId: string;
+  targetName: string;
+  startedAtClockMs: number;
+  durationMs: number;
+  remainingMs: number;
+  /** 出发后锁定的快照：不可增援、修改或中途调回 */
+  snapshot: {
+    workers: number;
+    squad: SquadMemberLoadout[];
+  };
+}
+
 export interface GameState {
   version: number;
   /** 游戏时钟（ms） */
@@ -46,7 +72,7 @@ export interface GameState {
   mechanicLevel: number;
   /** 普通人力在册总数 */
   workers: number;
-  /** 出征中（战斗保护）人数，M2/M3 使用 */
+  /** 出征中（战斗保护）人数 */
   deployed: number;
   captain: CaptainPost;
   /** 代加工当前单进度（ms） */
@@ -57,6 +83,21 @@ export interface GameState {
     firstAmmoTaskPaid: boolean;
   };
   pistols: number;
+  /** 完好 AK-47 库存 */
+  rifles: number;
+  /** 整备台图纸（教学残骸固定奖励） */
+  workbenchBlueprint: number;
+  /** 设备零件（用于部署整备台，不可替代枪械零件） */
+  deviceParts: number;
+  /** 枪械零件（拆卸损坏武器获得，用于维修枪械或出售） */
+  gunParts: number;
+  /** 明确标识的教学待修 AK-47（首修前受 A18 保护） */
+  damagedTutorialAk47: number;
+  /** 待拆/常规损坏武器 */
+  damagedWeapons: number;
+  workbench: WorkbenchState;
+  world: WorldState;
+  expedition: ActiveExpedition | null;
 }
 
 export function newGame(nowRealMs: number): GameState {
@@ -79,6 +120,19 @@ export function newGame(nowRealMs: number): GameState {
     nextBatchId: 1,
     flags: { firstAmmoTaskPaid: false },
     pistols: 1,
+    rifles: 0,
+    workbenchBlueprint: 0,
+    deviceParts: 0,
+    gunParts: 0,
+    damagedTutorialAk47: 0,
+    damagedWeapons: 0,
+    workbench: {
+      researched: false,
+      deployed: false,
+      firstRifleRepaired: false,
+    },
+    world: createInitialWorld(),
+    expedition: null,
   };
 }
 

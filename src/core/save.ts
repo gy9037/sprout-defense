@@ -1,6 +1,7 @@
 import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
+import { createInitialWorld } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
 export interface KV {
@@ -23,7 +24,23 @@ export function deserialize(raw: string): GameState {
   if (data.version !== SAVE_VERSION) {
     throw new Error(`存档版本不兼容：${String(data.version)}，当前 ${SAVE_VERSION}`);
   }
-  return data as GameState;
+  // 兼容 M1 旧存档：补齐 M2 新增字段默认值，不丢原有经营进度
+  return {
+    ...(data as GameState),
+    rifles: data.rifles ?? 0,
+    workbenchBlueprint: data.workbenchBlueprint ?? 0,
+    deviceParts: data.deviceParts ?? 0,
+    gunParts: data.gunParts ?? 0,
+    damagedTutorialAk47: data.damagedTutorialAk47 ?? 0,
+    damagedWeapons: data.damagedWeapons ?? 0,
+    workbench: data.workbench ?? {
+      researched: false,
+      deployed: false,
+      firstRifleRepaired: false,
+    },
+    world: data.world ?? createInitialWorld(),
+    expedition: data.expedition ?? null,
+  };
 }
 
 export function save(kv: KV, s: GameState, key: string = SAVE_KEY): void {
