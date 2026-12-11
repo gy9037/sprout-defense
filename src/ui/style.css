@@ -43,7 +43,7 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
 .badge.ok { border-color: var(--ok); }
 .badge.warn { border-color: var(--warn); }
 .badge.info { border-color: var(--info); }
-.slot-icon { vertical-align: middle; flex-shrink: 0; }
+.slot-icon { vertical-align: middle; flex-shrink: 0; object-fit: contain; }
 .stations { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0; }
 .station { border: 1px solid var(--line); border-radius: 4px; padding: 6px; min-height: 56px; font-size: 13px; }
 .station .name { color: var(--muted); }
@@ -55,14 +55,14 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #402a24; border: 1px solid var(--warn); padding: 8px 14px; border-radius: 6px; z-index: 20; }
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 30; }
-.modal > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 22px; max-width: 520px; }
+.modal > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 22px; max-width: 560px; width: 92%; }
 input[type=number] { width: 64px; background: #111; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px; }
 
 /* M2 5x5 近海区域图与备战布局 */
 .region-layout { display: grid; grid-template-columns: minmax(340px, 1.1fr) minmax(320px, 1fr); gap: 12px; align-items: start; }
 @media (max-width: 820px) { .region-layout { grid-template-columns: 1fr; } }
 .map-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-.map-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 76px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 6px; background: #1e221e; text-align: center; font-size: 12px; }
+.map-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 82px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 6px; background: #1e221e; text-align: center; font-size: 12px; }
 .map-tile.kind-ark { border-color: var(--accent); background: #2c281e; }
 .map-tile.kind-tutorial_wreck { border-color: var(--warn); background: #2d221f; }
 .map-tile.kind-resource_point { border-color: var(--ok); background: #202a20; }
@@ -74,3 +74,11 @@ input[type=number] { width: 64px; background: #111; color: var(--text); border: 
 .squad-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: #1f221d; margin: 4px 0; font-size: 13px; }
 .wb-card { border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; background: #1f221d; margin: 6px 0; }
 .wb-card.highlight { border-color: var(--warn); background: #2b211e; }
+
+/* M3 2.5D 战场宿主与 HUD */
+.battle-host { background: #1e221e; border: 1px solid var(--accent); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+.battle-hud-bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.capture-bar { flex: 1; min-width: 220px; height: 14px; background: #111; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.capture-fill { height: 100%; background: var(--ok); transition: width 0.1s linear; }
+#battle-canvas { width: 100%; max-width: 960px; margin: 8px auto 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+#battle-canvas canvas { display: block; width: 100% !important; height: auto !important; }

@@ -4,6 +4,7 @@ import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
 
 export * from './workbench.ts';
 export * from './expedition.ts';
+export * from './battle.ts';
 
 /** 动作结果：失败时不修改状态，并说明缺什么 */
 export type Result = { ok: true } | { ok: false; reason: string };
@@ -38,6 +39,7 @@ export function recruit(s: GameState): Result {
 }
 
 export function repayDebt(s: GameState, amount: number): Result {
+  if (!Number.isFinite(amount)) return fail('还款金额无效');
   const a = Math.floor(amount);
   if (a <= 0) return fail('还款金额须大于 0');
   if (s.wageDebt <= 0) return fail('没有欠薪');
@@ -53,6 +55,7 @@ export function repayDebt(s: GameState, amount: number): Result {
 export function setLineStaff(s: GameState, lineId: string, staff: number): Result {
   const line = findLine(s, lineId);
   if (!line) return fail('产线不存在');
+  if (!Number.isFinite(staff)) return fail('人数无效');
   const n = Math.floor(staff);
   if (n < 0) return fail('人数不能为负');
   if (n > 5) return fail('每条线最多 5 个工位');
@@ -96,6 +99,7 @@ export function openApprenticeLine(s: GameState, recipe: RecipeId): Result {
 // ---------- 黑市 ----------
 
 export function buyMaterials(s: GameState, qty: number): Result {
+  if (!Number.isFinite(qty)) return fail('数量无效');
   const n = Math.floor(qty);
   if (n <= 0) return fail('数量须大于 0');
   const cost = n * ECONOMY.materialPrice;

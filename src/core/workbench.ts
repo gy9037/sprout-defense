@@ -132,6 +132,7 @@ export function sellDamagedWeapon(s: GameState, target: DamagedTarget): Workbenc
 }
 
 export function sellGunPartsBlock(s: GameState, qty: number): string | null {
+  if (!Number.isFinite(qty)) return '出售数量无效';
   const n = Math.floor(qty);
   if (n <= 0) return '出售数量须大于 0';
   if (s.gunParts < n) return `枪械零件不足：现有 ${s.gunParts} 个`;

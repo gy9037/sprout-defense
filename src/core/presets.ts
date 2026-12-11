@@ -1,6 +1,7 @@
 // 验收用测试存档。只在「测试存档」模式使用，与正式存档分开保存（PRD 第 11 节）。
-import { MINUTE_MS, TUTORIAL_WRECK_LOOT } from './config.ts';
+import { MAP_TILE_IDS, MINUTE_MS, TUTORIAL_WRECK_LOOT } from './config.ts';
 import { newGame, type GameState } from './state.ts';
+import { findTile } from './world.ts';
 
 export interface Preset {
   id: string;
@@ -19,6 +20,25 @@ function base(now: number): GameState {
   const s = newGame(now);
   s.flags.firstAmmoTaskPaid = true;
   s.materials = 0;
+  return s;
+}
+
+function readyForSalvageBattle(now: number): GameState {
+  const s = base(now);
+  s.money = 20;
+  s.mechanicLevel = 2;
+  s.workers = 2;
+  s.pistols = 1;
+  s.rifles = 1;
+  s.ammo.pistol1 = 12;
+  s.ammo.rifle1 = 12;
+  s.learned.rifle1 = true;
+  s.proficiency.pistol1 = 1;
+  s.proficiency.rifle1 = 1;
+  s.workbench.researched = true;
+  s.workbench.deployed = true;
+  s.workbench.firstRifleRepaired = true;
+  s.world.tutorialWreckClaimed = true;
   return s;
 }
 
@@ -105,6 +125,60 @@ export const PRESETS: readonly Preset[] = [
     },
   },
   {
+    id: 'A07',
+    title: 'A07 战场单选、框选、右键指挥与编组',
+    guide:
+      '双人就绪（手枪+12、AK-47+12）。在「区域图／备战」选「沿岸回收场」→ 点「一键双人配装」→「正式派遣」进入 2.5D 战场。验证：左键单选/拖框多选、右键地面移动（绕开中央货棚）、右键敌人集火、Ctrl+1/2/3 保存或覆盖编组、单按 1/2/3 仅选中存活成员，战后编组清空。',
+    make: readyForSalvageBattle,
+  },
+  {
+    id: 'A08',
+    title: 'A08 占领圈争夺、刷怪唯一触发与有残敌取胜',
+    guide:
+      '双人就绪，派往「沿岸回收场」进入战场。①首次进右侧占领圈触发 2 只近战怪，原地反复进出圈不刷第三波；②敌人进圈争夺或离圈时进度暂停并保留；③占领过半（50%）再刷 1 只怪（仅一次）；④仅我方在圈累计 20 秒达 100% 即刻胜利（无需清场）。',
+    make: readyForSalvageBattle,
+  },
+  {
+    id: 'A09',
+    title: 'A09 战斗四种出口结算与中途退出复原',
+    guide:
+      '双人就绪，派往「沿岸回收场」进入战场。可分别验证：①胜利（回收阵亡装备与余弹、带回战利品、占领并升机械师 Ⅲ 级上限 7）；②请求撤退 8 秒倒计时（幸存者带回装备与余弹、阵亡者全损、保留战利品、不占点）；③战败（装备余弹与战利品全损、不占点）；④中途退出或直接刷新页面（恢复战前快照，不回滚首探与整备进度）。',
+    make: readyForSalvageBattle,
+  },
+  {
+    id: 'A10',
+    title: 'A10 占领后每分钟自动产出 3 份原料',
+    guide:
+      '沿岸回收场已占领（机械师 Ⅲ 级、上限 7），原料 0、基础线设为一级步枪弹开工且队长在岗。快进 1 分钟：自动入仓 3 份子弹原料并立即开新批（消耗 3 份进入领料），无需战斗或手动领取；立即刷新不会重复发料。',
+    make(now) {
+      const s = readyForSalvageBattle(now);
+      s.mechanicLevel = 3;
+      const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)!;
+      yard.resourcePoint!.owner = 'player';
+      yard.resourcePoint!.captureProgress = 100;
+      yard.resourcePoint!.lastYieldClockMs = 0;
+      const line = s.lines[0]!;
+      line.recipe = 'rifle1';
+      line.active = true;
+      s.captain = { kind: 'line', lineId: 'base' };
+      return s;
+    },
+  },
+  {
+    id: 'A11',
+    title: 'A11 普通探索点测试用分品级配额',
+    guide:
+      '1 名待命队员、手枪 1、手枪弹 12。在「区域图／备战」选「北礁漂浮点」（测试配额：普通 2 / 精良 1 / 稀有 0）。第 1 次派遣快进 8 秒：仅获 2 份子弹原料，测试配额仍 3/3；继续派遣依次扣完普通（2→1→0）与精良（1→0），已空品级不出道具，总剩余归零后该点关闭。',
+    make(now) {
+      const s = base(now);
+      s.money = 30;
+      s.workers = 1;
+      s.ammo.pistol1 = 12;
+      s.world.tutorialWreckClaimed = true;
+      return s;
+    },
+  },
+  {
     id: 'A18',
     title: 'A18 教学防误拆与防误卖保护',
     guide:
@@ -167,7 +241,7 @@ export const PRESETS: readonly Preset[] = [
     make(now) {
       const s = base(now);
       s.workers = 1;
-      s.money = 20; // 足够付测试期间工资，避免遣散干扰观察
+      s.money = 20;
       const line = s.lines[0]!;
       line.recipe = 'pistol1';
       line.staff = 1;

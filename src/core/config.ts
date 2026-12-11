@@ -108,7 +108,33 @@ export const TUTORIAL_WRECK_LOOT = {
 
 export const EXPEDITION = {
   tutorialWreckDurationMs: 10_000,
+  exploreSpotDurationMs: 8_000,
+  exploreSpotResourceMaterials: 2,
   resourcePointYieldPerMinute: 3,
+} as const;
+
+export const BATTLE = {
+  gridW: 24,
+  gridH: 12,
+  /** 中央不可通行货棚障碍，留出上下两条可行路径 */
+  shed: { x1: 9.2, y1: 4.1, x2: 14.4, y2: 7.9 },
+  /** 右侧占领圈与信标 */
+  captureCircle: { x: 19.5, y: 6.0, radius: 2.6 },
+  captureTargetMs: 20_000,
+  retreatDurationMs: 8_000,
+  unitMaxHp: 100,
+  unitSpeed: 3.6,
+  weapons: {
+    pistol: { range: 5.5, intervalMs: 900, damage: 22 },
+    ak47: { range: 7.2, intervalMs: 650, damage: 34 },
+  },
+  mutant: {
+    maxHp: 110,
+    speed: 2.15,
+    range: 1.15,
+    intervalMs: 1000,
+    damage: 24,
+  },
 } as const;
 
 export const MAP_TILE_IDS = {

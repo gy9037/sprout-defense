@@ -1,3 +1,4 @@
+import type { BattleState } from './battle.ts';
 import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
 import { createInitialWorld, type WorldState } from './world.ts';
 
@@ -40,6 +41,9 @@ export interface WorkbenchState {
 export interface SquadMemberLoadout {
   weapon: WeaponId;
   ammo: number;
+  /** 可选副武器备用手枪（主武器断弹时可切换，须带对应手枪弹） */
+  backupPistol?: boolean;
+  backupPistolAmmo?: number;
 }
 
 export interface ActiveExpedition {
@@ -98,6 +102,8 @@ export interface GameState {
   workbench: WorkbenchState;
   world: WorldState;
   expedition: ActiveExpedition | null;
+  /** 进行中的沿岸回收场占领战状态（未正式结算前退出/刷新恢复战前快照） */
+  activeBattle: BattleState | null;
 }
 
 export function newGame(nowRealMs: number): GameState {
@@ -133,6 +139,7 @@ export function newGame(nowRealMs: number): GameState {
     },
     world: createInitialWorld(),
     expedition: null,
+    activeBattle: null,
   };
 }
 

@@ -1,3 +1,4 @@
+import { abortActiveBattle } from './expedition.ts';
 import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
@@ -24,7 +25,7 @@ export function deserialize(raw: string): GameState {
   if (data.version !== SAVE_VERSION) {
     throw new Error(`存档版本不兼容：${String(data.version)}，当前 ${SAVE_VERSION}`);
   }
-  // 兼容 M1 旧存档：补齐 M2 新增字段默认值，不丢原有经营进度
+  // 兼容 M1/M2 旧存档：补齐 M2/M3 新增字段默认值，不丢原有经营进度
   return {
     ...(data as GameState),
     rifles: data.rifles ?? 0,
@@ -40,6 +41,7 @@ export function deserialize(raw: string): GameState {
     },
     world: data.world ?? createInitialWorld(),
     expedition: data.expedition ?? null,
+    activeBattle: data.activeBattle ?? null,
   };
 }
 
@@ -49,19 +51,25 @@ export function save(kv: KV, s: GameState, key: string = SAVE_KEY): void {
 
 /**
  * 读档并与真实时间对账，随即写回，保证刷新或重复登录不会重复结算同一段时间。
- * 无存档时返回 null，由界面引导注册。
+ * 若上次离开时处于未结算的战斗中，按 PRD 第 07 节（A09）恢复开战前快照，不按战败或撤退结算，
+ * 且不回滚更早的首探、整备或经营账本。
  */
 export function loadAndSync(
   kv: KV,
   nowRealMs: number,
   key: string = SAVE_KEY,
-): { state: GameState; report: Report } | null {
+): { state: GameState; report: Report; battleAbortedOnReload?: boolean } | null {
   const raw = kv.getItem(key);
   if (!raw) return null;
   const state = deserialize(raw);
+  let battleAbortedOnReload = false;
+  if (state.activeBattle && !state.activeBattle.settled) {
+    abortActiveBattle(state);
+    battleAbortedOnReload = true;
+  }
   const report = syncToReal(state, nowRealMs);
   save(kv, state, key);
-  return { state, report };
+  return { state, report, battleAbortedOnReload };
 }
 
 export function register(kv: KV, nowRealMs: number, key: string = SAVE_KEY): GameState {

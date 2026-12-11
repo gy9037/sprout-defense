@@ -8,9 +8,35 @@ function settle(s: GameState, report: Report): void {
   for (const line of s.lines) settleLine(s, line, report);
 }
 
+/** 距下一次已占领资源点周期产出的毫秒数 */
+function nextResourceYieldMs(s: GameState): number {
+  let next = Infinity;
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (!rp || rp.owner !== 'player' || rp.lastYieldClockMs === null) continue;
+    const dueAt = rp.lastYieldClockMs + MINUTE_MS;
+    next = Math.min(next, Math.max(1, dueAt - s.clockMs));
+  }
+  return next;
+}
+
+/** 已占领资源点每满 1 分钟自动向仓库入库 3 份子弹原料（PRD 第 02、06、10 节、A10） */
+function stepResourcePoints(s: GameState, report: Report): void {
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (!rp || rp.owner !== 'player' || rp.lastYieldClockMs === null) continue;
+    while (s.clockMs - rp.lastYieldClockMs >= MINUTE_MS) {
+      rp.lastYieldClockMs += MINUTE_MS;
+      s.materials += rp.yieldMaterialsPerMin;
+      report.materialsGained += rp.yieldMaterialsPerMin;
+      report.events.push(`${tile.name}周期产出：+${rp.yieldMaterialsPerMin} 份子弹原料`);
+    }
+  }
+}
+
 /**
  * 推进游戏时钟。在线与离线共用。
- * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达或工段完成中最早者，
+ * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段完成中最早者，
  * 因此结果只取决于总时长，与调用如何切分（每帧、每次刷新、离线一次补算）无关。
  * 同一时刻先结产出与收入，后付工资；每个整分钟结算一次工资，区间归属唯一。
  * 每段内产速按段首快照：全部产线先累加进度，再统一结算完工，
@@ -24,6 +50,7 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
     if (s.captain.kind === 'contract') dt = Math.min(dt, ECONOMY.contractMs - s.contractProgressMs);
     if (s.expedition) dt = Math.min(dt, Math.max(1, s.expedition.remainingMs));
+    dt = Math.min(dt, nextResourceYieldMs(s));
     for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
 
     for (const line of s.lines) accrueLine(s, line, dt, speeds);
@@ -33,7 +60,8 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     s.clockMs += dt;
     remaining -= dt;
     report.elapsedMs += dt;
-    settle(s, report); // 本时刻的移交与开新批
+    stepResourcePoints(s, report);
+    settle(s, report); // 本时刻的移交与开新批（新入库的周期原料立即可用于开新批）
     if (s.clockMs % MINUTE_MS === 0) {
       payWages(s, report); // 收入已在上面结清，再付工资
       settle(s, report);

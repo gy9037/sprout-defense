@@ -1,6 +1,14 @@
 // 定制美术贴图静态导入槽位（兼容 vite build 与 build:standalone 单文件内联）。
-// 后续美术资产落盘至 src/assets/ 后，直接在此通过静态 import 填入对应槽位，
-// Vite（已配置 assetsInlineLimit）会自动内联；槽位为 null 时优雅回退为内置 SVG 几何图标。
+// Vite 已配置 assetsInlineLimit，静态导入图片将自动内联为 data URL；无图槽位回退内置 SVG。
+
+import mapArkImg from './map-ark.png';
+import mapWreckImg from './map-wreck.png';
+import mapSalvageYardImg from './map-salvage-yard.png';
+import mapExploreBuoyImg from './map-explore-buoy.png';
+import iconPistolAmmoImg from './icon-pistol-ammo.png';
+import iconRifleAmmoImg from './icon-rifle-ammo.png';
+import iconWorkbenchImg from './icon-workbench.png';
+import iconAk47Img from './icon-ak47.png';
 
 export type IconSlot =
   | 'ark'
@@ -12,26 +20,22 @@ export type IconSlot =
   | 'workbench'
   | 'pistol'
   | 'ak47'
+  | 'pistol_ammo'
+  | 'rifle_ammo'
   | 'damaged_weapon';
 
-// 示例（后续有贴图时取消注释并替换对应 null）：
-// import arkImg from './landmark-ark.png';
-// import wreckImg from './landmark-wreck.png';
-// import yardImg from './landmark-salvage-yard.png';
-// import exploreImg from './landmark-explore.png';
-// import warehouseImg from './facility-warehouse.png';
-// import workbenchImg from './facility-workbench.png';
-
 export const ICON_ASSETS: Record<IconSlot, string | null> = {
-  ark: null,
-  tutorial_wreck: null,
-  resource_point: null,
-  explore_spot: null,
+  ark: mapArkImg,
+  tutorial_wreck: mapWreckImg,
+  resource_point: mapSalvageYardImg,
+  explore_spot: mapExploreBuoyImg,
   fog: null,
   warehouse: null,
-  workbench: null,
+  workbench: iconWorkbenchImg,
   pistol: null,
-  ak47: null,
+  ak47: iconAk47Img,
+  pistol_ammo: iconPistolAmmoImg,
+  rifle_ammo: iconRifleAmmoImg,
   damaged_weapon: null,
 };
 
@@ -51,11 +55,13 @@ const FALLBACK_SVG: Record<IconSlot, string> = {
   pistol:
     '<path d="M5 9h12v4h-6l-2 6H6l1.5-6H5V9z" fill="none" stroke="#e6e4dc" stroke-width="1.8" stroke-linejoin="round"/>',
   ak47: '<path d="M3 12h15l3-1v3l-3-1h-4l-1 5h-2.5l1-5H7l-3 2v-3z" fill="none" stroke="#7fb069" stroke-width="1.7" stroke-linejoin="round"/>',
+  pistol_ammo: '<rect x="9" y="5" width="6" height="14" rx="2" fill="none" stroke="#d9a441" stroke-width="1.8"/>',
+  rifle_ammo: '<path d="M10 4l2-2 2 2v16h-4V4z" fill="none" stroke="#7fb069" stroke-width="1.8"/>',
   damaged_weapon:
     '<path d="M4 12h16M7 9l4 6M15 8l-3 8" fill="none" stroke="#e07a5f" stroke-width="1.8" stroke-linecap="round"/>',
 };
 
-export function renderIcon(slot: IconSlot, alt = '', size = 22): string {
+export function renderIcon(slot: IconSlot, alt = '', size = 24): string {
   const src = ICON_ASSETS[slot];
   if (src) {
     return `<img class="slot-icon" data-icon-slot="${slot}" src="${src}" alt="${alt}" width="${size}" height="${size}">`;

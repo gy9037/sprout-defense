@@ -11,9 +11,9 @@ function buildId(): string {
   try {
     const hash = execSync(`git log -1 --format=%h -- ${SOURCE}`, { encoding: 'utf8' }).trim();
     const dirty = execSync(`git status --porcelain -- ${SOURCE}`, { encoding: 'utf8' }).trim();
-    return `${version}-m2 · ${hash}${dirty ? '+dirty' : ''}`;
+    return `${version}-m3 · ${hash}${dirty ? '+dirty' : ''}`;
   } catch {
-    return `${version}-m2`;
+    return `${version}-m3`;
   }
 }
 
@@ -21,7 +21,7 @@ export default defineConfig({
   base: './',
   define: { __BUILD_ID__: JSON.stringify(buildId()) },
   build: {
-    // 确保 src/assets/ 静态导入贴图在 build 与 build:standalone 中均内联，不留外部引用
+    // 确保 src/assets/ 静态导入贴图（PNG/JPG）在 build 与 build:standalone 中均内联，不留外部引用
     assetsInlineLimit: 10 * 1024 * 1024,
   },
 });

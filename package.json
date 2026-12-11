@@ -12,6 +12,7 @@
     "build:standalone": "npm run build && node scripts/make-standalone.mjs",
     "smoke:m1": "npm run build:standalone && node scripts/smoke-m1.mjs",
     "smoke:m2": "npm run build:standalone && node scripts/smoke-m2.mjs",
+    "smoke:m3": "npm run build:standalone && node scripts/smoke-m3.mjs",
     "test": "node --test \"tests/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },

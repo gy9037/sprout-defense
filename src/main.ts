@@ -1,6 +1,9 @@
 import './ui/style.css';
 import { renderIcon } from './assets/icons.ts';
+import { BattleView } from './battle/BattleView.ts';
+import type { BattleSettlement } from './core/battle.ts';
 import {
+  BATTLE,
   ECONOMY,
   MAP_TILE_IDS,
   MINUTE_MS,
@@ -22,7 +25,7 @@ import {
   type LineBlock,
 } from './core/production.ts';
 import { PRESETS, findPreset } from './core/presets.ts';
-import type { Report } from './core/report.ts';
+import { emptyReport, type Report } from './core/report.ts';
 import { loadAndSync, register, save, SAVE_KEY, TEST_SAVE_KEY } from './core/save.ts';
 import { advance, syncToReal } from './core/sim.ts';
 import {
@@ -33,7 +36,13 @@ import {
   type Line,
   type SquadMemberLoadout,
 } from './core/state.ts';
-import { findTile, LOOT_GRADE_NAMES, totalQuotaInitial, totalQuotaRemaining } from './core/world.ts';
+import {
+  findTile,
+  isExploreSpotClosed,
+  LOOT_GRADE_NAMES,
+  totalQuotaInitial,
+  totalQuotaRemaining,
+} from './core/world.ts';
 
 type Tab = 'warehouse' | 'crew' | 'market' | 'region';
 type Mode = 'play' | 'test';
@@ -44,24 +53,25 @@ const PRESET_KEY = 'sprout-defense/test-preset';
 const LEVEL_ROMAN = ['', 'Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ'] as const;
 
 const app = document.getElementById('app')!;
+const battleHost = document.getElementById('battle-host')!;
+const battleHud = document.getElementById('battle-hud')!;
+const battleCanvas = document.getElementById('battle-canvas')!;
 const kv = window.localStorage;
+
 let mode: Mode = kv.getItem(MODE_KEY) === 'test' ? 'test' : 'play';
 let state: GameState | null = null;
 let tab: Tab = 'warehouse';
 let toast = '';
 let toastTimer = 0;
 let offlineReport: Report | null = null;
+let battleSettlement: BattleSettlement | null = null;
 let confirmingReset = false;
-/** 玩家在还款框里输入的金额；保存在这里，定时重绘不会冲掉 */
 let repayInput: number | null = null;
-/** 区域图当前选中的格子 ID */
 let selectedTileId: string = MAP_TILE_IDS.tutorialWreck;
-/** 出征备战草稿（仅界面态，出发时校验并写入快照） */
 let squadDraft: SquadMemberLoadout[] = [{ weapon: 'pistol', ammo: 12 }];
-/** 按下鼠标到松开之间暂停定时重绘，避免按钮被替换导致点击丢失 */
 let pointerHeld = false;
 let lastHtml = '';
-/** 本次打开页面后的结算记录（工资、遣散、任务奖励、首探收获），只用于显示 */
+let battleView: BattleView | null = null;
 const ledger: string[] = [];
 
 const saveKey = (): string => (mode === 'test' ? TEST_SAVE_KEY : SAVE_KEY);
@@ -69,16 +79,144 @@ const persist = (): void => {
   if (state) save(kv, state, saveKey());
 };
 
+// 只读战场状态查询接口，便于无头 Chrome 冒烟测试定位真实画布坐标（不修改任何状态）
+(window as unknown as { __battleInspect?: () => unknown }).__battleInspect = () => {
+  const b = state?.activeBattle;
+  if (!b) return null;
+  return {
+    units: b.units.map((u) => ({ id: u.id, x: u.x, y: u.y, hp: u.hp, ammo: u.ammo, alive: u.alive, activeWeapon: u.activeWeapon })),
+    enemies: b.enemies.map((e) => ({ id: e.id, x: e.x, y: e.y, hp: e.hp, alive: e.alive })),
+    selectedIds: [...b.selectedIds],
+    groups: { 1: [...b.groups[1]], 2: [...b.groups[2]], 3: [...b.groups[3]] },
+    captureMs: b.captureMs,
+    captureStatus: b.captureStatus,
+    wave1Spawned: b.wave1Spawned,
+    wave2Spawned: b.wave2Spawned,
+    retreatRemainingMs: b.retreatRemainingMs,
+    outcome: b.outcome,
+  };
+};
+
+// ---------- Phaser 2.5D 战场挂载管理 ----------
+
+function syncBattleMount(): void {
+  const hasBattle = Boolean(state?.activeBattle);
+  if (hasBattle && !battleView) {
+    battleHost.style.display = 'block';
+    battleCanvas.innerHTML = '';
+    battleHost.scrollIntoView({ behavior: 'instant', block: 'start' });
+    battleView = new BattleView(battleCanvas, {
+      getBattle: () => state?.activeBattle ?? null,
+      onUpdateHud: renderBattleHud,
+      onBattleEnded: handleBattleEnded,
+    });
+    renderBattleHud();
+  } else if (!hasBattle && battleView) {
+    battleView.destroy();
+    battleView = null;
+    battleHost.style.display = 'none';
+    battleHud.innerHTML = '';
+    battleCanvas.innerHTML = '';
+  } else if (hasBattle) {
+    renderBattleHud();
+  }
+}
+
+function handleBattleEnded(): void {
+  if (!state?.activeBattle || !state.activeBattle.outcome) return;
+  record(syncToReal(state, Date.now()));
+  const r = emptyReport();
+  const res = act.settleActiveBattle(state, r);
+  record(r);
+  if (res) battleSettlement = res;
+  persist();
+  syncBattleMount();
+  render();
+}
+
+const CAPTURE_STATUS_TEXT = {
+  capturing: '占领推进中（仅我方在圈）',
+  contested: '争夺中：进度暂停并保留',
+  'enemy-only': '敌方占圈：进度暂停并保留',
+  empty: '空圈：进度暂停并保留',
+} as const;
+
+function renderBattleHud(): void {
+  const b = state?.activeBattle;
+  if (!b) return;
+  const pct = Math.min(100, (b.captureMs / BATTLE.captureTargetMs) * 100);
+  const statusCls = b.captureStatus === 'capturing' ? 'ok' : b.captureStatus === 'contested' ? 'warn' : 'muted';
+  const unitTags = b.units
+    .map((u) => {
+      const sel = b.selectedIds.includes(u.id);
+      const wName = u.activeWeapon === 'ak47' ? 'AK-47' : '手枪';
+      const ammoNow = u.activeWeapon === u.primaryWeapon ? u.ammo : u.backupPistolAmmo;
+      return `<span class="badge ${!u.alive ? 'warn' : sel ? 'ok' : ''}" data-battle-unit="${u.id}">
+        #${u.squadIndex + 1} ${wName}${!u.alive ? '（阵亡）' : ` HP ${u.hp} · 弹 ${ammoNow}`}${sel ? ' ✓' : ''}
+      </span>`;
+    })
+    .join(' ');
+  const groupInfo = ([1, 2, 3] as const)
+    .map((g) => `组${g}:${b.groups[g].length}`)
+    .join(' · ');
+
+  battleHud.innerHTML = `
+    <div class="battle-hud-bar">
+      <b>2.5D 战场 · ${esc(b.targetName)}</b>
+      <div class="capture-bar"><div class="capture-fill" style="width:${pct.toFixed(1)}%"></div></div>
+      <span>占领 <b data-k="battle-capture">${pct.toFixed(0)}%</b>（${(b.captureMs / 1000).toFixed(1)}/20.0 秒）</span>
+      <span class="${statusCls}" data-k="battle-status">${CAPTURE_STATUS_TEXT[b.captureStatus]}</span>
+      ${
+        b.retreatRemainingMs !== null
+          ? `<span class="warn" data-k="battle-retreat">撤离倒计时 ${(b.retreatRemainingMs / 1000).toFixed(1)} 秒（期间仍可移动部署）</span>`
+          : ''
+      }
+    </div>
+    <div class="row">
+      ${unitTags}
+      <span class="muted" data-k="battle-groups">编组（Ctrl+1/2/3 保存，1/2/3 选中）：${groupInfo}</span>
+      <span class="muted">本场战利品：原料 ${b.lootCollected.materials}、枪械零件 ${b.lootCollected.gunParts}</span>
+    </div>
+    <div class="row">
+      <button data-battle-act="retreat" ${b.retreatRemainingMs !== null ? 'disabled' : ''}>请求撤退（8 秒）</button>
+      <button data-battle-act="abort" class="protected">中途退出（恢复战前快照）</button>
+      ${mode === 'test' ? '<button data-battle-act="step-10s">测试：战斗推进 10 秒</button>' : ''}
+      <span class="muted">操作：左键单选 / 拖框多选 · 右键地面移动 / 右键敌人集火 · 1/2/3 编组</span>
+    </div>`;
+}
+
+battleHost.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button');
+  if (!btn || btn.disabled || !state?.activeBattle) return;
+  const a = btn.dataset.battleAct;
+  if (a === 'retreat') {
+    act.requestRetreat(state.activeBattle);
+    renderBattleHud();
+  } else if (a === 'abort') {
+    act.abortActiveBattle(state);
+    ledger.unshift('中途退出战场：已恢复开战前人力、装备与余弹快照，未结算战果');
+    showToast('已中途退出并恢复战前快照');
+    persist();
+    syncBattleMount();
+    render();
+  } else if (a === 'step-10s') {
+    act.stepBattle(state.activeBattle, 10_000);
+    if (state.activeBattle.outcome) {
+      handleBattleEnded();
+    } else {
+      renderBattleHud();
+    }
+  }
+});
+
 // ---------- 时钟 ----------
 
 function tick(): void {
   if (!state) return;
   record(syncToReal(state, Date.now()));
-  // 输入框获得焦点或鼠标按住时不重绘，避免打断输入或吞掉点击
   if (document.activeElement?.tagName !== 'INPUT' && !pointerHeld) render();
 }
 
-/** 把一段推进中的工资、遣散和事件写进结算记录 */
 function record(r: Report): void {
   if (!state) return;
   if (r.wagesDue > 0) {
@@ -91,23 +229,24 @@ function record(r: Report): void {
   }
   for (const e of r.events) if (!e.startsWith('欠付')) ledger.unshift(e);
   if (r.events.length || r.debtAdded) showToast([...r.events].join('；') || `欠薪 +${r.debtAdded}`);
-  ledger.length = Math.min(ledger.length, 12);
+  ledger.length = Math.min(ledger.length, 14);
 }
 
 // ---------- 动作 ----------
 
 function run(fn: (s: GameState) => act.Result, onOkMsg?: string): void {
   if (!state) return;
-  record(syncToReal(state, Date.now())); // 动作发生在当前时刻，先结算到此刻
+  record(syncToReal(state, Date.now()));
   const r = fn(state);
   if (!r.ok) {
     showToast(r.reason);
   } else if (onOkMsg) {
     ledger.unshift(onOkMsg);
-    ledger.length = Math.min(ledger.length, 12);
+    ledger.length = Math.min(ledger.length, 14);
     showToast(onOkMsg);
   }
   persist();
+  syncBattleMount();
   render();
 }
 
@@ -127,7 +266,9 @@ function switchMode(next: Mode): void {
   ledger.length = 0;
   toast = '';
   offlineReport = null;
+  battleSettlement = null;
   boot();
+  syncBattleMount();
   render();
 }
 
@@ -137,15 +278,37 @@ function loadPreset(id: string): void {
   state = p.make(Date.now());
   kv.setItem(PRESET_KEY, id);
   ledger.length = 0;
-  toast = ''; // 不把上一个存档的提示带进新存档
+  toast = '';
+  battleSettlement = null;
   ledger.unshift(`已载入测试存档 ${p.title}`);
-  selectedTileId = MAP_TILE_IDS.tutorialWreck;
-  squadDraft = [{ weapon: 'pistol', ammo: 12 }];
+
+  if (id === 'A07' || id === 'A08' || id === 'A09') {
+    selectedTileId = MAP_TILE_IDS.salvageYard;
+    squadDraft = [
+      { weapon: 'pistol', ammo: 12 },
+      { weapon: 'ak47', ammo: 12 },
+    ];
+    tab = 'region';
+  } else if (id === 'A11') {
+    selectedTileId = MAP_TILE_IDS.exploreNorth;
+    squadDraft = [{ weapon: 'pistol', ammo: 12 }];
+    tab = 'region';
+  } else if (id === 'A04' || id === 'A05') {
+    selectedTileId = MAP_TILE_IDS.tutorialWreck;
+    squadDraft = [{ weapon: 'pistol', ammo: 12 }];
+    tab = 'region';
+  } else if (id === 'A06' || id === 'A18') {
+    selectedTileId = MAP_TILE_IDS.tutorialWreck;
+    squadDraft = [{ weapon: 'pistol', ammo: 12 }];
+    tab = 'market';
+  } else if (id === 'A13' || id === 'A14' || id === 'A17') {
+    tab = 'crew';
+  } else {
+    tab = 'warehouse';
+  }
+
   persist();
-  if (id === 'A13' || id === 'A14' || id === 'A17') tab = 'crew';
-  else if (id === 'A04' || id === 'A05') tab = 'region';
-  else if (id === 'A06' || id === 'A18') tab = 'market';
-  else tab = 'warehouse';
+  syncBattleMount();
   render();
 }
 
@@ -157,7 +320,7 @@ const esc = (v: unknown): string =>
 const fmtNet = (n: number): string => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
 
 function setHtml(html: string): void {
-  if (html === lastHtml) return; // 内容没变就不替换节点
+  if (html === lastHtml) return;
   lastHtml = html;
   app.innerHTML = html;
 }
@@ -190,6 +353,7 @@ function render(): void {
     ${ledgerView()}
     ${footer()}
     ${offlineReport ? offlineView(offlineReport) : ''}
+    ${battleSettlement ? battleSettlementView(battleSettlement) : ''}
     ${toast ? `<div class="toast" data-k="toast">${esc(toast)}</div>` : ''}
   `);
 }
@@ -201,7 +365,7 @@ function tabBtn(t: Tab, label: string): string {
 function registerView(): string {
   return `
     <section class="panel" style="max-width:560px;margin:60px auto">
-      <h3>${renderIcon('ark', '方舟', 20)} 末世基地 · 探险队登记</h3>
+      <h3>${renderIcon('ark', '方舟', 24)} 末世基地 · 探险队登记</h3>
       <p>城外的旧世界已经塌了，基地靠探险队从废墟里带回物资活下去。你是基地里的机械师，今天来登记自己的探险队。</p>
       <p class="muted">登记后获得：仓库、队长、一把手枪、一级手枪弹配方、2 份子弹原料。</p>
       <button data-act="register">注册探险队</button>
@@ -223,6 +387,7 @@ function testBanner(): string {
         state
           ? `<div class="row">测试工具：
         <button data-act="ff" data-ms="5000">快进 5 秒</button>
+        <button data-act="ff" data-ms="8000">快进 8 秒</button>
         <button data-act="ff" data-ms="10000">快进 10 秒</button>
         <button data-act="ff" data-ms="30000">快进 30 秒</button>
         <button data-act="ff" data-ms="45000">快进 45 秒</button>
@@ -241,20 +406,33 @@ function header(s: GameState): string {
   const f = forecast(s);
   const nextWage = Math.ceil((MINUTE_MS - (s.clockMs % MINUTE_MS)) / 1000);
   const lv = LEVEL_ROMAN[s.mechanicLevel] ?? String(s.mechanicLevel);
+  const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint;
+  const nextYield =
+    yard && yard.owner === 'player' && yard.lastYieldClockMs !== null
+      ? Math.max(1, Math.ceil((yard.lastYieldClockMs + MINUTE_MS - s.clockMs) / 1000))
+      : null;
+
   return `
     <header class="bar">
       <span>金币 <b data-k="money">${s.money}</b></span>
       ${s.wageDebt > 0 ? `<span class="debt">欠薪 <b data-k="debt">${s.wageDebt}</b></span>` : ''}
       <span>子弹原料 <b data-k="materials">${s.materials}</b></span>
-      <span>手枪弹 <b data-k="pistol1">${s.ammo.pistol1}</b> 发</span>
-      ${s.learned.rifle1 || s.ammo.rifle1 ? `<span>步枪弹 <b data-k="rifle1">${s.ammo.rifle1}</b> 发</span>` : ''}
+      <span>${renderIcon('pistol_ammo', '手枪弹', 18)} 手枪弹 <b data-k="pistol1">${s.ammo.pistol1}</b> 发</span>
+      ${s.learned.rifle1 || s.ammo.rifle1 ? `<span>${renderIcon('rifle_ammo', '步枪弹', 18)} 步枪弹 <b data-k="rifle1">${s.ammo.rifle1}</b> 发</span>` : ''}
       <span>手枪 <b data-k="pistols">${s.pistols}</b></span>
-      ${s.rifles > 0 || s.workbench.firstRifleRepaired ? `<span>AK-47 <b data-k="rifles">${s.rifles}</b></span>` : ''}
+      ${s.rifles > 0 || s.workbench.firstRifleRepaired ? `<span>${renderIcon('ak47', 'AK-47', 18)} AK-47 <b data-k="rifles">${s.rifles}</b></span>` : ''}
       <span>普通人力 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${act.workerCap(s)}</b>（机械师 ${lv}）· 队长 1</span>
+      ${
+        nextYield !== null
+          ? `<span class="ok" data-k="header-yield">沿岸回收场 +3 料/分（${nextYield} 秒后入仓）</span>`
+          : ''
+      }
       ${
         s.expedition
           ? `<span class="exp-tag" data-k="header-exp">出征中：${esc(s.expedition.targetName)}（${Math.ceil(s.expedition.remainingMs / 1000)} 秒）</span>`
-          : ''
+          : s.activeBattle
+            ? `<span class="exp-tag" data-k="header-exp">交战中：${esc(s.activeBattle.targetName)}</span>`
+            : ''
       }
       <span class="muted">每分钟净收支 ${f.netPerMinute >= 0 ? '+' : ''}${f.netPerMinute}（未售成品不计）${s.workers ? ` · ${nextWage} 秒后发工资` : ''}</span>
     </header>`;
@@ -292,11 +470,17 @@ function warehouseView(s: GameState): string {
     s.workbenchBlueprint || s.deviceParts || s.gunParts || s.damagedTutorialAk47 || s.damagedWeapons || s.rifles
       ? `<div class="row muted">装备与整备物资：手枪 ${s.pistols} · AK-47 ${s.rifles} · 整备台图纸 ${s.workbenchBlueprint} · 设备零件 ${s.deviceParts} · 枪械零件 ${s.gunParts} · 待修 AK-47 ${s.damagedTutorialAk47} · 待拆损坏件 ${s.damagedWeapons}</div>`
       : '';
+  const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint;
+  const yieldBanner =
+    yard && yard.owner === 'player'
+      ? `<div class="hint" data-k="warehouse-yield">已占领「沿岸回收场」：每满 1 分钟自动入仓 <b>${yard.yieldMaterialsPerMin}</b> 份子弹原料（无需战斗、手动领取或常驻守军），可直接投入下方产线。</div>`
+      : '';
   return `
     <section class="panel">
       <h3>${renderIcon('warehouse', '仓库', 20)} 仓库库存</h3>
-      <div class="row">子弹原料 ${s.materials} 份 · 一级手枪弹 ${s.ammo.pistol1} 发 · 一级步枪弹 ${s.ammo.rifle1} 发 · 在制批次 ${s.lines.reduce((n, l) => n + l.stations.filter(Boolean).length, 0)}</div>
+      <div class="row">子弹原料 ${s.materials} 份 · ${renderIcon('pistol_ammo', '一级手枪弹', 18)} 一级手枪弹 ${s.ammo.pistol1} 发 · ${renderIcon('rifle_ammo', '一级步枪弹', 18)} 一级步枪弹 ${s.ammo.rifle1} 发 · 在制批次 ${s.lines.reduce((n, l) => n + l.stations.filter(Boolean).length, 0)}</div>
       ${partsSummary}
+      ${yieldBanner}
       ${!s.flags.firstAmmoTaskPaid ? '<div class="hint">任务：完成首批弹药入库，奖励 40 金。点「指派队长到此线」→ 选「一级手枪弹」→「开工」，30 秒后入库。</div>' : ''}
     </section>
     ${lines}
@@ -307,7 +491,6 @@ function warehouseView(s: GameState): string {
     </section>`;
 }
 
-/** 操作按钮旁的前后对比，点击前即可看到（PRD 第 03、09 节） */
 function pv(key: string, label: string, change: ForecastChange): string {
   return `<div class="preview" data-pv="${key}"><b>${label}</b>：${esc(previewChange(state!, change).text)}</div>`;
 }
@@ -400,7 +583,7 @@ function crewView(s: GameState): string {
       <h3>招募</h3>
       <div class="row">
         <button data-act="recruit" ${block ? 'disabled' : ''}>招募 1 人（${ECONOMY.recruitFee} 金）</button>
-        <span class="muted">名额 ${s.workers}/${act.workerCap(s)}（首次建成整备台可升至 5 人上限）</span>
+        <span class="muted">名额 ${s.workers}/${act.workerCap(s)}（建整备台升至 5、首占资源点升至 7）</span>
       </div>
       <div class="previews">${pv('recruit', '招募 1 人', { workersDelta: 1 })}<div class="muted">新人默认待命，计薪但不产出；可去「仓库／制造」派上产线，或去「区域图／备战」出征。</div></div>
       ${block ? `<div class="warn" data-k="recruit-block">无法招募：${esc(block)}</div>` : ''}
@@ -430,7 +613,8 @@ function marketView(s: GameState): string {
   const rows = recipeIds()
     .map((r) => {
       const x = RECIPES[r];
-      return `<tr><td>${x.name}（${x.roundsPerBatch} 发/批）</td>
+      const iconKey = r === 'pistol1' ? 'pistol_ammo' : 'rifle_ammo';
+      return `<tr><td>${renderIcon(iconKey, x.name, 20)} ${x.name}（${x.roundsPerBatch} 发/批）</td>
         <td>买 ${x.buyBatchPrice} <button data-act="buy-ammo" data-recipe="${r}" ${s.money < x.buyBatchPrice ? 'disabled' : ''}>买入</button></td>
         <td>卖 ${x.sellBatchPrice} <button data-act="sell-ammo" data-recipe="${r}" ${s.ammo[r] < x.roundsPerBatch ? 'disabled' : ''}>卖出</button></td>
         <td>${s.learned[r] ? '<span class="ok">已学会</span>' : `<button data-act="recipe-buy" data-recipe="${r}" ${s.money < x.recipePrice ? 'disabled' : ''}>购买配方 ${x.recipePrice} 金</button>${s.money < x.recipePrice ? ` <span class="warn">缺 ${x.recipePrice - s.money} 金</span>` : ''}`}</td>
@@ -445,16 +629,17 @@ function marketView(s: GameState): string {
   const dismantleScrapBlock = act.dismantleWeaponBlock(s, 'damaged_weapon');
   const sellPartsBlock = act.sellGunPartsBlock(s, 1);
   const sellScrapBlock = act.sellDamagedWeaponBlock(s, 'damaged_weapon');
+  const lv = LEVEL_ROMAN[s.mechanicLevel] ?? String(s.mechanicLevel);
 
   const wbStatus = s.workbench.deployed
-    ? `<span class="badge ok">已部署（机械师 Ⅱ 级 · 人力上限 ${act.workerCap(s)}）</span>`
+    ? `<span class="badge ok">已部署（机械师 ${lv} 级 · 人力上限 ${act.workerCap(s)}）</span>`
     : s.workbench.researched
       ? '<span class="badge info">已研究 · 待部署</span>'
       : '<span class="badge">未研究</span>';
 
   return `
     <section class="panel" data-panel="workbench">
-      <h3>${renderIcon('workbench', '回收整备台', 20)} 回收整备台 ${wbStatus}</h3>
+      <h3>${renderIcon('workbench', '回收整备台', 24)} 回收整备台 ${wbStatus}</h3>
       <div class="row">
         <span>整备台图纸 <b data-k="blueprint">${s.workbenchBlueprint}</b></span>
         <span>设备零件 <b data-k="device-parts">${s.deviceParts}</b></span>
@@ -482,7 +667,7 @@ function marketView(s: GameState): string {
 
       <div class="wb-card ${protectedNow ? 'highlight' : ''}">
         <div class="row">
-          ${renderIcon('ak47', '教学待修 AK-47', 20)}
+          ${renderIcon('ak47', '教学待修 AK-47', 24)}
           <b>教学待修 AK-47</b>
           <span class="badge ${s.damagedTutorialAk47 > 0 ? 'warn' : ''}">库存 ${s.damagedTutorialAk47}</span>
           ${protectedNow ? '<span class="badge warn">教学必需 · 请保留用于首修</span>' : ''}
@@ -553,13 +738,14 @@ function regionView(s: GameState): string {
       if (t.kind === 'ark') sub = '大本营';
       else if (t.kind === 'tutorial_wreck') sub = s.world.tutorialWreckClaimed ? '已领取' : '一次性物资';
       else if (t.kind === 'resource_point')
-        sub = t.resourcePoint?.owner === 'player' ? '已占领 +3/分' : 'M3占领战';
-      else if (t.kind === 'explore_spot' && t.testQuota)
-        sub = `测试配额 ${totalQuotaRemaining(t.testQuota)}/${totalQuotaInitial(t.testQuota)}`;
-      else sub = '航道/迷雾';
+        sub = t.resourcePoint?.owner === 'player' ? '已占领 +3/分' : '2.5D 占领战';
+      else if (t.kind === 'explore_spot' && t.testQuota) {
+        const rem = totalQuotaRemaining(t.testQuota);
+        sub = rem > 0 ? `测试配额 ${rem}/${totalQuotaInitial(t.testQuota)}` : '已关闭（0）';
+      } else sub = '航道/迷雾';
 
       return `<button class="map-tile kind-${t.kind} ${selectedTileId === t.id ? 'selected' : ''}" data-act="select-tile" data-tile="${t.id}">
-        ${renderIcon(t.kind, t.name, 22)}
+        ${renderIcon(t.kind, t.name, 28)}
         <span class="tile-name">${esc(t.name)}</span>
         <span class="tile-sub">${esc(sub)}</span>
       </button>`;
@@ -576,28 +762,49 @@ function regionView(s: GameState): string {
       <p><b>领取状态：</b><span data-k="wreck-claimed" class="${s.world.tutorialWreckClaimed ? 'muted' : 'ok'}">${s.world.tutorialWreckClaimed ? '已领取（再次访问不重复发奖）' : '未领取（首次探索固定入库）'}</span></p>
       <p class="muted">固定首探奖励：整备台图纸×1、设备零件×3、损坏武器×2（含教学待修 AK-47×1、待拆损坏件×1）、子弹原料×3。</p>`;
   } else if (tile.kind === 'resource_point' && tile.resourcePoint) {
+    const rp = tile.resourcePoint;
+    const nextSec =
+      rp.owner === 'player' && rp.lastYieldClockMs !== null
+        ? Math.max(1, Math.ceil((rp.lastYieldClockMs + MINUTE_MS - s.clockMs) / 1000))
+        : null;
     intelDetail = `
-      <p><b>性质：</b>可占领资源点（归属：${tile.resourcePoint.owner === 'player' ? '<span class="ok">我方</span>' : '中立'}）。</p>
-      <p><b>周期产出：</b>占领后每满 1 分钟自动入仓 <b>${tile.resourcePoint.yieldMaterialsPerMin}</b> 份子弹原料（无需常驻守军或手动领取）。</p>
-      <p class="hint">M3 预告：沿岸回收场占领战将在 M3 接入；当前可在此提前验证 2 人备战配装（手枪+12 发手枪弹、AK-47+12 发步枪弹）。</p>`;
+      <p><b>性质：</b>可占领资源点（归属：<span data-k="yard-owner" class="${rp.owner === 'player' ? 'ok' : ''}">${rp.owner === 'player' ? '我方已占领' : '中立'}</span>）。</p>
+      <p><b>周期产出：</b>占领后每满 1 分钟自动入仓 <b>${rp.yieldMaterialsPerMin}</b> 份子弹原料（无需常驻守军或手动领取）${nextSec !== null ? ` · 下次入仓：<b>${nextSec}</b> 秒后` : ''}。</p>
+      ${
+        rp.owner === 'neutral'
+          ? '<p class="hint">2.5D 占领战：24×12 沿岸回收场，仅我方在右侧占领圈累计 20 秒即刻获胜（不要求清场）；首次占领升级机械师 Ⅱ→Ⅲ（上限 5→7）。</p>'
+          : '<p class="ok">该资源点已稳定供料，无需重复出征。</p>'
+      }`;
   } else if (tile.kind === 'explore_spot' && tile.testQuota) {
     const q = tile.testQuota;
+    const rem = totalQuotaRemaining(q);
+    const closed = isExploreSpotClosed(tile);
     const rows = (Object.keys(q.remaining) as Array<keyof typeof q.remaining>)
       .map(
         (g) =>
-          `<tr><td>${LOOT_GRADE_NAMES[g]}</td><td>${q.remaining[g]} / ${q.initial[g]}</td></tr>`,
+          `<tr><td>${LOOT_GRADE_NAMES[g]}</td><td data-k="quota-${g}">${q.remaining[g]} / ${q.initial[g]}</td></tr>`,
       )
       .join('');
     intelDetail = `
-      <p><b>性质：</b>普通探索点 <span class="badge info">测试用配额</span>（M3 接入探索结算，非正式掉落表）。</p>
-      <p class="muted">${esc(q.label)} · 总剩余：<b>${totalQuotaRemaining(q)}</b> / ${totalQuotaInitial(q)}（全部归零后关闭，仅取得道具扣对应品级）。</p>
+      <p><b>性质：</b>普通探索点 <span class="badge info">测试用配额</span> ${closed ? '<span class="badge warn" data-k="spot-closed">已关闭</span>' : '<span class="badge ok">可探索</span>'}</p>
+      <p class="muted">${esc(q.label)} · 总剩余：<b data-k="quota-total">${rem}</b> / ${totalQuotaInitial(q)}（可能仅获资源不扣配额；仅正式取得道具扣对应品级，全部归零后关闭）。</p>
       <table><tr><th>品级（测试用）</th><th>剩余 / 初始</th></tr>${rows}</table>`;
   } else {
     intelDetail = '<p class="muted">近海航道／迷雾格，暂不可直接派遣。</p>';
   }
 
   let prepHtml = '';
-  if (s.expedition) {
+  if (s.activeBattle) {
+    prepHtml = `
+      <section class="panel" data-k="expedition-active">
+        <h3>沿岸回收场 2.5D 占领战进行中</h3>
+        <div class="muted">请在上方 2.5D 战场指挥小队；出发后快照已锁定，不可增援或中途调回。</div>
+        <div class="row">
+          <button data-act="exp-reinforce" class="protected">尝试增援（已锁定）</button>
+          <button data-act="exp-recall" class="protected">尝试中途调回（已锁定）</button>
+        </div>
+      </section>`;
+  } else if (s.expedition) {
     const exp = s.expedition;
     const squadList = exp.snapshot.squad
       .map((m, i) => `队员 #${i + 1}：${WEAPONS[m.weapon].name} + ${m.ammo} 发${RECIPES[WEAPONS[m.weapon].ammoRecipe].name}`)
@@ -666,18 +873,34 @@ function regionView(s: GameState): string {
   return `
     <div class="region-layout">
       <section class="panel">
-        <h3>${renderIcon('ark', '近海区域图', 20)} 5×5 近海区域图（25 格）</h3>
+        <h3>${renderIcon('ark', '近海区域图', 22)} 5×5 近海区域图（25 格）</h3>
         <div class="map-grid" data-k="map-grid">${tilesHtml}</div>
         <div class="muted" style="margin-top:8px">图例：方舟 1 · 一次性教学残骸 1 · 可占领沿岸回收场 1 · 普通探索点 2（测试配额） · 航道/迷雾 20</div>
       </section>
       <div>
         <section class="panel" data-panel="tile-intel">
-          <h3>${renderIcon(tile.kind, tile.name, 20)} ${esc(tile.name)}（${tile.x}, ${tile.y}）</h3>
+          <h3>${renderIcon(tile.kind, tile.name, 22)} ${esc(tile.name)}（${tile.x}, ${tile.y}）</h3>
           ${intelDetail}
         </section>
         ${prepHtml}
       </div>
     </div>`;
+}
+
+function battleSettlementView(res: BattleSettlement): string {
+  const title = res.outcome === 'victory' ? '占领胜利' : res.outcome === 'retreat' ? '完成撤退' : '战斗失败';
+  return `<div class="modal"><div data-k="battle-settlement">
+    <h3>战场结算 · ${title}（${esc(res.targetName)}）</h3>
+    <table>
+      <tr><td>人力结果</td><td>存活 ${res.survivors} 人 · 阵亡 ${res.casualties} 人</td></tr>
+      <tr><td>回收武器与余弹</td><td>手枪 ${res.recoveredPistols}、AK-47 ${res.recoveredRifles}、手枪弹 ${res.recoveredPistolAmmo} 发、步枪弹 ${res.recoveredRifleAmmo} 发</td></tr>
+      <tr><td>损失武器与余弹</td><td>手枪 ${res.lostPistols}、AK-47 ${res.lostRifles}、手枪弹 ${res.lostPistolAmmo} 发、步枪弹 ${res.lostRifleAmmo} 发</td></tr>
+      <tr><td>本场战利品</td><td>子弹原料 +${res.lootGranted.materials}、枪械零件 +${res.lootGranted.gunParts}</td></tr>
+      <tr><td>控制权变化</td><td>${res.capturedControl ? '<span class="ok">已占领！每满 1 分钟自动入仓 3 份子弹原料</span>' : '未取得控制权'}</td></tr>
+      ${res.mechanicLeveledUp ? '<tr><td>机械师成长</td><td class="ok">机械师等级升至 Ⅲ，普通人力上限 5→7</td></tr>' : ''}
+    </table>
+    <div class="row" style="margin-top:12px"><button data-act="close-settlement">确认并返回仓库</button></div>
+  </div></div>`;
 }
 
 function ledgerView(): string {
@@ -720,7 +943,6 @@ function offlineView(r: Report): string {
 
 // ---------- 事件 ----------
 
-// 事件委托在 #app 上：重绘替换按钮也不会丢失绑定
 app.addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest('button');
   if (b && !b.disabled) onClick(b);
@@ -753,10 +975,15 @@ function onClick(b: HTMLButtonElement): void {
   switch (d.act) {
     case 'register':
       state = register(kv, Date.now(), saveKey());
+      syncBattleMount();
       render();
       return;
     case 'close-offline':
       offlineReport = null;
+      render();
+      return;
+    case 'close-settlement':
+      battleSettlement = null;
       render();
       return;
     case 'mode-test':
@@ -778,8 +1005,10 @@ function onClick(b: HTMLButtonElement): void {
       kv.removeItem(saveKey());
       if (mode === 'test') kv.removeItem(PRESET_KEY);
       state = null;
+      battleSettlement = null;
       ledger.length = 0;
       tab = 'warehouse';
+      syncBattleMount();
       render();
       return;
     case 'ff':
@@ -906,6 +1135,10 @@ function boot(): void {
     const loaded = loadAndSync(kv, Date.now(), saveKey());
     if (loaded) {
       state = loaded.state;
+      if (loaded.battleAbortedOnReload) {
+        ledger.unshift('上次离开时尚未结算战斗：已按战前快照恢复人力、装备与余弹，未回滚经营进度');
+        showToast('已恢复开战前快照');
+      }
       if (loaded.report.elapsedMs >= 5_000) offlineReport = loaded.report;
     }
   } catch (e) {
@@ -914,6 +1147,7 @@ function boot(): void {
 }
 
 boot();
+syncBattleMount();
 setInterval(tick, 200);
 setInterval(persist, 5_000);
 window.addEventListener('beforeunload', persist);

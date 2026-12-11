@@ -6,7 +6,7 @@ export type LootGrade = 'common' | 'uncommon' | 'rare';
 
 /**
  * 普通探索点分品级配额（PRD 第 01、06、11 节）。
- * 当前为明确标注的「测试用」配额结构，为 M3 A11 铺路，不作为正式掉落表。
+ * 当前为明确标注的「测试用」配额结构，用于检验 A11 逻辑，不作为正式掉落表。
  */
 export interface ExploreQuota {
   isTestQuota: true;
@@ -30,6 +30,8 @@ export interface MapTile {
   name: string;
   revealed: boolean;
   testQuota?: ExploreQuota;
+  /** 普通探索点已访问次数（用于确定性测试配额轮转） */
+  exploreVisits?: number;
   resourcePoint?: ResourcePointState;
 }
 
@@ -89,6 +91,7 @@ export function createInitialWorld(): WorldState {
           kind: 'explore_spot',
           name: '北礁漂浮点',
           revealed: true,
+          exploreVisits: 0,
           testQuota: makeTestQuota('测试用配额·浅海 Ⅰ 级', 2, 1, 0),
         });
       } else if (id === MAP_TILE_IDS.exploreSouth) {
@@ -99,6 +102,7 @@ export function createInitialWorld(): WorldState {
           kind: 'explore_spot',
           name: '南滩沉船点',
           revealed: true,
+          exploreVisits: 0,
           testQuota: makeTestQuota('测试用配额·浅海 Ⅱ 级', 2, 1, 1),
         });
       } else {
@@ -124,4 +128,8 @@ export function totalQuotaRemaining(q: ExploreQuota): number {
 
 export function totalQuotaInitial(q: ExploreQuota): number {
   return q.initial.common + q.initial.uncommon + q.initial.rare;
+}
+
+export function isExploreSpotClosed(tile: MapTile): boolean {
+  return tile.kind === 'explore_spot' && !!tile.testQuota && totalQuotaRemaining(tile.testQuota) <= 0;
 }
