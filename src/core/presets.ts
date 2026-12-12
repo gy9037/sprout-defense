@@ -179,6 +179,61 @@ export const PRESETS: readonly Preset[] = [
     },
   },
   {
+    id: 'A12',
+    title: 'A12 离线超过 8 小时、先收后付与账单',
+    guide:
+      '5 名待命队员、余额 0、队长在岗代加工（+4 金/分，每 30 秒 +2 金）、库存手枪弹 24 发（不自动算作金币）、沿岸回收场已占领（+3 料/分）。点「模拟离线 9 小时」：只按 8 小时（480 分钟）结算，同刻先收代加工收入 1920 金再付工资，新增原料 1440；立即刷新不重复记账或重复弹窗。',
+    make(now) {
+      const s = readyForSalvageBattle(now);
+      s.mechanicLevel = 3;
+      s.workers = 5;
+      s.money = 0;
+      s.ammo.pistol1 = 24;
+      s.captain = { kind: 'contract' };
+      const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)!;
+      yard.resourcePoint!.owner = 'player';
+      yard.resourcePoint!.captureProgress = 100;
+      yard.resourcePoint!.lastYieldClockMs = 0;
+      const line = s.lines[0]!;
+      line.recipe = 'pistol1';
+      line.active = true;
+      return s;
+    },
+  },
+  {
+    id: 'A20',
+    title: 'A20 战中跨工资时点、退出恢复与工资唯一归属',
+    guide:
+      '2 名待命队员、余额 3 金、无收入、距整分钟发薪仅 5 秒，双人配装就绪。①派往沿岸回收场进入战斗，等 5 秒跨过工资时点（实付 2、余额 1、欠薪 0、0 遣散）；②点「中途退出」恢复战前装备与余弹；③在下一工资时点前重进并完成战斗：同一区间只付 2 金、余额 1、欠薪 0，装备按正式战果结算，首探奖励不重发。',
+    make(now) {
+      const s = readyForSalvageBattle(now);
+      s.money = 3;
+      s.captain = { kind: 'idle' };
+      s.clockMs = MINUTE_MS - 5_000;
+      return s;
+    },
+  },
+  {
+    id: 'A21',
+    title: 'A21 整分钟占点后离线 9 小时与刷新幂等',
+    guide:
+      '刚在整分钟边界正式占领沿岸回收场：余额 1000 金、2 名普通队员、原料 5 份、无其他订单。点「模拟离线 9 小时」：有效 480 分钟，资源点入库原料 +1440（总 1445），离线工资 960，余额 40、欠薪 0；再立即刷新页面，余额与原料不变且不弹出第二份离线账单。',
+    make(now) {
+      const s = readyForSalvageBattle(now);
+      s.mechanicLevel = 3;
+      s.workers = 2;
+      s.money = 1000;
+      s.materials = 5;
+      s.captain = { kind: 'idle' };
+      s.clockMs = 120_000;
+      const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)!;
+      yard.resourcePoint!.owner = 'player';
+      yard.resourcePoint!.captureProgress = 100;
+      yard.resourcePoint!.lastYieldClockMs = 120_000;
+      return s;
+    },
+  },
+  {
     id: 'A18',
     title: 'A18 教学防误拆与防误卖保护',
     guide:

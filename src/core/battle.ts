@@ -276,8 +276,18 @@ export function commandMove(b: BattleState, x: number, y: number): void {
   const target = clampToArena(x, y);
   const selected = b.units.filter((u) => u.alive && b.selectedIds.includes(u.id));
   selected.forEach((u, idx) => {
-    const offsetY = selected.length > 1 ? (idx - (selected.length - 1) / 2) * 0.9 : 0;
-    const p = clampToArena(target.x, target.y + offsetY);
+    let ox = 0;
+    let oy = 0;
+    if (selected.length === 2) {
+      // 双人斜向错位，既避免叠在信标正上方，又稳落在 2.6 格占领圈内
+      ox = idx === 0 ? -0.95 : 0.95;
+      oy = idx === 0 ? -0.65 : 0.65;
+    } else if (selected.length > 2) {
+      const angle = (Math.PI * 2 * idx) / selected.length - Math.PI / 4;
+      ox = Math.cos(angle) * 1.15;
+      oy = Math.sin(angle) * 1.0;
+    }
+    const p = clampToArena(target.x + ox, target.y + oy);
     u.moveTarget = p;
     u.targetEnemyId = null;
   });
@@ -404,6 +414,30 @@ function stepSlice(b: BattleState, dt: number): void {
           b.lootCollected.materials += 1;
           if (b.enemiesKilled === 2) b.lootCollected.gunParts += 1;
         }
+      }
+    }
+  }
+
+  // 1.5 我方存活单位防重叠分离（提升多选移动与信标附近辨识度）
+  const sepUnits = b.units.filter((u) => u.alive);
+  for (let i = 0; i < sepUnits.length; i++) {
+    for (let j = i + 1; j < sepUnits.length; j++) {
+      const a = sepUnits[i]!;
+      const c = sepUnits[j]!;
+      const dx = c.x - a.x;
+      const dy = c.y - a.y;
+      const d = Math.hypot(dx, dy);
+      const minSep = 1.1;
+      if (d < minSep) {
+        const nx = d > 0.001 ? dx / d : 0.707;
+        const ny = d > 0.001 ? dy / d : 0.707;
+        const push = Math.min((minSep - d) * 0.5, 2.0 * (dt / 1000));
+        const pa = clampToArena(a.x - nx * push, a.y - ny * push);
+        const pc = clampToArena(c.x + nx * push, c.y + ny * push);
+        a.x = pa.x;
+        a.y = pa.y;
+        c.x = pc.x;
+        c.y = pc.y;
       }
     }
   }

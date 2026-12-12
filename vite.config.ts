@@ -11,14 +11,14 @@ function buildId(): string {
   try {
     const hash = execSync(`git log -1 --format=%h -- ${SOURCE}`, { encoding: 'utf8' }).trim();
     const dirty = execSync(`git status --porcelain -- ${SOURCE}`, { encoding: 'utf8' }).trim();
-    return `${version}-m3 · ${hash}${dirty ? '+dirty' : ''}`;
+    return `${version}-rc1 · ${hash}${dirty ? '+dirty' : ''}`;
   } catch {
-    return `${version}-m3`;
+    return `${version}-rc1`;
   }
 }
 
 export default defineConfig({
-  base: './',
+  base: process.env.VITE_BASE_PATH || './',
   define: { __BUILD_ID__: JSON.stringify(buildId()) },
   build: {
     // 确保 src/assets/ 静态导入贴图（PNG/JPG）在 build 与 build:standalone 中均内联，不留外部引用

@@ -1,9 +1,9 @@
 // 把 vite build 产物（dist/）内联为一个自包含 HTML，双击即可在浏览器打开，无需安装或终端。
-// 用法：npm run build:standalone（先构建，再写出 docs/previews/末世方舟-M3试玩.html）
+// 用法：npm run build:standalone（先构建，再写出 docs/previews/末世方舟-首测RC1.html）
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const out = process.argv[2] ?? 'docs/previews/末世方舟-M3试玩.html';
+const out = process.argv[2] ?? 'docs/previews/末世方舟-首测RC1.html';
 const dist = 'dist';
 const read = (rel) => readFileSync(join(dist, rel), 'utf8');
 let html = read('index.html');

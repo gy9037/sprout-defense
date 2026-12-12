@@ -2,7 +2,7 @@ import { ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
 import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
-import { accrueLine, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
+import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
 
 function settle(s: GameState, report: Report): void {
   for (const line of s.lines) settleLine(s, line, report);
@@ -29,6 +29,7 @@ function stepResourcePoints(s: GameState, report: Report): void {
       rp.lastYieldClockMs += MINUTE_MS;
       s.materials += rp.yieldMaterialsPerMin;
       report.materialsGained += rp.yieldMaterialsPerMin;
+      report.resourceMaterialsGained += rp.yieldMaterialsPerMin;
       report.events.push(`${tile.name}周期产出：+${rp.yieldMaterialsPerMin} 份子弹原料`);
     }
   }
@@ -78,7 +79,19 @@ export function syncToReal(s: GameState, nowRealMs: number): Report {
   const gap = nowRealMs - s.lastRealMs;
   if (gap <= 0) return emptyReport();
   s.lastRealMs = nowRealMs;
-  return advance(s, Math.min(gap, OFFLINE_CAP_MS));
+  const report = emptyReport();
+  report.rawGapMs = gap;
+  report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+  advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  for (const line of s.lines) {
+    if (!line.active) continue;
+    const block = lineStartBlock(s, line);
+    const label = line.id === 'base' ? '基础线' : `专用线 #${line.id.replace('apprentice-', '')}`;
+    if (block === 'no-material') report.stopReasons.push(`${label}：缺料停开新批`);
+    else if (block === 'no-staff') report.stopReasons.push(`${label}：无人停工`);
+    else if (block === 'no-recipe') report.stopReasons.push(`${label}：未选配方`);
+  }
+  return report;
 }
 
 function stepContract(s: GameState, dt: number, report: Report): void {

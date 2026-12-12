@@ -193,6 +193,7 @@ battleHost.addEventListener('click', (e) => {
     act.requestRetreat(state.activeBattle);
     renderBattleHud();
   } else if (a === 'abort') {
+    record(syncToReal(state, Date.now()));
     act.abortActiveBattle(state);
     ledger.unshift('中途退出战场：已恢复开战前人力、装备与余弹快照，未结算战果');
     showToast('已中途退出并恢复战前快照');
@@ -282,7 +283,7 @@ function loadPreset(id: string): void {
   battleSettlement = null;
   ledger.unshift(`已载入测试存档 ${p.title}`);
 
-  if (id === 'A07' || id === 'A08' || id === 'A09') {
+  if (id === 'A07' || id === 'A08' || id === 'A09' || id === 'A20') {
     selectedTileId = MAP_TILE_IDS.salvageYard;
     squadDraft = [
       { weapon: 'pistol', ammo: 12 },
@@ -396,6 +397,7 @@ function testBanner(): string {
         <button data-act="gold">＋1 金</button>
         <button data-act="gunparts">＋2 枪械零件</button>
         <button data-act="prof300">手枪弹设为 300 批</button>
+          <button data-act="sim-offline-9h">模拟离线 9 小时</button>
         <span class="muted">快进与真实等待走同一结算，只用于缩短等待。</span></div>`
           : ''
       }
@@ -925,19 +927,23 @@ function footer(): string {
 
 function offlineView(r: Report): string {
   const min = (r.elapsedMs / 60_000).toFixed(1);
-  return `<div class="modal"><div>
-    <h3>离开期间</h3>
+  const rawHrs = (r.rawGapMs / 3_600_000).toFixed(1);
+  const capNote = r.cappedByOfflineLimit ? `（已按 8 小时上限截断，实际离开 ${rawHrs} 小时）` : '（上限 8 小时）';
+  const filteredEvents = r.events.filter((e) => !e.includes('周期产出')).slice(-8);
+  return `<div class="modal"><div data-k="offline-bill">
+    <h3>离线账单 · 离开期间结算</h3>
     <table>
-      <tr><td>有效离线时间</td><td>${min} 分钟（最多计 8 小时）</td></tr>
-      <tr><td>完成批次</td><td>${r.batchesCompleted}（手枪弹 +${r.ammoProduced.pistol1}，步枪弹 +${r.ammoProduced.rifle1}）</td></tr>
-      <tr><td>消耗／获得原料</td><td>−${r.materialsUsed}／+${r.materialsGained}</td></tr>
-      <tr><td>收入（代加工 ${r.contractsCompleted} 单等）</td><td>${r.income}</td></tr>
-      <tr><td>工资应付／实付</td><td>${r.wagesDue}／${r.wagesPaid}</td></tr>
-      <tr><td>新增欠薪</td><td class="${r.debtAdded ? 'warn' : ''}">${r.debtAdded}</td></tr>
-      <tr><td>遣散</td><td>待命 ${r.dismissedIdle}，制造 ${r.dismissedProduction}</td></tr>
+      <tr><td>有效离线时长</td><td data-k="off-min">${min} 分钟${capNote}</td></tr>
+      <tr><td>成品入库</td><td>${r.batchesCompleted} 批（手枪弹 +${r.ammoProduced.pistol1} 发，步枪弹 +${r.ammoProduced.rifle1} 发）</td></tr>
+      <tr><td>资源点原料入库</td><td data-k="off-rp-mat">+${r.resourceMaterialsGained} 份（总原料 −${r.materialsUsed}／+${r.materialsGained}）</td></tr>
+      <tr><td>售货／代加工收入</td><td data-k="off-income">+${r.income} 金（代加工 ${r.contractsCompleted} 单；未售成品不计入金币）</td></tr>
+      <tr><td>工资应付／实付</td><td data-k="off-wages">${r.wagesDue}／${r.wagesPaid} 金（同刻先收后付）</td></tr>
+      <tr><td>新增欠薪</td><td data-k="off-debt" class="${r.debtAdded ? 'warn' : ''}">${r.debtAdded} 金</td></tr>
+      <tr><td>遣散人数</td><td>待命 ${r.dismissedIdle} 人，制造 ${r.dismissedProduction} 人</td></tr>
+      <tr><td>停工原因</td><td>${r.stopReasons.length ? esc(r.stopReasons.join('；')) : '无停工'}</td></tr>
     </table>
-    ${r.events.length ? `<p class="muted">${r.events.map(esc).join('<br>')}</p>` : ''}
-    <button data-act="close-offline">知道了</button>
+    ${filteredEvents.length ? `<p class="muted">${filteredEvents.map(esc).join('<br>')}</p>` : ''}
+    <div class="row" style="margin-top:10px"><button data-act="close-offline">确认并继续经营</button></div>
   </div></div>`;
 }
 
@@ -1031,6 +1037,20 @@ function onClick(b: HTMLButtonElement): void {
         s.proficiency.pistol1 = 300;
         return { ok: true };
       });
+    case 'sim-offline-9h': {
+      if (!state) return;
+      state.lastRealMs -= 9 * 3_600_000;
+      persist();
+      const loaded = loadAndSync(kv, Date.now(), saveKey());
+      if (loaded) {
+        state = loaded.state;
+        offlineReport = loaded.report;
+        record(loaded.report);
+      }
+      syncBattleMount();
+      render();
+      return;
+    }
     case 'recipe':
       return run((s) => act.setLineRecipe(s, line, recipe));
     case 'toggle':
