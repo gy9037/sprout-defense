@@ -1,0 +1,84 @@
+:root {
+  --bg: #1b1d1a;
+  --panel: #262924;
+  --line: #3a3e36;
+  --text: #e6e4dc;
+  --muted: #9a9a8e;
+  --accent: #d9a441;
+  --ok: #7fb069;
+  --warn: #e07a5f;
+  --info: #7ea6d9;
+  font-family: system-ui, -apple-system, 'PingFang SC', sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+body { margin: 0; }
+.game > h1 { margin: 0 0 12px; font-size: 22px; }
+.game { max-width: 1180px; margin: 0 auto; padding: 16px; }
+header.bar { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+header.bar b { color: var(--accent); }
+header.bar .debt { color: var(--warn); }
+header.bar .exp-tag { color: var(--info); font-weight: 600; }
+nav.tabs { display: flex; gap: 6px; margin: 12px 0; flex-wrap: wrap; }
+button.on { background: var(--accent); color: #1b1d1a; font-weight: 600; }
+button.protected { border-color: var(--warn); color: var(--warn); background: #2f2320; }
+section.panel.test { border-color: #6a7fb0; background: #232838; }
+.previews { margin: 4px 0 8px; padding: 6px 10px; background: #1f221d; border-radius: 4px; font-size: 13px; }
+.preview { margin: 2px 0; }
+.preview b { color: var(--accent); font-weight: 600; }
+.hint { margin-top: 6px; padding: 6px 10px; border-left: 3px solid var(--accent); background: #2f2c22; }
+.protect-banner { margin: 6px 0; padding: 8px 10px; border-left: 3px solid var(--warn); background: #332521; font-size: 13px; }
+section.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
+section.panel h3 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; gap: 6px; }
+button { background: #3a3e36; color: var(--text); border: 1px solid #555a4e; border-radius: 4px; padding: 5px 10px; cursor: pointer; font: inherit; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.muted { color: var(--muted); font-size: 13px; }
+.warn { color: var(--warn); }
+.ok { color: var(--ok); }
+.info { color: var(--info); }
+.badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 12px; border: 1px solid var(--line); background: #1f221d; }
+.badge.ok { border-color: var(--ok); }
+.badge.warn { border-color: var(--warn); }
+.badge.info { border-color: var(--info); }
+.slot-icon { vertical-align: middle; flex-shrink: 0; object-fit: contain; }
+.stations { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0; }
+.station { border: 1px solid var(--line); border-radius: 4px; padding: 6px; min-height: 56px; font-size: 13px; }
+.station .name { color: var(--muted); }
+.station.working { border-color: var(--ok); }
+.station.no-staff { border-color: var(--warn); }
+.station.waiting-handoff { border-color: var(--accent); }
+.bar-bg { height: 6px; background: #111; border-radius: 3px; margin-top: 4px; overflow: hidden; }
+.bar-fg { height: 100%; background: var(--ok); }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #402a24; border: 1px solid var(--warn); padding: 8px 14px; border-radius: 6px; z-index: 20; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 30; }
+.modal > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 22px; max-width: 560px; width: 92%; }
+input[type=number] { width: 64px; background: #111; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px; }
+
+/* M2 5x5 近海区域图与备战布局 */
+.region-layout { display: grid; grid-template-columns: minmax(340px, 1.1fr) minmax(320px, 1fr); gap: 12px; align-items: start; }
+@media (max-width: 820px) { .region-layout { grid-template-columns: 1fr; } }
+.map-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.map-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 82px; padding: 6px 4px; border: 1px solid var(--line); border-radius: 6px; background: #1e221e; text-align: center; font-size: 12px; }
+.map-tile.kind-ark { border-color: var(--accent); background: #2c281e; }
+.map-tile.kind-tutorial_wreck { border-color: var(--warn); background: #2d221f; }
+.map-tile.kind-resource_point { border-color: var(--ok); background: #202a20; }
+.map-tile.kind-explore_spot { border-color: var(--info); background: #1f2630; }
+.map-tile.kind-fog { opacity: 0.72; }
+.map-tile.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.map-tile .tile-name { font-weight: 600; color: var(--text); }
+.map-tile .tile-sub { font-size: 11px; color: var(--muted); }
+.squad-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: #1f221d; margin: 4px 0; font-size: 13px; }
+.wb-card { border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; background: #1f221d; margin: 6px 0; }
+.wb-card.highlight { border-color: var(--warn); background: #2b211e; }
+
+/* M3 2.5D 战场宿主与 HUD */
+.battle-host { background: #1e221e; border: 1px solid var(--accent); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
+.battle-hud-bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.capture-bar { flex: 1; min-width: 220px; height: 14px; background: #111; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.capture-fill { height: 100%; background: var(--ok); transition: width 0.1s linear; }
+#battle-canvas { width: 100%; max-width: 960px; margin: 8px auto 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+#battle-canvas canvas { display: block; width: 100% !important; height: auto !important; }

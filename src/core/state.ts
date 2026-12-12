@@ -1,0 +1,160 @@
+import type { BattleState } from './battle.ts';
+import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
+import { createInitialWorld, type WorldState } from './world.ts';
+
+export const SAVE_VERSION = 1;
+
+export interface Batch {
+  id: number;
+  recipe: RecipeId;
+  /** 当前所在段 0–4 */
+  stage: number;
+  /** 本段进度，单位 ms×100（已乘产速系数，整数避免浮点误差） */
+  progress: number;
+  /** 本段已完成，下游工位被占，等待移交；不占人 */
+  waitingHandoff: boolean;
+}
+
+export interface Line {
+  id: string;
+  /** base：队长提供的通用基础线；apprentice：某配方的专用学徒线 */
+  kind: 'base' | 'apprentice';
+  /** 当前要开的新批次配方；apprentice 线固定 */
+  recipe: RecipeId | null;
+  /** 是否持续开新批 */
+  active: boolean;
+  /** 该线上普通制造人力数量（不含队长） */
+  staff: number;
+  /** 五个工位，各自最多一批 */
+  stations: (Batch | null)[];
+}
+
+export type CaptainPost = { kind: 'idle' } | { kind: 'line'; lineId: string } | { kind: 'contract' };
+
+export interface WorkbenchState {
+  researched: boolean;
+  deployed: boolean;
+  /** 首把教学 AK-47 是否已修好；修好前开启 A18 教学防误拆/防误卖保护 */
+  firstRifleRepaired: boolean;
+}
+
+export interface SquadMemberLoadout {
+  weapon: WeaponId;
+  ammo: number;
+  /** 可选副武器备用手枪（主武器断弹时可切换，须带对应手枪弹） */
+  backupPistol?: boolean;
+  backupPistolAmmo?: number;
+}
+
+export interface ActiveExpedition {
+  targetTileId: string;
+  targetName: string;
+  startedAtClockMs: number;
+  durationMs: number;
+  remainingMs: number;
+  /** 出发后锁定的快照：不可增援、修改或中途调回 */
+  snapshot: {
+    workers: number;
+    squad: SquadMemberLoadout[];
+  };
+}
+
+export interface GameState {
+  version: number;
+  /** 游戏时钟（ms） */
+  clockMs: number;
+  /** 上次与真实时间对账的时刻（ms since epoch），用于离线 */
+  lastRealMs: number;
+  money: number;
+  wageDebt: number;
+  materials: number;
+  /** 各配方成品弹库存（发） */
+  ammo: Record<RecipeId, number>;
+  learned: Record<RecipeId, boolean>;
+  /** 「子弹类型 × 等级」累计完成批次 */
+  proficiency: Record<RecipeId, number>;
+  mechanicLevel: number;
+  /** 普通人力在册总数 */
+  workers: number;
+  /** 出征中（战斗保护）人数 */
+  deployed: number;
+  captain: CaptainPost;
+  /** 代加工当前单进度（ms） */
+  contractProgressMs: number;
+  lines: Line[];
+  nextBatchId: number;
+  flags: {
+    firstAmmoTaskPaid: boolean;
+  };
+  pistols: number;
+  /** 完好 AK-47 库存 */
+  rifles: number;
+  /** 整备台图纸（教学残骸固定奖励） */
+  workbenchBlueprint: number;
+  /** 设备零件（用于部署整备台，不可替代枪械零件） */
+  deviceParts: number;
+  /** 枪械零件（拆卸损坏武器获得，用于维修枪械或出售） */
+  gunParts: number;
+  /** 明确标识的教学待修 AK-47（首修前受 A18 保护） */
+  damagedTutorialAk47: number;
+  /** 待拆/常规损坏武器 */
+  damagedWeapons: number;
+  workbench: WorkbenchState;
+  world: WorldState;
+  expedition: ActiveExpedition | null;
+  /** 进行中的沿岸回收场占领战状态（未正式结算前退出/刷新恢复战前快照） */
+  activeBattle: BattleState | null;
+}
+
+export function newGame(nowRealMs: number): GameState {
+  return {
+    version: SAVE_VERSION,
+    clockMs: 0,
+    lastRealMs: nowRealMs,
+    money: 0,
+    wageDebt: 0,
+    materials: ECONOMY.startMaterials,
+    ammo: { pistol1: 0, rifle1: 0 },
+    learned: { pistol1: true, rifle1: false },
+    proficiency: { pistol1: 0, rifle1: 0 },
+    mechanicLevel: 1,
+    workers: 0,
+    deployed: 0,
+    captain: { kind: 'idle' },
+    contractProgressMs: 0,
+    lines: [makeLine('base', 'base', null)],
+    nextBatchId: 1,
+    flags: { firstAmmoTaskPaid: false },
+    pistols: 1,
+    rifles: 0,
+    workbenchBlueprint: 0,
+    deviceParts: 0,
+    gunParts: 0,
+    damagedTutorialAk47: 0,
+    damagedWeapons: 0,
+    workbench: {
+      researched: false,
+      deployed: false,
+      firstRifleRepaired: false,
+    },
+    world: createInitialWorld(),
+    expedition: null,
+    activeBattle: null,
+  };
+}
+
+export function makeLine(id: string, kind: Line['kind'], recipe: RecipeId | null): Line {
+  return { id, kind, recipe, active: false, staff: 0, stations: [null, null, null, null, null] };
+}
+
+export function productionWorkers(s: GameState): number {
+  return s.lines.reduce((n, l) => n + l.staff, 0);
+}
+
+export function idleWorkers(s: GameState): number {
+  return s.workers - productionWorkers(s) - s.deployed;
+}
+
+export function recipeIds(): RecipeId[] {
+  return Object.keys(RECIPES) as RecipeId[];
+}
