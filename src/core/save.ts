@@ -1,4 +1,5 @@
 import { abortActiveBattle } from './expedition.ts';
+import { createDefaultLoadoutPresets } from './loadout.ts';
 import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
@@ -42,6 +43,7 @@ export function deserialize(raw: string): GameState {
     world: data.world ?? createInitialWorld(),
     expedition: data.expedition ?? null,
     activeBattle: data.activeBattle ?? null,
+    loadoutPresets: Array.isArray(data.loadoutPresets) && data.loadoutPresets.length > 0 ? data.loadoutPresets : createDefaultLoadoutPresets(),
   };
 }
 
@@ -74,6 +76,8 @@ export function loadAndSync(
 
 export function register(kv: KV, nowRealMs: number, key: string = SAVE_KEY): GameState {
   const s = newGame(nowRealMs);
+  // RC2：注册新档后，免费核心人力默认已在基础线就位，选定配方即可自动投产
+  s.captain = { kind: 'line', lineId: 'base' };
   save(kv, s, key);
   return s;
 }

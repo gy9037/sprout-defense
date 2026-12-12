@@ -271,6 +271,7 @@ test('A19 新档正常阅读与操作节奏全路径（A01→A04→A05→A06→A
 
   // 6. A07/A08：真实走位入圈（验证双人编队错位不重叠）并集火占点 20 秒胜利
   const b = s.activeBattle!;
+  act.startBattlePhase(b);
   commandMove(b, BATTLE.captureCircle.x, BATTLE.captureCircle.y);
   let battleElapsedMs = 0;
   for (let i = 0; i < 40 && !b.outcome; i++) {

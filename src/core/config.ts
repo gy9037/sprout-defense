@@ -118,8 +118,14 @@ export const BATTLE = {
   gridH: 12,
   /** 中央不可通行货棚障碍，留出上下两条可行路径 */
   shed: { x1: 9.2, y1: 4.1, x2: 14.4, y2: 7.9 },
+  /** 左侧我方战前部署区（格单位） */
+  deployZone: { x1: 0.9, y1: 2.6, x2: 4.3, y2: 9.4 },
   /** 右侧占领圈与信标 */
   captureCircle: { x: 19.5, y: 6.0, radius: 2.6 },
+  /** 右侧巢穴增援口坐标（格单位，占领达 50% 时第 3 只怪从此口出现） */
+  reinforcementPoint: { x: 22.8, y: 6.0 },
+  /** 初期守军警戒感知半径（格单位） */
+  mutantAggroRadius: 7.4,
   captureTargetMs: 20_000,
   retreatDurationMs: 8_000,
   unitMaxHp: 100,

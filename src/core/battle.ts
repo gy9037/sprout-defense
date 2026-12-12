@@ -32,6 +32,8 @@ export interface BattleEnemy {
   y: number;
   cooldownMs: number;
   alive: boolean;
+  /** 是否已被惊动（方案 B：初期明牌守军待警，进入警戒范围/受击/入圈后追击） */
+  alerted: boolean;
 }
 
 export interface BattleShot {
@@ -48,9 +50,13 @@ export interface BattleLoot {
   gunParts: number;
 }
 
+export type BattlePhase = 'deploy' | 'active';
+
 export interface BattleState {
   targetTileId: string;
   targetName: string;
+  /** 方案 B：战前部署暂停态（deploy）→ 点击「开始行动」后进入实战态（active） */
+  phase: BattlePhase;
   startedAtClockMs: number;
   elapsedMs: number;
   /** 开战前快照：中途退出或刷新时据此原样恢复，不按战败/撤退结算 */
@@ -66,6 +72,8 @@ export interface BattleState {
   captureStatus: CaptureStatus;
   wave1Spawned: boolean;
   wave2Spawned: boolean;
+  /** 右侧巢穴增援口剩余增援数（初始 1 只，占领 50% 刷出后归 0） */
+  reinforcementsRemaining: number;
   enemiesKilled: number;
   lootCollected: BattleLoot;
   /** 请求撤退后的剩余倒计时（ms），null 表示未请求撤退 */
@@ -213,9 +221,16 @@ export function createSalvageYardBattle(
     };
   });
 
+  // 方案 B：开战前即明牌部署 2 只初期守军（位置、血量与警戒范围可见），剩余增援 1 只在巢穴增援口待命
+  const initialEnemies: BattleEnemy[] = [
+    { id: 'm1', hp: BATTLE.mutant.maxHp, maxHp: BATTLE.mutant.maxHp, x: 18.2, y: 2.8, cooldownMs: 300, alive: true, alerted: false },
+    { id: 'm2', hp: BATTLE.mutant.maxHp, maxHp: BATTLE.mutant.maxHp, x: 18.2, y: 9.2, cooldownMs: 300, alive: true, alerted: false },
+  ];
+
   return {
     targetTileId,
     targetName,
+    phase: 'deploy',
     startedAtClockMs,
     elapsedMs: 0,
     preBattleSnapshot: {
@@ -223,13 +238,14 @@ export function createSalvageYardBattle(
       squad: snapshotSquad,
     },
     units,
-    enemies: [],
+    enemies: initialEnemies,
     selectedIds: units.map((u) => u.id),
     groups: { 1: [], 2: [], 3: [] },
     captureMs: 0,
     captureStatus: 'empty',
-    wave1Spawned: false,
+    wave1Spawned: true,
     wave2Spawned: false,
+    reinforcementsRemaining: 1,
     enemiesKilled: 0,
     lootCollected: { materials: 0, gunParts: 0 },
     retreatRemainingMs: null,
@@ -271,10 +287,32 @@ export function clearControlGroups(b: BattleState): void {
   b.selectedIds = [];
 }
 
+/** 结束战前部署暂停态，正式开始行动（方案 B） */
+export function startBattlePhase(b: BattleState): void {
+  if (b.outcome) return;
+  b.phase = 'active';
+}
+
 export function commandMove(b: BattleState, x: number, y: number): void {
   if (b.outcome) return;
-  const target = clampToArena(x, y);
   const selected = b.units.filter((u) => u.alive && b.selectedIds.includes(u.id));
+  if (b.phase === 'deploy') {
+    // 战前部署阶段：右键直接在左侧部署区内即时调整队员站位
+    const dz = BATTLE.deployZone;
+    const tx = clamp(x, dz.x1, dz.x2);
+    const ty = clamp(y, dz.y1, dz.y2);
+    selected.forEach((u, idx) => {
+      const ox = selected.length > 1 ? (idx === 0 ? -0.45 : 0.45) : 0;
+      const oy = selected.length > 1 ? (idx - (selected.length - 1) / 2) * 1.2 : 0;
+      u.x = clamp(tx + ox, dz.x1, dz.x2);
+      u.y = clamp(ty + oy, dz.y1, dz.y2);
+      u.moveTarget = null;
+      u.targetEnemyId = null;
+    });
+    return;
+  }
+
+  const target = clampToArena(x, y);
   selected.forEach((u, idx) => {
     let ox = 0;
     let oy = 0;
@@ -306,6 +344,7 @@ export function commandAttackEnemy(b: BattleState, enemyId: string): void {
 
 export function requestRetreat(b: BattleState): void {
   if (b.outcome || b.retreatRemainingMs !== null) return;
+  if (b.phase === 'deploy') b.phase = 'active';
   b.retreatRemainingMs = BATTLE.retreatDurationMs;
 }
 
@@ -334,7 +373,7 @@ function consumeAmmo(u: BattleUnit): boolean {
   return true;
 }
 
-function spawnEnemy(b: BattleState, id: string, x: number, y: number): void {
+function spawnEnemy(b: BattleState, id: string, x: number, y: number, alerted = true): void {
   b.enemies.push({
     id,
     hp: BATTLE.mutant.maxHp,
@@ -343,6 +382,7 @@ function spawnEnemy(b: BattleState, id: string, x: number, y: number): void {
     y,
     cooldownMs: 300,
     alive: true,
+    alerted,
   });
 }
 
@@ -442,16 +482,11 @@ function stepSlice(b: BattleState, dt: number): void {
     }
   }
 
-  // 2. 首次入圈触发第 1 波（2 只近战变异怪，仅触发一次）
+  // 2. 方案 B：初期 2 只守军开战即明牌在场，反复进出圈绝不刷出新怪；进入警戒/受击/入圈后追击
   const aliveUnits = b.units.filter((u) => u.alive);
   const playersInCircle = aliveUnits.filter((u) => isInsideCaptureCircle(u.x, u.y)).length;
-  if (!b.wave1Spawned && playersInCircle > 0) {
-    b.wave1Spawned = true;
-    spawnEnemy(b, 'm1', 22.3, 3.2);
-    spawnEnemy(b, 'm2', 22.3, 8.8);
-  }
 
-  // 3. 敌人追击与近战攻击
+  // 3. 敌人警戒、追击与近战攻击
   for (const e of b.enemies) {
     if (!e.alive) continue;
     e.cooldownMs = Math.max(0, e.cooldownMs - dt);
@@ -466,6 +501,13 @@ function stepSlice(b: BattleState, dt: number): void {
       }
     }
     if (!nearest) continue;
+    if (!e.alerted) {
+      if (bestD <= BATTLE.mutantAggroRadius || e.hp < e.maxHp || playersInCircle > 0) {
+        e.alerted = true;
+      } else {
+        continue;
+      }
+    }
     if (bestD > BATTLE.mutant.range) {
       const moved = moveTowards(e.x, e.y, nearest.x, nearest.y, BATTLE.mutant.speed * sec);
       e.x = moved.x;
@@ -496,10 +538,11 @@ function stepSlice(b: BattleState, dt: number): void {
     b.captureStatus = 'empty';
   }
 
-  // 5. 占领过半（≥50%）触发第 2 波（1 只近战变异怪，仅触发一次）
+  // 5. 占领过半（≥50%）从右侧巢穴增援口刷出最后 1 只增援，剩余增援 1→0（仅触发一次）
   if (!b.wave2Spawned && b.captureMs >= BATTLE.captureTargetMs / 2) {
     b.wave2Spawned = true;
-    spawnEnemy(b, 'm3', 22.5, 6.0);
+    b.reinforcementsRemaining = 0;
+    spawnEnemy(b, 'm3', BATTLE.reinforcementPoint.x, BATTLE.reinforcementPoint.y, true);
   }
 
   // 6. 胜负与撤退判定
@@ -523,6 +566,7 @@ function stepSlice(b: BattleState, dt: number): void {
 }
 
 export function stepBattle(b: BattleState, dtMs: number): void {
+  if (b.outcome || b.phase === 'deploy') return;
   let rem = Math.max(0, Math.floor(dtMs));
   while (rem > 0 && !b.outcome) {
     const slice = Math.min(rem, 50);

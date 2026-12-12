@@ -28,6 +28,7 @@ test('A07 单选、框选、右键移动/集火、Ctrl+1/2/3 编组与减员后�
   const s = findPreset('A07')!.make(0);
   assert.equal(act.dispatchExpedition(s, MAP_TILE_IDS.salvageYard, PAIR_SQUAD).ok, true);
   const b = s.activeBattle!;
+  act.startBattlePhase(b);
   assert.equal(b.units.length, 2);
 
   // 单选 u1 并下达移动，仅 u1 移动，u2 保持不动
@@ -68,8 +69,9 @@ test('A08 首次入圈刷 2 怪、反复进出不重刷、争夺/离圈暂停保
   const s = findPreset('A08')!.make(0);
   assert.equal(act.dispatchExpedition(s, MAP_TILE_IDS.salvageYard, PAIR_SQUAD).ok, true);
   const b = s.activeBattle!;
+  act.startBattlePhase(b);
 
-  // 两人进入占领圈 -> 触发第 1 波 2 只怪
+  // 两人进入占领圈 -> 初期 2 只明牌守军已存在，反复进出不重刷
   b.units[0]!.x = BATTLE.captureCircle.x;
   b.units[0]!.y = BATTLE.captureCircle.y;
   b.units[1]!.x = BATTLE.captureCircle.x - 0.8;
@@ -304,7 +306,8 @@ test('副武器切换与 M2 QA 数值参数非有限数防护', () => {
   ];
   assert.equal(act.dispatchExpedition(s, MAP_TILE_IDS.salvageYard, squad).ok, true);
   const b = s.activeBattle!;
-  b.enemies.push({ id: 'm-test', hp: 200, maxHp: 200, x: 6.0, y: 6.0, cooldownMs: 500, alive: true });
+  act.startBattlePhase(b);
+  b.enemies.push({ id: 'm-test', hp: 200, maxHp: 200, x: 6.0, y: 6.0, cooldownMs: 500, alive: true, alerted: true });
   act.stepBattle(b, 100); // AK-47 打完唯一 1 发并自动切换为备用手枪
   assert.equal(b.units[1]!.ammo, 0);
   assert.equal(b.units[1]!.activeWeapon, 'pistol', '主武器断弹且带备用手枪与余弹时自动切换');

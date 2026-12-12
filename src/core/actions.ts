@@ -1,10 +1,12 @@
 import { ECONOMY, RECIPES, WORKER_CAP_BY_LEVEL, type RecipeId } from './config.ts';
-import { apprenticeLinesAllowed, apprenticeLinesOpen } from './production.ts';
+import { apprenticeLinesAllowed, apprenticeLinesOpen, settleLine } from './production.ts';
+import { emptyReport } from './report.ts';
 import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
 
 export * from './workbench.ts';
 export * from './expedition.ts';
 export * from './battle.ts';
+export * from './loadout.ts';
 
 /** 动作结果：失败时不修改状态，并说明缺什么 */
 export type Result = { ok: true } | { ok: false; reason: string };
@@ -139,4 +141,78 @@ export function buyPistol(s: GameState): Result {
   s.money -= ECONOMY.sparePistolPrice;
   s.pistols += 1;
   return ok;
+}
+
+// ---------- RC2 统一人力调度与自动开工 ----------
+
+/** 某条产线当前总在岗人数（含免费核心人力与普通队员） */
+export function lineTotalWorkforce(s: GameState, lineId: string): number {
+  const line = findLine(s, lineId);
+  if (!line) return 0;
+  return line.staff + (s.captain.kind === 'line' && s.captain.lineId === lineId ? 1 : 0);
+}
+
+/** 统一向产线增派 1 人：优先调配待命的免费核心人力，否则调配待命普通队员 */
+export function addLineWorkforce(s: GameState, lineId: string): Result {
+  const line = findLine(s, lineId);
+  if (!line) return fail('产线不存在');
+  if (lineTotalWorkforce(s, lineId) >= 5) return fail('每条线最多 5 个工位');
+  if (s.captain.kind === 'idle') {
+    s.captain = { kind: 'line', lineId };
+    settleLine(s, line, emptyReport());
+    return ok;
+  }
+  if (idleWorkers(s) > 0) {
+    line.staff += 1;
+    settleLine(s, line, emptyReport());
+    return ok;
+  }
+  return fail('待命人力不足：可就地招募（6 金）或从其他产线抽调');
+}
+
+/** 统一从产线撤回 1 人：优先撤回普通队员（可用于出征），最后撤回免费核心人力 */
+export function removeLineWorkforce(s: GameState, lineId: string): Result {
+  const line = findLine(s, lineId);
+  if (!line) return fail('产线不存在');
+  if (line.staff > 0) {
+    line.staff -= 1;
+    return ok;
+  }
+  if (s.captain.kind === 'line' && s.captain.lineId === lineId) {
+    s.captain = { kind: 'idle' };
+    return ok;
+  }
+  return fail('该产线当前无人可撤');
+}
+
+/** 选定配方并自动开启流水线（有人手且有原料立即流转，断料自动挂缺料待机） */
+export function selectLineRecipeAuto(s: GameState, lineId: string, recipe: RecipeId | null): Result {
+  const r = setLineRecipe(s, lineId, recipe);
+  if (!r.ok) return r;
+  const line = findLine(s, lineId)!;
+  if (recipe) {
+    line.active = true;
+    settleLine(s, line, emptyReport());
+  }
+  return ok;
+}
+
+/** 一键开关核心技师代加工：开启时占用免费核心人力，关闭后自动归回基础线 */
+export function toggleCaptainContract(s: GameState, enable: boolean): Result {
+  if (enable) {
+    return assignCaptain(s, { kind: 'contract' });
+  }
+  return assignCaptain(s, { kind: 'line', lineId: 'base' });
+}
+
+/** 从产线上快速抽调 1 名普通队员转为待命（便于区域图出征时就地补人） */
+export function pullWorkerFromProduction(s: GameState): Result {
+  for (let i = s.lines.length - 1; i >= 0; i--) {
+    const line = s.lines[i]!;
+    if (line.staff > 0) {
+      line.staff -= 1;
+      return ok;
+    }
+  }
+  return fail('产线上没有可抽调的普通队员（免费核心人力不可出征）');
 }
