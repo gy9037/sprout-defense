@@ -74,7 +74,31 @@ export const PROFICIENCY_TIERS: readonly ProficiencyTier[] = [
 ];
 
 /** 机械师等级 Ⅰ–Ⅳ 对应的普通人力上限（队长另计） */
-export const WORKER_CAP_BY_LEVEL: readonly number[] = [0, 3, 5, 7, 10];
+export const WORKER_CAP_BY_LEVEL: readonly number[] = [0, 5, 8, 12, 18];
+
+
+export interface AmmoSellTier {
+  /** 本档累计上限（含，批）；兜底档为 Infinity */
+  upto: number;
+  /** 单批收购价（金/批，1 批 = 12 发） */
+  price: number;
+}
+
+/** 24 小时自然日分弹种独立阶梯收购价（防通胀且绝不亏本） */
+export const AMMO_SELL_TIERS: Record<RecipeId, readonly AmmoSellTier[]> = {
+  pistol1: [
+    { upto: 600, price: 8 },
+    { upto: 1500, price: 6 },
+    { upto: Infinity, price: 5 },
+  ],
+  rifle1: [
+    { upto: 600, price: 11 },
+    { upto: 1400, price: 9 },
+    { upto: Infinity, price: 8 },
+  ],
+};
+
+export const AUTO_SELL_KEEP_OPTIONS = [0, 24, 48, 96] as const;
 
 export const ECONOMY = {
   startMaterials: 2,
@@ -126,6 +150,10 @@ export const BATTLE = {
   reinforcementPoint: { x: 22.8, y: 6.0 },
   /** 初期守军警戒感知半径（格单位） */
   mutantAggroRadius: 7.4,
+  garrisonMax: 6,
+  patrolMax: 4,
+  nestMax: 2,
+  garrisonRegenIntervalMs: 3_600_000,
   captureTargetMs: 20_000,
   retreatDurationMs: 8_000,
   unitMaxHp: 100,
@@ -135,11 +163,11 @@ export const BATTLE = {
     ak47: { range: 7.2, intervalMs: 650, damage: 34 },
   },
   mutant: {
-    maxHp: 110,
+    maxHp: 85,
     speed: 2.15,
     range: 1.15,
     intervalMs: 1000,
-    damage: 24,
+    damage: 15,
   },
 } as const;
 

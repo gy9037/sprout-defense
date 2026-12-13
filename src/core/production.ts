@@ -1,5 +1,6 @@
 import { ECONOMY, PROFICIENCY_TIERS, RECIPES, type ProficiencyTier, type RecipeId } from './config.ts';
 import type { GameState, Line } from './state.ts';
+import { sellAmmoBatches } from './market.ts';
 import type { Report } from './report.ts';
 
 export function tierOf(batches: number): ProficiencyTier {
@@ -64,6 +65,19 @@ export function settleLine(s: GameState, line: Line, report: Report): void {
     if (b && b.waitingHandoff && !st[i + 1]) {
       st[i + 1] = { ...b, stage: i + 1, progress: 0, waitingHandoff: false };
       st[i] = null;
+    }
+  }
+  // RC3：缺料自动买料（金币充足时按黑市价补购无缝开工，不足时静默等待不报错）
+  if (line.autoBuyMaterials && lineStartBlock(s, line) === 'no-material' && line.recipe) {
+    const r = RECIPES[line.recipe];
+    const need = r.materialsPerBatch - s.materials;
+    const cost = need * ECONOMY.materialPrice;
+    if (need > 0 && s.money >= cost) {
+      s.money -= cost;
+      s.materials += need;
+      report.autoBoughtMaterials += need;
+      report.autoSpentMoney += cost;
+      report.materialsGained += need;
     }
   }
   if (lineStartBlock(s, line) === null && line.recipe) {
@@ -133,6 +147,20 @@ export function resolveLine(s: GameState, line: Line, report: Report): void {
     if (i === 4) {
       completeBatch(s, b.recipe, report);
       st[4] = null;
+      // RC3：自动卖弹（超出保留数量的成品按当前自然日阶梯价卖出）
+      if (line.autoSellAmmo) {
+        const keep = Math.max(0, Math.floor(line.autoSellKeepRounds ?? 24));
+        const excess = s.ammo[b.recipe] - keep;
+        const batchesToSell = Math.floor(excess / RECIPES[b.recipe].roundsPerBatch);
+        if (batchesToSell > 0) {
+          const sold = sellAmmoBatches(s, b.recipe, batchesToSell);
+          if (sold.ok) {
+            report.income += sold.revenue;
+            report.autoSoldBatches[b.recipe] += sold.batchesSold;
+            report.autoSoldIncome += sold.revenue;
+          }
+        }
+      }
     } else if (!st[i + 1]) {
       // 保留不足 1ms 的溢出，避免加速档位因取整丢时间
       st[i + 1] = { ...b, stage: i + 1, progress: b.progress - need };

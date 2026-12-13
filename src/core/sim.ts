@@ -1,4 +1,5 @@
-import { ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
+import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
+import { evaluateOfflineProfitability } from './preview.ts';
 import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
@@ -18,6 +19,45 @@ function nextResourceYieldMs(s: GameState): number {
     next = Math.min(next, Math.max(1, dueAt - s.clockMs));
   }
   return next;
+}
+
+
+/** 距下一次中立资源点守军每小时恢复 1 只的毫秒数（交战中的节点暂停恢复） */
+function nextGarrisonRegenMs(s: GameState): number {
+  let next = Infinity;
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (!rp || rp.owner !== 'neutral' || rp.garrisonAlive >= rp.garrisonMax) continue;
+    if (s.activeBattle && s.activeBattle.targetTileId === tile.id) continue;
+    next = Math.min(next, Math.max(1, BATTLE.garrisonRegenIntervalMs - rp.garrisonRegenMs));
+  }
+  return next;
+}
+
+/** 损失的守军按每小时恢复 1 只（优先补增援巢穴，再补巡逻守军，上限 6 只） */
+function stepGarrisonRegen(s: GameState, dt: number, report: Report): void {
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (!rp || rp.owner !== 'neutral') continue;
+    if (rp.garrisonAlive >= rp.garrisonMax) {
+      rp.garrisonRegenMs = 0;
+      continue;
+    }
+    if (s.activeBattle && s.activeBattle.targetTileId === tile.id) continue;
+    rp.garrisonRegenMs += dt;
+    while (rp.garrisonRegenMs >= BATTLE.garrisonRegenIntervalMs && rp.garrisonAlive < rp.garrisonMax) {
+      rp.garrisonRegenMs -= BATTLE.garrisonRegenIntervalMs;
+      if (rp.nestAlive < BATTLE.nestMax) {
+        rp.nestAlive += 1;
+      } else if (rp.patrolAlive < BATTLE.patrolMax) {
+        rp.patrolAlive += 1;
+      }
+      rp.garrisonAlive = rp.patrolAlive + rp.nestAlive;
+      report.garrisonRecovered += 1;
+      report.events.push(`${tile.name}守军增补 +1 只（当前 ${rp.garrisonAlive}/${rp.garrisonMax}）`);
+    }
+    if (rp.garrisonAlive >= rp.garrisonMax) rp.garrisonRegenMs = 0;
+  }
 }
 
 /** 已占领资源点每满 1 分钟自动向仓库入库 3 份子弹原料（PRD 第 02、06、10 节、A10） */
@@ -52,12 +92,14 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     if (s.captain.kind === 'contract') dt = Math.min(dt, ECONOMY.contractMs - s.contractProgressMs);
     if (s.expedition) dt = Math.min(dt, Math.max(1, s.expedition.remainingMs));
     dt = Math.min(dt, nextResourceYieldMs(s));
+    dt = Math.min(dt, nextGarrisonRegenMs(s));
     for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
 
     for (const line of s.lines) accrueLine(s, line, dt, speeds);
     for (const line of s.lines) resolveLine(s, line, report);
     stepContract(s, dt, report);
     stepExpedition(s, dt, report);
+    stepGarrisonRegen(s, dt, report);
     s.clockMs += dt;
     remaining -= dt;
     report.elapsedMs += dt;
@@ -75,13 +117,27 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
  * 与真实时间对账（打开游戏、刷新、离线返回时调用）。
  * 超过 8 小时的部分不产出也不扣工资。lastRealMs 只前进不回退，重复调用不会重复记账。
  */
-export function syncToReal(s: GameState, nowRealMs: number): Report {
+export function syncToReal(
+  s: GameState,
+  nowRealMs: number,
+  options?: { isOffline?: boolean },
+): Report {
   const gap = nowRealMs - s.lastRealMs;
   if (gap <= 0) return emptyReport();
+  const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
+  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, nowRealMs) : null;
   s.lastRealMs = nowRealMs;
   const report = emptyReport();
   report.rawGapMs = gap;
   report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+
+  // RC3 离线亏损冻结保护：离线前处于净亏损状态（预计收益 < 总工资）则 0 收益 0 扣薪，保持状态不变
+  if (prof?.isLoss) {
+    report.offlineFrozenForLoss = true;
+    report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
+    return report;
+  }
+
   advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
   for (const line of s.lines) {
     if (!line.active) continue;

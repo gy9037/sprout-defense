@@ -78,7 +78,7 @@ test('A08 首次入圈刷 2 怪、反复进出不重刷、争夺/离圈暂停保
   b.units[1]!.y = BATTLE.captureCircle.y;
   act.stepBattle(b, 50);
   assert.equal(b.wave1Spawned, true);
-  assert.equal(b.enemies.length, 2);
+  assert.equal(b.enemies.length, 4);
 
   // 反复离圈再进圈：不刷出新怪，且空圈时进度暂停并保留
   const savedProgress = b.captureMs;
@@ -92,7 +92,7 @@ test('A08 首次入圈刷 2 怪、反复进出不重刷、争夺/离圈暂停保
   b.units[0]!.x = BATTLE.captureCircle.x;
   b.units[1]!.x = BATTLE.captureCircle.x - 0.8;
   act.stepBattle(b, 50);
-  assert.equal(b.enemies.length, 2, '反复进出圈绝不刷出新怪');
+  assert.equal(b.enemies.length, 4, '反复进出圈绝不刷出新怪');
 
   // 敌方进入圈内形成争夺 -> 进度暂停并保留
   b.enemies[0]!.x = BATTLE.captureCircle.x + 1.0;
@@ -106,6 +106,8 @@ test('A08 首次入圈刷 2 怪、反复进出不重刷、争夺/离圈暂停保
   b.enemies[0]!.x = 2.0;
   b.enemies[0]!.y = 2.0;
   b.enemies[1]!.alive = false;
+  b.enemies[2]!.alive = false;
+  b.enemies[3]!.alive = false;
   b.units[0]!.ammo = 0; // 避免把圈外残敌打死，验证有残敌仍可获胜
   b.units[1]!.ammo = 0;
 
@@ -115,14 +117,15 @@ test('A08 首次入圈刷 2 怪、反复进出不重刷、争夺/离圈暂停保
     act.stepBattle(b, 2_000);
   }
   assert.equal(b.wave2Spawned, true, '过半触发第 2 波');
-  assert.equal(b.enemies.length, 3, '累计总共 3 只怪，各波仅触发一次');
+  assert.equal(b.enemies.length, 6, '累计总共 6 只怪，各波仅触发一次');
 
   // 保持残敌在圈外，继续占满 20 秒
   for (let i = 0; i < 6 && !b.outcome; i++) {
     b.enemies[0]!.x = 2.0;
     b.enemies[0]!.y = 2.0;
-    b.enemies[2]!.x = 2.0;
-    b.enemies[2]!.y = 10.0;
+    for (const e of b.enemies) {
+      if (e.alive) { e.x = 2.0; e.y = 10.0; }
+    }
     act.stepBattle(b, 2_000);
   }
   assert.equal(b.captureMs, BATTLE.captureTargetMs);
@@ -155,7 +158,7 @@ test('A09 四种战斗出口结算：胜利、撤退、战败、中途退出/刷
     assert.equal(s.gunParts, 1);
     assert.equal(findTile(s.world, MAP_TILE_IDS.salvageYard)!.resourcePoint!.owner, 'player');
     assert.equal(s.mechanicLevel, 3);
-    assert.equal(act.workerCap(s), 7);
+    assert.equal(act.workerCap(s), 12);
     assert.equal(act.settleActiveBattle(s), null, '幂等：重复结算无效');
   }
 

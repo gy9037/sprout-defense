@@ -24,7 +24,7 @@ test('A01 新档注册，队长一人完成首批', () => {
   assert.equal(s.learned.rifle1, false);
   assert.equal(s.money, 0);
   assert.equal(s.workers, 0);
-  assert.equal(act.workerCap(s), 3);
+  assert.equal(act.workerCap(s), 5);
 
   captainMakesPistol(s);
   advance(s, 29.9 * S);
@@ -213,12 +213,13 @@ test('A17 遣散顺序：先待命后制造，队长不变', () => {
 test('离线：最多 8 小时，重复同步不重复记账（A12/A21 规则层前置）', () => {
   const s = newGame(0);
   s.workers = 2;
+  s.captain = { kind: 'contract' };
   s.money = 1000;
   const r = syncToReal(s, 9 * 60 * MIN);
   assert.equal(r.elapsedMs, OFFLINE_CAP_MS);
   assert.equal(r.wagesPaid, 960);
-  assert.equal(s.money, 40);
+  assert.equal(s.money, 1000 + 480 * 4 - 960);
   const again = syncToReal(s, 9 * 60 * MIN);
   assert.equal(again.elapsedMs, 0);
-  assert.equal(s.money, 40);
+  assert.equal(s.money, 1000 + 480 * 4 - 960);
 });

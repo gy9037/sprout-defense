@@ -7,6 +7,16 @@ export interface Report {
   rawGapMs: number;
   /** 是否触发 8 小时离线结算上限（A12 / A21） */
   cappedByOfflineLimit: boolean;
+  /** RC3 是否因离线前净亏损而触发离线锁定保护（0 收益、0 扣薪） */
+  offlineFrozenForLoss: boolean;
+  /** RC3 产线自动买料数量与花费 */
+  autoBoughtMaterials: number;
+  autoSpentMoney: number;
+  /** RC3 产线自动卖弹批次与收入 */
+  autoSoldBatches: Record<RecipeId, number>;
+  autoSoldIncome: number;
+  /** RC3 期间恢复的守军数量 */
+  garrisonRecovered: number;
   income: number;
   wagesDue: number;
   wagesPaid: number;
@@ -30,6 +40,12 @@ export function emptyReport(): Report {
     elapsedMs: 0,
     rawGapMs: 0,
     cappedByOfflineLimit: false,
+    offlineFrozenForLoss: false,
+    autoBoughtMaterials: 0,
+    autoSpentMoney: 0,
+    autoSoldBatches: { pistol1: 0, rifle1: 0 },
+    autoSoldIncome: 0,
+    garrisonRecovered: 0,
     income: 0,
     wagesDue: 0,
     wagesPaid: 0,

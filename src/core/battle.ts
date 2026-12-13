@@ -34,6 +34,8 @@ export interface BattleEnemy {
   alive: boolean;
   /** 是否已被惊动（方案 B：初期明牌守军待警，进入警戒范围/受击/入圈后追击） */
   alerted: boolean;
+  /** 守军来源：patrol（初期可见巡逻怪）或 nest（巢穴增援） */
+  origin: 'patrol' | 'nest';
 }
 
 export interface BattleShot {
@@ -72,9 +74,12 @@ export interface BattleState {
   captureStatus: CaptureStatus;
   wave1Spawned: boolean;
   wave2Spawned: boolean;
-  /** 右侧巢穴增援口剩余增援数（初始 1 只，占领 50% 刷出后归 0） */
+  /** 右侧巢穴增援口剩余增援数（满编 2 只，占领 50% 刷出后归 0） */
   reinforcementsRemaining: number;
+  /** 本场开战时节点守军总数（用于 6 格守军图标条展示） */
+  garrisonMax: number;
   enemiesKilled: number;
+  ammoSpent: { pistol1: number; rifle1: number };
   lootCollected: BattleLoot;
   /** 请求撤退后的剩余倒计时（ms），null 表示未请求撤退 */
   retreatRemainingMs: number | null;
@@ -100,6 +105,10 @@ export interface BattleSettlement {
   lootGranted: BattleLoot;
   capturedControl: boolean;
   mechanicLeveledUp: boolean;
+  enemiesKilled: number;
+  remainingGarrison: number;
+  garrisonMax: number;
+  ammoSpent: { pistol1: number; rifle1: number };
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -182,11 +191,20 @@ function moveTowards(
   return { x, y, arrived: false };
 }
 
+const PATROL_SPAWNS: readonly { x: number; y: number }[] = [
+  { x: 17.6, y: 2.5 },
+  { x: 17.6, y: 9.5 },
+  { x: 21.2, y: 2.8 },
+  { x: 21.2, y: 9.2 },
+];
+
 export function createSalvageYardBattle(
   targetTileId: string,
   targetName: string,
   squad: readonly SquadMemberLoadout[],
   startedAtClockMs: number,
+  patrolCount: number = BATTLE.patrolMax,
+  nestCount: number = BATTLE.nestMax,
 ): BattleState {
   const snapshotSquad: SquadMemberLoadout[] = squad.map((m) => ({
     weapon: m.weapon,
@@ -221,11 +239,20 @@ export function createSalvageYardBattle(
     };
   });
 
-  // 方案 B：开战前即明牌部署 2 只初期守军（位置、血量与警戒范围可见），剩余增援 1 只在巢穴增援口待命
-  const initialEnemies: BattleEnemy[] = [
-    { id: 'm1', hp: BATTLE.mutant.maxHp, maxHp: BATTLE.mutant.maxHp, x: 18.2, y: 2.8, cooldownMs: 300, alive: true, alerted: false },
-    { id: 'm2', hp: BATTLE.mutant.maxHp, maxHp: BATTLE.mutant.maxHp, x: 18.2, y: 9.2, cooldownMs: 300, alive: true, alerted: false },
-  ];
+  // RC3 持久战场：按节点当前剩余守军部署（满编 4 只可见巡逻怪 + 2 只巢穴增援）
+  const pCount = Math.max(0, Math.min(BATTLE.patrolMax, Math.floor(patrolCount)));
+  const nCount = Math.max(0, Math.min(BATTLE.nestMax, Math.floor(nestCount)));
+  const initialEnemies: BattleEnemy[] = PATROL_SPAWNS.slice(0, pCount).map((pos, idx) => ({
+    id: `m${idx + 1}`,
+    hp: BATTLE.mutant.maxHp,
+    maxHp: BATTLE.mutant.maxHp,
+    x: pos.x,
+    y: pos.y,
+    cooldownMs: 300,
+    alive: true,
+    alerted: false,
+    origin: 'patrol',
+  }));
 
   return {
     targetTileId,
@@ -244,9 +271,11 @@ export function createSalvageYardBattle(
     captureMs: 0,
     captureStatus: 'empty',
     wave1Spawned: true,
-    wave2Spawned: false,
-    reinforcementsRemaining: 1,
+    wave2Spawned: nCount <= 0,
+    reinforcementsRemaining: nCount,
+    garrisonMax: BATTLE.garrisonMax,
     enemiesKilled: 0,
+    ammoSpent: { pistol1: 0, rifle1: 0 },
     lootCollected: { materials: 0, gunParts: 0 },
     retreatRemainingMs: null,
     outcome: null,
@@ -361,19 +390,22 @@ function currentAmmo(u: BattleUnit): number {
   return u.backupPistolAmmo;
 }
 
-function consumeAmmo(u: BattleUnit): boolean {
+function consumeAmmo(b: BattleState, u: BattleUnit): boolean {
   if (u.activeWeapon === u.primaryWeapon) {
     if (u.ammo <= 0) return false;
     u.ammo -= 1;
+    if (u.activeWeapon === 'pistol') b.ammoSpent.pistol1 += 1;
+    else b.ammoSpent.rifle1 += 1;
     trySwitchToBackupPistol(u);
     return true;
   }
   if (u.backupPistolAmmo <= 0) return false;
   u.backupPistolAmmo -= 1;
+  b.ammoSpent.pistol1 += 1;
   return true;
 }
 
-function spawnEnemy(b: BattleState, id: string, x: number, y: number, alerted = true): void {
+function spawnEnemy(b: BattleState, id: string, x: number, y: number, alerted = true, origin: 'patrol' | 'nest' = 'nest'): void {
   b.enemies.push({
     id,
     hp: BATTLE.mutant.maxHp,
@@ -383,6 +415,7 @@ function spawnEnemy(b: BattleState, id: string, x: number, y: number, alerted = 
     cooldownMs: 300,
     alive: true,
     alerted,
+    origin,
   });
 }
 
@@ -437,7 +470,7 @@ function stepSlice(b: BattleState, dt: number): void {
     }
 
     if (targetEnemy && dist(u.x, u.y, targetEnemy.x, targetEnemy.y) <= wSpec.range) {
-      if (u.cooldownMs <= 0 && currentAmmo(u) > 0 && consumeAmmo(u)) {
+      if (u.cooldownMs <= 0 && currentAmmo(u) > 0 && consumeAmmo(b, u)) {
         u.cooldownMs = wSpec.intervalMs;
         targetEnemy.hp = Math.max(0, targetEnemy.hp - wSpec.damage);
         b.shots.push({
@@ -538,11 +571,22 @@ function stepSlice(b: BattleState, dt: number): void {
     b.captureStatus = 'empty';
   }
 
-  // 5. 占领过半（≥50%）从右侧巢穴增援口刷出最后 1 只增援，剩余增援 1→0（仅触发一次）
+  // 5. 占领过半（≥50%）从右侧巢穴增援口刷出全部剩余增援（满编 2 只，仅触发一次）
   if (!b.wave2Spawned && b.captureMs >= BATTLE.captureTargetMs / 2) {
     b.wave2Spawned = true;
+    const toSpawn = b.reinforcementsRemaining;
     b.reinforcementsRemaining = 0;
-    spawnEnemy(b, 'm3', BATTLE.reinforcementPoint.x, BATTLE.reinforcementPoint.y, true);
+    for (let i = 0; i < toSpawn; i++) {
+      const oy = toSpawn === 1 ? 0 : i === 0 ? -0.65 : 0.65;
+      spawnEnemy(
+        b,
+        `n${i + 1}`,
+        BATTLE.reinforcementPoint.x,
+        BATTLE.reinforcementPoint.y + oy,
+        true,
+        'nest',
+      );
+    }
   }
 
   // 6. 胜负与撤退判定

@@ -204,3 +204,421 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
   background: #232721;
   margin-top: 6px;
 }
+
+/* ==================== RC3 视觉可视化与交互升级 ==================== */
+
+/* 场景背景面板容器（工坊 / 仓库 / 海岸战术海图） */
+.scene-shell {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background-size: cover;
+  background-position: center;
+  overflow: hidden;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+.scene-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(16, 18, 16, 0.78) 0%, rgba(16, 18, 16, 0.88) 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+.scene-shell > * {
+  position: relative;
+  z-index: 1;
+}
+.scene-shell .card,
+.scene-shell .line-card {
+  background: rgba(24, 27, 23, 0.86);
+  backdrop-filter: blur(2px);
+}
+
+/* 顶栏方舟 HUD + 60 秒发薪进度条 + 离线状态灯 + 飘字 */
+.hud-topbar {
+  background: linear-gradient(180deg, #21251f 0%, #191c18 100%);
+  border: 1px solid #3c4237;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  position: relative;
+}
+.hud-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(15, 17, 15, 0.65);
+  border: 1px solid #353a31;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 13px;
+  position: relative;
+}
+.hud-pill b {
+  color: var(--accent);
+}
+.payroll-meter {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 124px;
+}
+.payroll-bar {
+  height: 5px;
+  width: 100%;
+  background: #2b3028;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.payroll-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #d9a441, #e07a5f);
+  transition: width 0.2s linear;
+}
+.offline-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #3a4035;
+  background: rgba(16, 18, 16, 0.72);
+}
+.offline-lamp .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.offline-lamp.ok {
+  border-color: #46663d;
+  color: #b7dfa6;
+}
+.offline-lamp.ok .dot {
+  background: #7fb069;
+  box-shadow: 0 0 6px #7fb069;
+}
+.offline-lamp.locked {
+  border-color: #8a4437;
+  color: #f3b19c;
+}
+.offline-lamp.locked .dot {
+  background: #e07a5f;
+  box-shadow: 0 0 6px #e07a5f;
+}
+.loss-warn {
+  color: #f28b74;
+  font-weight: 600;
+  font-size: 12px;
+  background: rgba(168, 52, 36, 0.24);
+  border: 1px solid #8a4437;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+/* 轻量飘字（发薪扣款 / 备战快捷购买）与库存弹跳高亮 */
+.float-pop {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  animation: float-rise 2.4s ease-out forwards;
+}
+.float-pop.wage {
+  color: #ffb299;
+  background: rgba(160, 50, 35, 0.35);
+  border: 1px solid #964234;
+}
+.float-pop.buy {
+  color: #b8f2a2;
+  background: rgba(58, 112, 48, 0.42);
+  border: 1px solid #5f9450;
+}
+@keyframes float-rise {
+  0% { opacity: 0; transform: translateY(4px) scale(0.95); }
+  12% { opacity: 1; transform: translateY(0) scale(1); }
+  80% { opacity: 1; transform: translateY(-3px); }
+  100% { opacity: 0.2; transform: translateY(-7px); }
+}
+.stock-bump {
+  display: inline-block;
+  color: #b8f2a2 !important;
+  animation: stock-bump-kf 0.65s ease-out;
+}
+@keyframes stock-bump-kf {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.32); text-shadow: 0 0 8px #7fb069; }
+  100% { transform: scale(1); }
+}
+
+/* 生产线工坊：极简灰字角标 + 传送带动效 + 自动化条 */
+.line-card {
+  position: relative;
+}
+.idle-corner-badge {
+  font-size: 11px;
+  color: #8b8f84;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid #32362e;
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: auto;
+}
+.conveyor-track {
+  height: 6px;
+  border-radius: 3px;
+  background: #262a23;
+  margin: 6px 0 8px;
+  overflow: hidden;
+  border: 1px solid #32372e;
+}
+.conveyor-track.running {
+  background: repeating-linear-gradient(
+    -45deg,
+    #3a4d34 0px,
+    #3a4d34 8px,
+    #253122 8px,
+    #253122 16px
+  );
+  background-size: 22.6px 22.6px;
+  animation: conveyor-move 0.9s linear infinite;
+}
+@keyframes conveyor-move {
+  from { background-position: 0 0; }
+  to { background-position: 22.6px 0; }
+}
+.line-auto-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 7px 10px;
+  margin-top: 8px;
+  background: rgba(14, 16, 14, 0.6);
+  border: 1px solid #32372f;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.line-auto-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--text);
+}
+.tier-badge {
+  font-size: 11px;
+  color: #d9a441;
+  background: rgba(217, 164, 65, 0.12);
+  border: 1px solid rgba(217, 164, 65, 0.35);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+/* 仓库 72×72 暗钢物资槽位网格 */
+.wh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 72px);
+  gap: 10px;
+  margin: 10px 0 12px;
+}
+.wh-slot {
+  width: 72px;
+  height: 72px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #252923 0%, #171a16 100%);
+  border: 1px solid #3e4439;
+  border-radius: 8px;
+  cursor: pointer;
+  padding: 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: border-color 0.15s, transform 0.12s;
+}
+.wh-slot:hover {
+  border-color: #7c8574;
+  transform: translateY(-1px);
+}
+.wh-slot.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(217, 164, 65, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.wh-slot.empty {
+  opacity: 0.45;
+}
+.wh-slot-name {
+  font-size: 10px;
+  color: #c5c4bc;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 64px;
+}
+.wh-slot-qty {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f4e1ad;
+  background: rgba(12, 14, 12, 0.85);
+  padding: 0 4px;
+  border-radius: 3px;
+  line-height: 1.3;
+}
+.wh-detail {
+  background: rgba(15, 18, 15, 0.82);
+  border: 1px solid #3a4035;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.ledger-fold {
+  background: rgba(15, 18, 15, 0.72);
+  border: 1px solid #343930;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 10px;
+}
+.ledger-fold summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* 海岸战术海图与 SVG 航路 */
+.coastal-map-wrap {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid #3d473d;
+  background-size: cover;
+  background-position: center;
+  padding: 10px;
+  overflow: hidden;
+}
+.coastal-map-wrap::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(11, 18, 22, 0.48);
+  pointer-events: none;
+  z-index: 0;
+}
+.route-svg {
+  position: absolute;
+  inset: 10px;
+  width: calc(100% - 20px);
+  height: calc(100% - 20px);
+  pointer-events: none;
+  z-index: 1;
+}
+.coastal-map-wrap .map-grid {
+  position: relative;
+  z-index: 2;
+}
+.coastal-map-wrap .map-tile {
+  background: rgba(19, 25, 24, 0.82);
+  border-color: rgba(120, 142, 132, 0.45);
+}
+.coastal-map-wrap .map-tile.fog {
+  background: rgba(14, 19, 22, 0.62);
+  border-color: rgba(88, 102, 108, 0.25);
+  backdrop-filter: blur(1px);
+}
+.coastal-map-wrap .map-tile.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(217, 164, 65, 0.35);
+}
+
+/* 6 格守军图标条 */
+.garrison-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
+.g-slot {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+  border: 1px solid #484d44;
+}
+.g-slot.patrol.alive {
+  background: #d9534f;
+  border-color: #f08a86;
+}
+.g-slot.nest.alive {
+  background: #d9822b;
+  border-color: #f5b971;
+}
+.g-slot.dead {
+  background: rgba(40, 44, 39, 0.7);
+  border-color: #363a33;
+}
+
+/* 图标化战场结算弹层 */
+.settlement-stamp {
+  display: inline-block;
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  padding: 6px 18px;
+  border-radius: 6px;
+  border: 2px solid;
+  margin-bottom: 12px;
+}
+.settlement-stamp.victory {
+  color: #a9e58f;
+  border-color: #7fb069;
+  background: rgba(65, 118, 52, 0.25);
+}
+.settlement-stamp.retreat {
+  color: #f3d27a;
+  border-color: #d9a441;
+  background: rgba(168, 124, 34, 0.22);
+}
+.settlement-stamp.defeat {
+  color: #f49b87;
+  border-color: #d64933;
+  background: rgba(168, 48, 34, 0.25);
+}
+.settlement-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+.settlement-stat {
+  background: rgba(14, 17, 14, 0.78);
+  border: 1px solid #353b32;
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.settlement-stat .label {
+  font-size: 11px;
+  color: var(--muted);
+  display: block;
+  margin-bottom: 3px;
+}
+.settlement-stat .val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}

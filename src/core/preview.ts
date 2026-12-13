@@ -1,4 +1,5 @@
 import { ECONOMY, MINUTE_MS, RECIPES, type RecipeId } from './config.ts';
+import { getAmmoSellTierInfo } from './market.ts';
 import { linePersons, speedFactor } from './production.ts';
 import type { GameState, Line } from './state.ts';
 
@@ -73,6 +74,62 @@ export function previewChange(s: GameState, change: ForecastChange): ChangePrevi
   if (!parts.length) parts.push('产量 0→0 发/分');
   parts.push(`净收支 ${fmtNet(before.netPerMinute)}→${fmtNet(after.netPerMinute)} 金/分`);
   return { before, after, text: parts.join(' · ') };
+}
+
+
+export interface ProfitabilitySummary {
+  expectedIncomePerMin: number;
+  productionNetGoldPerMin: number;
+  resourceValuePerMin: number;
+  contractIncomePerMin: number;
+  wagesPerMin: number;
+  netGoldPerMin: number;
+  /** 预计收益 < 总工资时为净亏损，离线结算将自动锁定防亏 */
+  isLoss: boolean;
+}
+
+/**
+ * RC3 评估当前稳态每分钟净收益（用于顶栏亏损预警与离线亏损冻结保护）：
+ * - 已启用有人力产线的预计每分钟净产金（当前阶梯收购单价 − 材料成本）
+ * - 已占领资源点的被动产出价值（原料/分 × 2 金）
+ * - 核心技师代加工收入（4 金/分）
+ * vs 每分钟总雇佣工资（普通人力 × 1 金/分）。
+ */
+export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): ProfitabilitySummary {
+  let productionNetGoldPerMin = 0;
+  for (const line of s.lines) {
+    const persons = linePersons(s, line);
+    if (!line.active || !line.recipe || !s.learned[line.recipe] || persons <= 0) continue;
+    const r = RECIPES[line.recipe];
+    const rpm = lineRoundsPerMinute(s, line, persons);
+    const batchesPerMin = rpm / r.roundsPerBatch;
+    const unitPrice = getAmmoSellTierInfo(s, line.recipe, nowRealMs).unitPrice;
+    const netPerBatch = Math.max(0, unitPrice - r.materialsPerBatch * ECONOMY.materialPrice);
+    productionNetGoldPerMin += batchesPerMin * netPerBatch;
+  }
+
+  let resourceValuePerMin = 0;
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (rp && rp.owner === 'player') {
+      resourceValuePerMin += rp.yieldMaterialsPerMin * ECONOMY.materialPrice;
+    }
+  }
+
+  const contractIncomePerMin =
+    s.captain.kind === 'contract' ? (MINUTE_MS / ECONOMY.contractMs) * ECONOMY.contractPay : 0;
+  const wagesPerMin = s.workers * ECONOMY.wagePerWorkerPerMinute;
+  const expectedIncomePerMin = productionNetGoldPerMin + resourceValuePerMin + contractIncomePerMin;
+  const netGoldPerMin = expectedIncomePerMin - wagesPerMin;
+  return {
+    expectedIncomePerMin,
+    productionNetGoldPerMin,
+    resourceValuePerMin,
+    contractIncomePerMin,
+    wagesPerMin,
+    netGoldPerMin,
+    isLoss: expectedIncomePerMin < wagesPerMin,
+  };
 }
 
 export { linePersons };
