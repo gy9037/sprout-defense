@@ -57,6 +57,7 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; z-index: 30; }
 .modal > div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 18px 22px; max-width: 560px; width: 92%; }
 input[type=number] { width: 64px; background: #111; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px; }
+input[type=text], select { background: #111; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; font: inherit; }
 
 /* M2 5x5 近海区域图与备战布局 */
 .region-layout { display: grid; grid-template-columns: minmax(340px, 1.1fr) minmax(320px, 1fr); gap: 12px; align-items: start; }
@@ -82,3 +83,124 @@ input[type=number] { width: 64px; background: #111; color: var(--text); border: 
 .capture-fill { height: 100%; background: var(--ok); transition: width 0.1s linear; }
 #battle-canvas { width: 100%; max-width: 960px; margin: 8px auto 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 #battle-canvas canvas { display: block; width: 100% !important; height: auto !important; }
+
+/* ---------- RC2 顶栏常驻人力薪资条、流水线卡片、装备配套与方案 B ---------- */
+.workforce-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #1a1d19;
+  border: 1px solid #343931;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.debt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #2f1b19;
+  border: 1px solid #b55347;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.btn-primary {
+  background: #334a2d;
+  border-color: #7fb069;
+  color: #eef7e8;
+  font-weight: 600;
+}
+.btn-primary:hover:not(:disabled) {
+  background: #3d5a36;
+}
+.line-card {
+  background: #1d201c;
+  border: 1px solid #353932;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+.line-visual-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px dashed #32362f;
+}
+.crew-slots {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.crew-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 4px;
+  font-size: 12px;
+  border: 1px solid #3f443b;
+  background: #252923;
+}
+.crew-slot.core {
+  border-color: #d9a441;
+  background: #2c2618;
+  color: #f3d285;
+}
+.crew-slot.worker {
+  border-color: #6b8e5e;
+  background: #202a1d;
+  color: #cbe3bf;
+}
+.crew-slot.empty {
+  border-style: dashed;
+  color: #888c82;
+}
+.inv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.loadout-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+.loadout-card {
+  background: #1d201c;
+  border: 1px solid #353932;
+  border-radius: 8px;
+  padding: 12px;
+}
+.step-box {
+  background: #1b1e1a;
+  border: 1px solid #333830;
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+.map-tile.fog {
+  opacity: 0.58;
+  background: repeating-linear-gradient(135deg, #1b1d19, #1b1d19 6px, #21241f 6px, #21241f 12px);
+}
+.preset-pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: #232721;
+  margin-top: 6px;
+}

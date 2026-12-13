@@ -30,6 +30,8 @@ class SalvageYardScene extends Phaser.Scene {
   private unitSprites = new Map<string, Phaser.GameObjects.Image>();
   private unitLabels = new Map<string, Phaser.GameObjects.Text>();
   private enemySprites = new Map<string, Phaser.GameObjects.Image>();
+  private nestLabel!: Phaser.GameObjects.Text;
+  private phaseBanner!: Phaser.GameObjects.Text;
   private dragStart: { x: number; y: number } | null = null;
   private dragCurrent: { x: number; y: number } | null = null;
   private hudAccMs = 0;
@@ -102,6 +104,27 @@ class SalvageYardScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(900);
 
+    const np = BATTLE.reinforcementPoint;
+    this.nestLabel = this.add
+      .text(np.x * TILE_PX - 68, (np.y - 1.35) * TILE_PX, '巢穴增援口 · 剩余增援：1 只', {
+        fontSize: '11px',
+        color: '#f2a27d',
+        backgroundColor: 'rgba(30,16,14,0.85)',
+        padding: { x: 5, y: 2 },
+      })
+      .setOrigin(0.5)
+      .setDepth(920);
+
+    this.phaseBanner = this.add
+      .text(CANVAS_W / 2, 22, '战前部署暂停中 · 右键部署区调整站位 · 点击上方「开始行动」开战', {
+        fontSize: '13px',
+        color: '#f5d27a',
+        backgroundColor: 'rgba(20,22,19,0.88)',
+        padding: { x: 10, y: 4 },
+      })
+      .setOrigin(0.5)
+      .setDepth(980);
+
     // 键鼠交互：左键单选/拖框多选；右键地面移动/右键敌人集火
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       const b = this.cb.getBattle();
@@ -172,7 +195,9 @@ class SalvageYardScene extends Phaser.Scene {
         hitEnemyId = e.id;
       }
     }
-    if (hitEnemyId) {
+    if (b.phase === 'deploy') {
+      commandMove(b, px / TILE_PX, py / TILE_PX);
+    } else if (hitEnemyId) {
       commandAttackEnemy(b, hitEnemyId);
     } else {
       commandMove(b, px / TILE_PX, py / TILE_PX);
@@ -206,11 +231,28 @@ class SalvageYardScene extends Phaser.Scene {
     this.gfx.clear();
     this.overlayGfx.clear();
 
-    // 部署区轮廓
-    this.gfx.lineStyle(1.5, 0xd9a441, 0.45);
-    this.gfx.fillStyle(0xd9a441, 0.08);
-    this.gfx.fillRect(0.8 * TILE_PX, 2.5 * TILE_PX, 3.6 * TILE_PX, 7 * TILE_PX);
-    this.gfx.strokeRect(0.8 * TILE_PX, 2.5 * TILE_PX, 3.6 * TILE_PX, 7 * TILE_PX);
+    // 部署区轮廓（战前部署阶段高亮提示可右键调位）
+    const dz = BATTLE.deployZone;
+    const isDeploy = b.phase === 'deploy';
+    this.gfx.lineStyle(isDeploy ? 2.5 : 1.5, 0xd9a441, isDeploy ? 0.92 : 0.45);
+    this.gfx.fillStyle(0xd9a441, isDeploy ? 0.16 : 0.07);
+    this.gfx.fillRect(dz.x1 * TILE_PX, dz.y1 * TILE_PX, (dz.x2 - dz.x1) * TILE_PX, (dz.y2 - dz.y1) * TILE_PX);
+    this.gfx.strokeRect(dz.x1 * TILE_PX, dz.y1 * TILE_PX, (dz.x2 - dz.x1) * TILE_PX, (dz.y2 - dz.y1) * TILE_PX);
+    this.phaseBanner.setVisible(isDeploy);
+
+    // 右侧巢穴增援口标识与剩余增援提示
+    const np = BATTLE.reinforcementPoint;
+    const hasReinf = b.reinforcementsRemaining > 0;
+    this.gfx.fillStyle(hasReinf ? 0xd64933 : 0x555852, hasReinf ? 0.3 : 0.18);
+    this.gfx.lineStyle(2.5, hasReinf ? 0xe07a5f : 0x777a72, 0.95);
+    this.gfx.fillCircle(np.x * TILE_PX, np.y * TILE_PX, 22);
+    this.gfx.strokeCircle(np.x * TILE_PX, np.y * TILE_PX, 22);
+    this.nestLabel.setText(
+      hasReinf
+        ? `巢穴增援口 · 剩余增援：${b.reinforcementsRemaining} 只（50%出现）`
+        : '巢穴增援口 · 剩余增援：0 只（无更多增援）',
+    );
+    this.nestLabel.setColor(hasReinf ? '#f2a27d' : '#9aa096');
 
     // 占领圈状态颜色
     const c = BATTLE.captureCircle;
@@ -310,6 +352,13 @@ class SalvageYardScene extends Phaser.Scene {
         continue;
       }
       sp.setVisible(true);
+      // 战前部署阶段或未惊动守军绘制清晰警戒范围圈，便于玩家规划绕棚路线
+      if (isDeploy || !e.alerted) {
+        this.gfx.lineStyle(1.5, 0xe07a5f, isDeploy ? 0.42 : 0.22);
+        this.gfx.fillStyle(0xe07a5f, isDeploy ? 0.06 : 0.03);
+        this.gfx.fillCircle(px, py, BATTLE.mutantAggroRadius * TILE_PX);
+        this.gfx.strokeCircle(px, py, BATTLE.mutantAggroRadius * TILE_PX);
+      }
       this.gfx.fillStyle(0x000000, 0.35);
       this.gfx.fillEllipse(px, py + 2, 30, 12);
 

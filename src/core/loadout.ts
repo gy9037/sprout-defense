@@ -1,0 +1,126 @@
+import { RECIPES, WEAPONS, type RecipeId, type WeaponId } from './config.ts';
+import type { GameState, SquadMemberLoadout } from './state.ts';
+
+export interface LoadoutPreset {
+  id: string;
+  name: string;
+  weapon: WeaponId;
+  ammo: number;
+  isDefault?: boolean;
+}
+
+export interface PresetStockInfo {
+  presetId: string;
+  weaponStock: number;
+  ammoRecipe: RecipeId;
+  ammoStock: number;
+  /** 当前仓库最多可配齐多少套该方案 */
+  maxSets: number;
+  /** 若连 1 套都配不齐，给出明确缺口说明 */
+  shortageText: string | null;
+}
+
+export type LoadoutResult = { ok: true } | { ok: false; reason: string };
+
+const ok: LoadoutResult = { ok: true };
+const fail = (reason: string): LoadoutResult => ({ ok: false, reason });
+
+export function createDefaultLoadoutPresets(): LoadoutPreset[] {
+  return [
+    { id: 'preset-pistol', name: '手枪配套', weapon: 'pistol', ammo: 12, isDefault: true },
+    { id: 'preset-rifle', name: '步枪配套', weapon: 'ak47', ammo: 12, isDefault: true },
+  ];
+}
+
+export function addLoadoutPreset(
+  s: GameState,
+  name: string,
+  weapon: WeaponId,
+  ammo: number,
+): LoadoutResult {
+  const trimmed = name.trim();
+  if (!trimmed) return fail('配套名称不能为空');
+  if (trimmed.length > 20) return fail('配套名称不能超过 20 个字');
+  if (!Number.isFinite(ammo)) return fail('带弹数量无效');
+  const rounds = Math.floor(ammo);
+  if (rounds <= 0) return fail('带弹数量须大于 0');
+  if (s.loadoutPresets.length >= 8) return fail('最多保存 8 套装备配套方案');
+  const id = `preset-custom-${Date.now()}-${s.loadoutPresets.length + 1}`;
+  s.loadoutPresets.push({ id, name: trimmed, weapon, ammo: rounds });
+  return ok;
+}
+
+export function updateLoadoutPreset(
+  s: GameState,
+  id: string,
+  patch: { name?: string; weapon?: WeaponId; ammo?: number },
+): LoadoutResult {
+  const preset = s.loadoutPresets.find((p) => p.id === id);
+  if (!preset) return fail('未找到对应装备配套方案');
+  if (patch.name !== undefined) {
+    const trimmed = patch.name.trim();
+    if (!trimmed) return fail('配套名称不能为空');
+    if (trimmed.length > 20) return fail('配套名称不能超过 20 个字');
+    preset.name = trimmed;
+  }
+  if (patch.weapon !== undefined) {
+    preset.weapon = patch.weapon;
+  }
+  if (patch.ammo !== undefined) {
+    if (!Number.isFinite(patch.ammo)) return fail('带弹数量无效');
+    const rounds = Math.floor(patch.ammo);
+    if (rounds <= 0) return fail('带弹数量须大于 0');
+    preset.ammo = rounds;
+  }
+  return ok;
+}
+
+export function deleteLoadoutPreset(s: GameState, id: string): LoadoutResult {
+  const idx = s.loadoutPresets.findIndex((p) => p.id === id);
+  if (idx < 0) return fail('未找到对应装备配套方案');
+  if (s.loadoutPresets.length <= 1) return fail('至少需保留 1 套装备配套方案');
+  s.loadoutPresets.splice(idx, 1);
+  return ok;
+}
+
+export function evaluatePresetStock(s: GameState, preset: LoadoutPreset): PresetStockInfo {
+  const weaponMeta = WEAPONS[preset.weapon];
+  const weaponStock = preset.weapon === 'ak47' ? s.rifles : s.pistols;
+  const ammoRecipe = weaponMeta.ammoRecipe;
+  const ammoStock = s.ammo[ammoRecipe];
+  const setsByAmmo = preset.ammo > 0 ? Math.floor(ammoStock / preset.ammo) : 0;
+  const maxSets = Math.min(weaponStock, setsByAmmo);
+
+  const shortages: string[] = [];
+  if (weaponStock < 1) {
+    shortages.push(`缺 ${weaponMeta.name}（现有 0）`);
+  }
+  if (ammoStock < preset.ammo) {
+    shortages.push(`${RECIPES[ammoRecipe].name}不足（现有 ${ammoStock} / 需 ${preset.ammo} 发）`);
+  }
+
+  return {
+    presetId: preset.id,
+    weaponStock,
+    ammoRecipe,
+    ammoStock,
+    maxSets,
+    shortageText: shortages.length ? shortages.join('；') : null,
+  };
+}
+
+/** 按选定的各套装备配套数量生成出征小队配装清单 */
+export function buildSquadFromPresetCounts(
+  s: GameState,
+  counts: Readonly<Record<string, number>>,
+): SquadMemberLoadout[] {
+  const squad: SquadMemberLoadout[] = [];
+  for (const preset of s.loadoutPresets) {
+    const raw = counts[preset.id] ?? 0;
+    const n = Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+    for (let i = 0; i < n; i++) {
+      squad.push({ weapon: preset.weapon, ammo: preset.ammo });
+    }
+  }
+  return squad;
+}

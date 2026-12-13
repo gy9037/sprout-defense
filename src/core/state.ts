@@ -1,4 +1,5 @@
 import type { BattleState } from './battle.ts';
+import { createDefaultLoadoutPresets, type LoadoutPreset } from './loadout.ts';
 import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
 import { createInitialWorld, type WorldState } from './world.ts';
 
@@ -104,6 +105,8 @@ export interface GameState {
   expedition: ActiveExpedition | null;
   /** 进行中的沿岸回收场占领战状态（未正式结算前退出/刷新恢复战前快照） */
   activeBattle: BattleState | null;
+  /** 备战页管理的装备配套方案（RC2） */
+  loadoutPresets: LoadoutPreset[];
 }
 
 export function newGame(nowRealMs: number): GameState {
@@ -140,6 +143,7 @@ export function newGame(nowRealMs: number): GameState {
     world: createInitialWorld(),
     expedition: null,
     activeBattle: null,
+    loadoutPresets: createDefaultLoadoutPresets(),
   };
 }
 
