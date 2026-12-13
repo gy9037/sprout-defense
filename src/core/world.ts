@@ -1,4 +1,4 @@
-import { EXPEDITION, MAP_TILE_IDS } from './config.ts';
+import { BATTLE, EXPEDITION, MAP_TILE_IDS } from './config.ts';
 
 export type MapTileKind = 'ark' | 'tutorial_wreck' | 'resource_point' | 'explore_spot' | 'fog';
 
@@ -20,6 +20,16 @@ export interface ResourcePointState {
   captureProgress: number;
   lastYieldClockMs: number | null;
   yieldMaterialsPerMin: number;
+  /** RC3 守军上限（6 只：4 巡逻 + 2 增援巢穴） */
+  garrisonMax: number;
+  /** 当前剩余巡逻守军（0..4） */
+  patrolAlive: number;
+  /** 当前剩余巢穴增援（0..2） */
+  nestAlive: number;
+  /** 当前总存活守军 = patrolAlive + nestAlive */
+  garrisonAlive: number;
+  /** 守军恢复计时累计（每满 3,600,000 ms 恢复 1 只，优先补巢穴再补巡逻） */
+  garrisonRegenMs: number;
 }
 
 export interface MapTile {
@@ -81,6 +91,11 @@ export function createInitialWorld(): WorldState {
             captureProgress: 0,
             lastYieldClockMs: null,
             yieldMaterialsPerMin: EXPEDITION.resourcePointYieldPerMinute,
+            garrisonMax: BATTLE.garrisonMax,
+            patrolAlive: BATTLE.patrolMax,
+            nestAlive: BATTLE.nestMax,
+            garrisonAlive: BATTLE.garrisonMax,
+            garrisonRegenMs: 0,
           },
         });
       } else if (id === MAP_TILE_IDS.exploreNorth) {

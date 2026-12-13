@@ -156,7 +156,7 @@ test('A06 整备台研究部署、拆一修一、买步枪配方造首批步枪�
   const s = findPreset('A06')!.make(0);
   assert.equal(s.money, 34);
   assert.equal(s.mechanicLevel, 1);
-  assert.equal(act.workerCap(s), 3);
+  assert.equal(act.workerCap(s), 5);
 
   // 未研究前不能部署
   assert.equal(act.deployWorkbench(s).ok, false);
@@ -178,7 +178,7 @@ test('A06 整备台研究部署、拆一修一、买步枪配方造首批步枪�
   assert.equal(s.deviceParts, 0);
   assert.equal(s.workbench.deployed, true);
   assert.equal(s.mechanicLevel, 2);
-  assert.equal(act.workerCap(s), 5);
+  assert.equal(act.workerCap(s), 8);
 
   // 设备零件不可替代枪械零件：哪怕临时有设备零件，无枪械零件仍不能修
   s.deviceParts = 5;

@@ -49,13 +49,14 @@ test('离线 9 小时只结 8 小时工资，再刷新不扣第二次', () => {
   const kv = memKV();
   const s = register(kv, 0);
   s.workers = 2;
+  s.captain = { kind: 'contract' };
   s.money = 1000;
   save(kv, s);
   const a = loadAndSync(kv, 9 * 60 * MIN)!;
   assert.equal(a.report.wagesPaid, 960);
-  assert.equal(a.state.money, 40);
+  assert.equal(a.state.money, 1000 + 480 * 4 - 960);
   const b = loadAndSync(kv, 9 * 60 * MIN)!;
-  assert.equal(b.state.money, 40);
+  assert.equal(b.state.money, 1000 + 480 * 4 - 960);
 });
 
 test('版本不符的存档拒绝读取', () => {

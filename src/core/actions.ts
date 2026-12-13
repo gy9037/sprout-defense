@@ -1,5 +1,6 @@
 import { ECONOMY, RECIPES, WORKER_CAP_BY_LEVEL, type RecipeId } from './config.ts';
 import { apprenticeLinesAllowed, apprenticeLinesOpen, settleLine } from './production.ts';
+import { sellAmmoBatches } from './market.ts';
 import { emptyReport } from './report.ts';
 import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
 
@@ -7,6 +8,7 @@ export * from './workbench.ts';
 export * from './expedition.ts';
 export * from './battle.ts';
 export * from './loadout.ts';
+export * from './market.ts';
 
 /** 动作结果：失败时不修改状态，并说明缺什么 */
 export type Result = { ok: true } | { ok: false; reason: string };
@@ -63,7 +65,13 @@ export function setLineStaff(s: GameState, lineId: string, staff: number): Resul
   if (n > 5) return fail('每条线最多 5 个工位');
   const available = idleWorkers(s) + line.staff;
   if (n > available) return fail(`待命人力不足：可用 ${available} 人`);
+  const increased = n > line.staff;
   line.staff = n;
+  // RC3 Bug#1 修复：给已配置配方的产线安排人手时自动开工（仅用户主动点暂停时停工）
+  if (increased && line.recipe && !line.active) {
+    line.active = true;
+    settleLine(s, line, emptyReport());
+  }
   return ok;
 }
 
@@ -119,12 +127,9 @@ export function buyAmmoBatch(s: GameState, recipe: RecipeId): Result {
   return ok;
 }
 
-export function sellAmmoBatch(s: GameState, recipe: RecipeId): Result {
-  const r = RECIPES[recipe];
-  if (s.ammo[recipe] < r.roundsPerBatch) return fail(`库存不足 ${r.roundsPerBatch} 发`);
-  s.ammo[recipe] -= r.roundsPerBatch;
-  s.money += r.sellBatchPrice;
-  return ok;
+export function sellAmmoBatch(s: GameState, recipe: RecipeId, batches = 1): Result {
+  const res = sellAmmoBatches(s, recipe, batches);
+  return res.ok ? ok : fail(res.reason);
 }
 
 export function buyRecipe(s: GameState, recipe: RecipeId): Result {
@@ -159,11 +164,13 @@ export function addLineWorkforce(s: GameState, lineId: string): Result {
   if (lineTotalWorkforce(s, lineId) >= 5) return fail('每条线最多 5 个工位');
   if (s.captain.kind === 'idle') {
     s.captain = { kind: 'line', lineId };
+    if (line.recipe && !line.active) line.active = true;
     settleLine(s, line, emptyReport());
     return ok;
   }
   if (idleWorkers(s) > 0) {
     line.staff += 1;
+    if (line.recipe && !line.active) line.active = true;
     settleLine(s, line, emptyReport());
     return ok;
   }
@@ -215,4 +222,35 @@ export function pullWorkerFromProduction(s: GameState): Result {
     }
   }
   return fail('产线上没有可抽调的普通队员（免费核心人力不可出征）');
+}
+
+/** RC3 免费遣散闲置的普通雇佣工（不遣散免费核心技师、产线在岗人员或出征人员） */
+export function dismissIdleWorker(s: GameState, count = 1): Result {
+  if (!Number.isFinite(count)) return fail('遣散人数无效');
+  const n = Math.floor(count);
+  if (n <= 0) return fail('遣散人数须大于 0');
+  const idle = idleWorkers(s);
+  if (idle < n) return fail(`当前无闲置雇佣工可遣散（待命 ${idle} 人）`);
+  s.workers -= n;
+  return ok;
+}
+
+/** RC3 切换产线自动买料、自动卖弹与保留发数 */
+export function setLineAutomation(
+  s: GameState,
+  lineId: string,
+  patch: { autoBuyMaterials?: boolean; autoSellAmmo?: boolean; autoSellKeepRounds?: number },
+): Result {
+  const line = findLine(s, lineId);
+  if (!line) return fail('产线不存在');
+  if (patch.autoBuyMaterials !== undefined) line.autoBuyMaterials = Boolean(patch.autoBuyMaterials);
+  if (patch.autoSellAmmo !== undefined) line.autoSellAmmo = Boolean(patch.autoSellAmmo);
+  if (patch.autoSellKeepRounds !== undefined) {
+    const keep = Number.isFinite(patch.autoSellKeepRounds) ? Math.max(0, Math.floor(patch.autoSellKeepRounds)) : 24;
+    line.autoSellKeepRounds = keep;
+  }
+  if (line.autoBuyMaterials && line.active) {
+    settleLine(s, line, emptyReport());
+  }
+  return ok;
 }

@@ -1,6 +1,7 @@
 import type { BattleState } from './battle.ts';
 import { createDefaultLoadoutPresets, type LoadoutPreset } from './loadout.ts';
 import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
+import { localDayKey } from './market.ts';
 import { createInitialWorld, type WorldState } from './world.ts';
 
 export const SAVE_VERSION = 1;
@@ -28,6 +29,12 @@ export interface Line {
   staff: number;
   /** 五个工位，各自最多一批 */
   stations: (Batch | null)[];
+  /** RC3 缺料时若金币充足自动按黑市价补料 */
+  autoBuyMaterials: boolean;
+  /** RC3 成品超出保留阈值时自动按当前阶梯收购价卖出 */
+  autoSellAmmo: boolean;
+  /** RC3 自动卖弹保留发数（0 / 24 / 48 / 96，默认 24） */
+  autoSellKeepRounds: number;
 }
 
 export type CaptainPost = { kind: 'idle' } | { kind: 'line'; lineId: string } | { kind: 'contract' };
@@ -107,6 +114,11 @@ export interface GameState {
   activeBattle: BattleState | null;
   /** 备战页管理的装备配套方案（RC2） */
   loadoutPresets: LoadoutPreset[];
+  /** 24 小时自然日分弹种累计售出批次数（RC3） */
+  dailySales: {
+    dayKey: string;
+    batchesSold: Record<RecipeId, number>;
+  };
 }
 
 export function newGame(nowRealMs: number): GameState {
@@ -144,11 +156,25 @@ export function newGame(nowRealMs: number): GameState {
     expedition: null,
     activeBattle: null,
     loadoutPresets: createDefaultLoadoutPresets(),
+    dailySales: {
+      dayKey: localDayKey(nowRealMs),
+      batchesSold: { pistol1: 0, rifle1: 0 },
+    },
   };
 }
 
 export function makeLine(id: string, kind: Line['kind'], recipe: RecipeId | null): Line {
-  return { id, kind, recipe, active: false, staff: 0, stations: [null, null, null, null, null] };
+  return {
+    id,
+    kind,
+    recipe,
+    active: false,
+    staff: 0,
+    stations: [null, null, null, null, null],
+    autoBuyMaterials: false,
+    autoSellAmmo: false,
+    autoSellKeepRounds: 24,
+  };
 }
 
 export function productionWorkers(s: GameState): number {

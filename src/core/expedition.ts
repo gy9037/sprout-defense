@@ -222,7 +222,15 @@ export function dispatchExpedition(
   s.deployed += sum.workers;
 
   if (tile.kind === 'resource_point') {
-    s.activeBattle = createSalvageYardBattle(tile.id, tile.name, snapshotSquad, s.clockMs);
+    const rp = tile.resourcePoint!;
+    s.activeBattle = createSalvageYardBattle(
+      tile.id,
+      tile.name,
+      snapshotSquad,
+      s.clockMs,
+      rp.patrolAlive,
+      rp.nestAlive,
+    );
     return ok;
   }
 
@@ -430,19 +438,34 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
 
   let capturedControl = false;
   let mechanicLeveledUp = false;
+  let remainingGarrison = 0;
+  const targetTile = findTile(s.world, b.targetTileId);
   if (outcome === 'victory') {
-    const tile = findTile(s.world, b.targetTileId);
-    if (tile?.resourcePoint) {
-      const wasNeutral = tile.resourcePoint.owner !== 'player';
-      tile.resourcePoint.owner = 'player';
-      tile.resourcePoint.captureProgress = 100;
-      tile.resourcePoint.lastYieldClockMs = s.clockMs;
+    if (targetTile?.resourcePoint) {
+      const rp = targetTile.resourcePoint;
+      const wasNeutral = rp.owner !== 'player';
+      rp.owner = 'player';
+      rp.captureProgress = 100;
+      rp.lastYieldClockMs = s.clockMs;
+      rp.patrolAlive = 0;
+      rp.nestAlive = 0;
+      rp.garrisonAlive = 0;
+      rp.garrisonRegenMs = 0;
       capturedControl = true;
       if (wasNeutral && s.mechanicLevel < 3) {
         s.mechanicLevel = 3;
         mechanicLeveledUp = true;
       }
     }
+  } else if (targetTile?.resourcePoint) {
+    // RC3 持久消耗：正式撤退或全员战败结算时，将剩余守军写回地图节点；中途强退/刷新走 abortActiveBattle 不写回
+    const rp = targetTile.resourcePoint;
+    const alivePatrol = b.enemies.filter((e) => e.alive && e.origin === 'patrol').length;
+    const aliveNest = b.enemies.filter((e) => e.alive && e.origin === 'nest').length + b.reinforcementsRemaining;
+    rp.patrolAlive = alivePatrol;
+    rp.nestAlive = aliveNest;
+    rp.garrisonAlive = alivePatrol + aliveNest;
+    remainingGarrison = rp.garrisonAlive;
   }
 
   b.settled = true;
@@ -470,6 +493,10 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
     lootGranted,
     capturedControl,
     mechanicLeveledUp,
+    enemiesKilled: b.enemiesKilled,
+    remainingGarrison,
+    garrisonMax: b.garrisonMax,
+    ammoSpent: { ...b.ammoSpent },
   };
 }
 

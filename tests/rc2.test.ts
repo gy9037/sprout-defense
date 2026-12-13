@@ -103,8 +103,8 @@ test('RC2 方案 B 2.5D 战场：战前部署暂停态、2 只明牌初期守军
   );
   const b = s.activeBattle!;
   assert.equal(b.phase, 'deploy', '进场默认处于战前部署暂停态');
-  assert.equal(b.enemies.length, 2, '开战前已明牌可见 2 只初期守军');
-  assert.equal(b.reinforcementsRemaining, 1, '初始剩余增援为 1 只');
+  assert.equal(b.enemies.length, 4, '开战前已明牌可见 4 只初期巡逻守军');
+  assert.equal(b.reinforcementsRemaining, 2, '初始剩余增援为 2 只');
 
   // 部署暂停态下推进时间：战斗不流逝、敌人不移动、不占领
   const e0x = b.enemies[0]!.x;
@@ -123,6 +123,8 @@ test('RC2 方案 B 2.5D 战场：战前部署暂停态、2 只明牌初期守军
   assert.equal(b.phase, 'active');
   b.enemies[0]!.alive = false;
   b.enemies[1]!.alive = false;
+  b.enemies[2]!.alive = false;
+  b.enemies[3]!.alive = false;
   b.units[0]!.x = BATTLE.captureCircle.x;
   b.units[0]!.y = BATTLE.captureCircle.y;
   b.units[1]!.x = BATTLE.captureCircle.x - 1.0;
@@ -130,9 +132,9 @@ test('RC2 方案 B 2.5D 战场：战前部署暂停态、2 只明牌初期守军
   act.stepBattle(b, 10_000);
   assert.equal(b.wave2Spawned, true);
   assert.equal(b.reinforcementsRemaining, 0, '增援刷出后剩余增援更新为 0');
-  assert.equal(b.enemies.length, 3);
+  assert.equal(b.enemies.length, 6);
   assert.ok(
-    Math.hypot(b.enemies[2]!.x - BATTLE.reinforcementPoint.x, b.enemies[2]!.y - BATTLE.reinforcementPoint.y) < 3.0,
+    Math.hypot(b.enemies[4]!.x - BATTLE.reinforcementPoint.x, b.enemies[4]!.y - BATTLE.reinforcementPoint.y) < 3.0,
     '增援从右侧巢穴增援口出现',
   );
 

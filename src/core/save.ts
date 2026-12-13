@@ -3,6 +3,8 @@ import { createDefaultLoadoutPresets } from './loadout.ts';
 import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
+import { BATTLE } from './config.ts';
+import { localDayKey } from './market.ts';
 import { createInitialWorld } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
@@ -27,8 +29,32 @@ export function deserialize(raw: string): GameState {
     throw new Error(`存档版本不兼容：${String(data.version)}，当前 ${SAVE_VERSION}`);
   }
   // 兼容 M1/M2 旧存档：补齐 M2/M3 新增字段默认值，不丢原有经营进度
+  const world = data.world ?? createInitialWorld();
+  for (const tile of world.tiles) {
+    const rp = tile.resourcePoint;
+    if (rp) {
+      rp.garrisonMax = rp.garrisonMax ?? BATTLE.garrisonMax;
+      if (rp.owner === 'player') {
+        rp.patrolAlive = rp.patrolAlive ?? 0;
+        rp.nestAlive = rp.nestAlive ?? 0;
+        rp.garrisonAlive = rp.garrisonAlive ?? 0;
+      } else {
+        rp.patrolAlive = rp.patrolAlive ?? BATTLE.patrolMax;
+        rp.nestAlive = rp.nestAlive ?? BATTLE.nestMax;
+        rp.garrisonAlive = rp.garrisonAlive ?? rp.patrolAlive + rp.nestAlive;
+      }
+      rp.garrisonRegenMs = rp.garrisonRegenMs ?? 0;
+    }
+  }
+  const lines = (data.lines ?? []).map((l) => ({
+    ...l,
+    autoBuyMaterials: l.autoBuyMaterials ?? false,
+    autoSellAmmo: l.autoSellAmmo ?? false,
+    autoSellKeepRounds: l.autoSellKeepRounds ?? 24,
+  }));
   return {
     ...(data as GameState),
+    lines,
     rifles: data.rifles ?? 0,
     workbenchBlueprint: data.workbenchBlueprint ?? 0,
     deviceParts: data.deviceParts ?? 0,
@@ -40,10 +66,14 @@ export function deserialize(raw: string): GameState {
       deployed: false,
       firstRifleRepaired: false,
     },
-    world: data.world ?? createInitialWorld(),
+    world,
     expedition: data.expedition ?? null,
     activeBattle: data.activeBattle ?? null,
     loadoutPresets: Array.isArray(data.loadoutPresets) && data.loadoutPresets.length > 0 ? data.loadoutPresets : createDefaultLoadoutPresets(),
+    dailySales: data.dailySales ?? {
+      dayKey: localDayKey(data.lastRealMs ?? Date.now()),
+      batchesSold: { pistol1: 0, rifle1: 0 },
+    },
   };
 }
 
