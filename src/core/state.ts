@@ -2,6 +2,7 @@ import type { BattleState } from './battle.ts';
 import { createDefaultLoadoutPresets, type LoadoutPreset } from './loadout.ts';
 import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
 import { localDayKey } from './market.ts';
+import { createDefaultWorkshopGrid, type WorkshopGridState } from './workshopGrid.ts';
 import { createInitialWorld, type WorldState } from './world.ts';
 
 export const SAVE_VERSION = 1;
@@ -67,6 +68,14 @@ export interface ActiveExpedition {
   };
 }
 
+export interface AutoLoopStats {
+  tileId: string;
+  tileName: string;
+  runs: number;
+  materials: number;
+  items: string[];
+}
+
 export interface GameState {
   version: number;
   /** 游戏时钟（ms） */
@@ -90,6 +99,8 @@ export interface GameState {
   /** 代加工当前单进度（ms） */
   contractProgressMs: number;
   lines: Line[];
+  /** RC4 手铺输送带网格工坊状态 */
+  workshop: WorkshopGridState;
   nextBatchId: number;
   flags: {
     firstAmmoTaskPaid: boolean;
@@ -110,7 +121,11 @@ export interface GameState {
   workbench: WorkbenchState;
   world: WorldState;
   expedition: ActiveExpedition | null;
-  /** 进行中的沿岸回收场占领战状态（未正式结算前退出/刷新恢复战前快照） */
+  /** RC4 普通探索点自动循环探索开关（key: tileId） */
+  autoLoopExplore: Record<string, boolean>;
+  /** RC4 当前自动循环探索累计战利品统计 */
+  autoLoopStats: AutoLoopStats | null;
+  /** 进行中的资源点占领战状态（未正式结算前退出/刷新恢复战前快照） */
   activeBattle: BattleState | null;
   /** 备战页管理的装备配套方案（RC2） */
   loadoutPresets: LoadoutPreset[];
@@ -138,6 +153,7 @@ export function newGame(nowRealMs: number): GameState {
     captain: { kind: 'idle' },
     contractProgressMs: 0,
     lines: [makeLine('base', 'base', null)],
+    workshop: createDefaultWorkshopGrid(false),
     nextBatchId: 1,
     flags: { firstAmmoTaskPaid: false },
     pistols: 1,
@@ -154,6 +170,8 @@ export function newGame(nowRealMs: number): GameState {
     },
     world: createInitialWorld(),
     expedition: null,
+    autoLoopExplore: {},
+    autoLoopStats: null,
     activeBattle: null,
     loadoutPresets: createDefaultLoadoutPresets(),
     dailySales: {
@@ -182,7 +200,7 @@ export function productionWorkers(s: GameState): number {
 }
 
 export function idleWorkers(s: GameState): number {
-  return s.workers - productionWorkers(s) - s.deployed;
+  return Math.max(0, s.workers - productionWorkers(s) - s.deployed);
 }
 
 export function recipeIds(): RecipeId[] {

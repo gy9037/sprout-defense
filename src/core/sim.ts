@@ -4,9 +4,14 @@ import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
+import { nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
-  for (const line of s.lines) settleLine(s, line, report);
+  if (s.workshop.active) {
+    settleWorkshopGrid(s, report);
+  } else {
+    for (const line of s.lines) settleLine(s, line, report);
+  }
 }
 
 /** 距下一次已占领资源点周期产出的毫秒数 */
@@ -21,7 +26,6 @@ function nextResourceYieldMs(s: GameState): number {
   return next;
 }
 
-
 /** 距下一次中立资源点守军每小时恢复 1 只的毫秒数（交战中的节点暂停恢复） */
 function nextGarrisonRegenMs(s: GameState): number {
   let next = Infinity;
@@ -34,7 +38,7 @@ function nextGarrisonRegenMs(s: GameState): number {
   return next;
 }
 
-/** 损失的守军按每小时恢复 1 只（优先补增援巢穴，再补巡逻守军，上限 6 只） */
+/** 损失的守军按每小时恢复 1 只（优先补增援巢穴，再补巡逻守军，上限各节点 garrisonMax） */
 function stepGarrisonRegen(s: GameState, dt: number, report: Report): void {
   for (const tile of s.world.tiles) {
     const rp = tile.resourcePoint;
@@ -47,9 +51,9 @@ function stepGarrisonRegen(s: GameState, dt: number, report: Report): void {
     rp.garrisonRegenMs += dt;
     while (rp.garrisonRegenMs >= BATTLE.garrisonRegenIntervalMs && rp.garrisonAlive < rp.garrisonMax) {
       rp.garrisonRegenMs -= BATTLE.garrisonRegenIntervalMs;
-      if (rp.nestAlive < BATTLE.nestMax) {
+      if (rp.nestAlive < rp.nestMax) {
         rp.nestAlive += 1;
-      } else if (rp.patrolAlive < BATTLE.patrolMax) {
+      } else if (rp.patrolAlive < rp.patrolMax) {
         rp.patrolAlive += 1;
       }
       rp.garrisonAlive = rp.patrolAlive + rp.nestAlive;
@@ -60,28 +64,33 @@ function stepGarrisonRegen(s: GameState, dt: number, report: Report): void {
   }
 }
 
-/** 已占领资源点每满 1 分钟自动向仓库入库 3 份子弹原料（PRD 第 02、06、10 节、A10） */
+/** 已占领资源点每满 1 分钟自动向仓库入库原料及金币（PRD 第 02、06、10 节、A10 + RC4） */
 function stepResourcePoints(s: GameState, report: Report): void {
   for (const tile of s.world.tiles) {
     const rp = tile.resourcePoint;
     if (!rp || rp.owner !== 'player' || rp.lastYieldClockMs === null) continue;
     while (s.clockMs - rp.lastYieldClockMs >= MINUTE_MS) {
       rp.lastYieldClockMs += MINUTE_MS;
-      s.materials += rp.yieldMaterialsPerMin;
-      report.materialsGained += rp.yieldMaterialsPerMin;
-      report.resourceMaterialsGained += rp.yieldMaterialsPerMin;
-      report.events.push(`${tile.name}周期产出：+${rp.yieldMaterialsPerMin} 份子弹原料`);
+      if (rp.yieldMaterialsPerMin > 0) {
+        s.materials += rp.yieldMaterialsPerMin;
+        report.materialsGained += rp.yieldMaterialsPerMin;
+        report.resourceMaterialsGained += rp.yieldMaterialsPerMin;
+      }
+      if (rp.yieldMoneyPerMin > 0) {
+        s.money += rp.yieldMoneyPerMin;
+        report.income += rp.yieldMoneyPerMin;
+      }
+      const parts: string[] = [];
+      if (rp.yieldMaterialsPerMin > 0) parts.push(`+${rp.yieldMaterialsPerMin} 份子弹原料`);
+      if (rp.yieldMoneyPerMin > 0) parts.push(`+${rp.yieldMoneyPerMin} 金`);
+      report.events.push(`${tile.name}周期产出：${parts.join('、')}`);
     }
   }
 }
 
 /**
  * 推进游戏时钟。在线与离线共用。
- * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段完成中最早者，
- * 因此结果只取决于总时长，与调用如何切分（每帧、每次刷新、离线一次补算）无关。
- * 同一时刻先结产出与收入，后付工资；每个整分钟结算一次工资，区间归属唯一。
- * 每段内产速按段首快照：全部产线先累加进度，再统一结算完工，
- * 因此某批入库带来的升档只从下一段起生效，与产线顺序、切分方式无关。
+ * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段/加工台完成中最早者。
  */
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
   let remaining = Math.max(0, Math.floor(ms));
@@ -93,10 +102,18 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     if (s.expedition) dt = Math.min(dt, Math.max(1, s.expedition.remainingMs));
     dt = Math.min(dt, nextResourceYieldMs(s));
     dt = Math.min(dt, nextGarrisonRegenMs(s));
-    for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
+    if (s.workshop.active) {
+      dt = Math.min(dt, nextWorkshopEventMs(s));
+    } else {
+      for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
+    }
 
-    for (const line of s.lines) accrueLine(s, line, dt, speeds);
-    for (const line of s.lines) resolveLine(s, line, report);
+    if (s.workshop.active) {
+      stepWorkshopGrid(s, dt, report);
+    } else {
+      for (const line of s.lines) accrueLine(s, line, dt, speeds);
+      for (const line of s.lines) resolveLine(s, line, report);
+    }
     stepContract(s, dt, report);
     stepExpedition(s, dt, report);
     stepGarrisonRegen(s, dt, report);
@@ -104,9 +121,9 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     remaining -= dt;
     report.elapsedMs += dt;
     stepResourcePoints(s, report);
-    settle(s, report); // 本时刻的移交与开新批（新入库的周期原料立即可用于开新批）
+    settle(s, report);
     if (s.clockMs % MINUTE_MS === 0) {
-      payWages(s, report); // 收入已在上面结清，再付工资
+      payWages(s, report);
       settle(s, report);
     }
   }
@@ -139,13 +156,15 @@ export function syncToReal(
   }
 
   advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
-  for (const line of s.lines) {
-    if (!line.active) continue;
-    const block = lineStartBlock(s, line);
-    const label = line.id === 'base' ? '基础线' : `专用线 #${line.id.replace('apprentice-', '')}`;
-    if (block === 'no-material') report.stopReasons.push(`${label}：缺料停开新批`);
-    else if (block === 'no-staff') report.stopReasons.push(`${label}：无人停工`);
-    else if (block === 'no-recipe') report.stopReasons.push(`${label}：未选配方`);
+  if (!s.workshop.active) {
+    for (const line of s.lines) {
+      if (!line.active) continue;
+      const block = lineStartBlock(s, line);
+      const label = line.id === 'base' ? '基础线' : `专用线 #${line.id.replace('apprentice-', '')}`;
+      if (block === 'no-material') report.stopReasons.push(`${label}：缺料停开新批`);
+      else if (block === 'no-staff') report.stopReasons.push(`${label}：无人停工`);
+      else if (block === 'no-recipe') report.stopReasons.push(`${label}：未选配方`);
+    }
   }
   return report;
 }
@@ -190,6 +209,7 @@ export function payWages(s: GameState, report: Report): void {
     toDismiss -= n;
     prod += n;
   }
+  if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
   report.dismissedProduction += prod;
   if (idle + prod > 0) {
     report.events.push(`欠付工资 ${unpaid} 金：遣散待命 ${idle} 人、制造 ${prod} 人`);

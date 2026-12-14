@@ -1,4 +1,4 @@
-import { BATTLE, EXPEDITION, MAP_TILE_IDS } from './config.ts';
+import { MAP_TILE_IDS, RESOURCE_POINT_SPECS, type ResourcePointSpec } from './config.ts';
 
 export type MapTileKind = 'ark' | 'tutorial_wreck' | 'resource_point' | 'explore_spot' | 'fog';
 
@@ -20,11 +20,17 @@ export interface ResourcePointState {
   captureProgress: number;
   lastYieldClockMs: number | null;
   yieldMaterialsPerMin: number;
-  /** RC3 守军上限（6 只：4 巡逻 + 2 增援巢穴） */
+  /** RC4 周期产出金币（沿岸回收场 0，废弃灯塔哨所 1，近海油轮残骸 2） */
+  yieldMoneyPerMin: number;
+  /** 守军上限（回收场 6 / 灯塔 8 / 油轮 10） */
   garrisonMax: number;
-  /** 当前剩余巡逻守军（0..4） */
+  /** 巡逻守军上限（回收场 4 / 灯塔 5 / 油轮 6） */
+  patrolMax: number;
+  /** 巢穴增援上限（回收场 2 / 灯塔 3 / 油轮 4） */
+  nestMax: number;
+  /** 当前剩余巡逻守军 */
   patrolAlive: number;
-  /** 当前剩余巢穴增援（0..2） */
+  /** 当前剩余巢穴增援 */
   nestAlive: number;
   /** 当前总存活守军 = patrolAlive + nestAlive */
   garrisonAlive: number;
@@ -68,35 +74,43 @@ function makeTestQuota(label: string, common: number, uncommon: number, rare: nu
   };
 }
 
-/** 生成 5×5 共 25 格近海区域图：方舟 1、教学残骸 1、可占回收场 1、普通探索点 2、航道/迷雾 20 */
+export function makeResourcePointState(spec: ResourcePointSpec): ResourcePointState {
+  return {
+    owner: 'neutral',
+    captureProgress: 0,
+    lastYieldClockMs: null,
+    yieldMaterialsPerMin: spec.yieldMaterialsPerMin,
+    yieldMoneyPerMin: spec.yieldMoneyPerMin,
+    garrisonMax: spec.garrisonMax,
+    patrolMax: spec.patrolMax,
+    nestMax: spec.nestMax,
+    patrolAlive: spec.patrolMax,
+    nestAlive: spec.nestMax,
+    garrisonAlive: spec.garrisonMax,
+    garrisonRegenMs: 0,
+  };
+}
+
+/** 生成 5×5 共 25 格近海区域图：方舟 1、教学残骸 1、可占资源点 3（回收场/灯塔/油轮）、普通探索点 2、航道/迷雾 18 */
 export function createInitialWorld(): WorldState {
   const tiles: MapTile[] = [];
   for (let y = 0; y < 5; y++) {
     for (let x = 0; x < 5; x++) {
       const id = `${x},${y}`;
+      const rpSpec = RESOURCE_POINT_SPECS[id];
       if (id === MAP_TILE_IDS.ark) {
         tiles.push({ id, x, y, kind: 'ark', name: '方舟', revealed: true });
       } else if (id === MAP_TILE_IDS.tutorialWreck) {
         tiles.push({ id, x, y, kind: 'tutorial_wreck', name: '教学残骸', revealed: true });
-      } else if (id === MAP_TILE_IDS.salvageYard) {
+      } else if (rpSpec) {
         tiles.push({
           id,
           x,
           y,
           kind: 'resource_point',
-          name: '沿岸回收场',
+          name: rpSpec.name,
           revealed: true,
-          resourcePoint: {
-            owner: 'neutral',
-            captureProgress: 0,
-            lastYieldClockMs: null,
-            yieldMaterialsPerMin: EXPEDITION.resourcePointYieldPerMinute,
-            garrisonMax: BATTLE.garrisonMax,
-            patrolAlive: BATTLE.patrolMax,
-            nestAlive: BATTLE.nestMax,
-            garrisonAlive: BATTLE.garrisonMax,
-            garrisonRegenMs: 0,
-          },
+          resourcePoint: makeResourcePointState(rpSpec),
         });
       } else if (id === MAP_TILE_IDS.exploreNorth) {
         tiles.push({
@@ -131,6 +145,36 @@ export function createInitialWorld(): WorldState {
     tutorialWreckClaimed: false,
     tiles,
   };
+}
+
+/** 老存档迁移补齐 RC4 新增高阶占领点（不影响已占领的沿岸回收场及其他节点） */
+export function patchWorldResourcePoints(world: WorldState): void {
+  for (const tile of world.tiles) {
+    const spec = RESOURCE_POINT_SPECS[tile.id];
+    if (!spec) continue;
+    if (tile.kind !== 'resource_point' || !tile.resourcePoint) {
+      tile.kind = 'resource_point';
+      tile.name = spec.name;
+      tile.revealed = true;
+      tile.resourcePoint = makeResourcePointState(spec);
+    } else {
+      const rp = tile.resourcePoint;
+      rp.yieldMoneyPerMin = rp.yieldMoneyPerMin ?? spec.yieldMoneyPerMin;
+      rp.garrisonMax = rp.garrisonMax ?? spec.garrisonMax;
+      rp.patrolMax = rp.patrolMax ?? spec.patrolMax;
+      rp.nestMax = rp.nestMax ?? spec.nestMax;
+      if (rp.owner === 'player') {
+        rp.patrolAlive = rp.patrolAlive ?? 0;
+        rp.nestAlive = rp.nestAlive ?? 0;
+        rp.garrisonAlive = rp.garrisonAlive ?? 0;
+      } else {
+        rp.patrolAlive = rp.patrolAlive ?? rp.patrolMax;
+        rp.nestAlive = rp.nestAlive ?? rp.nestMax;
+        rp.garrisonAlive = rp.garrisonAlive ?? rp.patrolAlive + rp.nestAlive;
+      }
+      rp.garrisonRegenMs = rp.garrisonRegenMs ?? 0;
+    }
+  }
 }
 
 export function findTile(world: WorldState, tileId: string): MapTile | undefined {

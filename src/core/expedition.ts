@@ -230,6 +230,7 @@ export function dispatchExpedition(
       s.clockMs,
       rp.patrolAlive,
       rp.nestAlive,
+      rp.garrisonMax,
     );
     return ok;
   }
@@ -364,7 +365,34 @@ export function stepExpedition(s: GameState, dt: number, report: Report): void {
   } else {
     const tile = findTile(s.world, exp.targetTileId);
     if (tile && tile.kind === 'explore_spot') {
-      resolveExploreSpot(s, tile, report);
+      const outcome = resolveExploreSpot(s, tile, report);
+      s.expedition = null;
+      if (s.autoLoopExplore[tile.id]) {
+        const stats =
+          s.autoLoopStats && s.autoLoopStats.tileId === tile.id
+            ? s.autoLoopStats
+            : { tileId: tile.id, tileName: tile.name, runs: 0, materials: 0, items: [] };
+        stats.runs += 1;
+        if (outcome.kind === 'resource-only') stats.materials += outcome.materials;
+        else if (outcome.kind === 'item') stats.items.push(outcome.itemLabel);
+        s.autoLoopStats = stats;
+
+        const nextPv = previewExpedition(s, tile.id, exp.snapshot.squad);
+        if (nextPv.canDispatch) {
+          dispatchExpedition(s, tile.id, exp.snapshot.squad);
+        } else {
+          s.autoLoopExplore[tile.id] = false;
+          const lootParts: string[] = [];
+          if (stats.materials > 0) lootParts.push(`子弹原料×${stats.materials}`);
+          if (stats.items.length > 0) lootParts.push(stats.items.join('、'));
+          const reason = nextPv.blockReason ? `（${nextPv.blockReason}）` : '';
+          report.events.push(
+            `${tile.name}自动循环探索已停止${reason}：共完成 ${stats.runs} 轮，累计获得 ${lootParts.join('、') || '无'}`,
+          );
+          s.autoLoopStats = null;
+        }
+      }
+      return;
     }
   }
 
@@ -455,6 +483,9 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
       if (wasNeutral && s.mechanicLevel < 3) {
         s.mechanicLevel = 3;
         mechanicLeveledUp = true;
+      } else if (wasNeutral && s.mechanicLevel === 3 && targetTile.id !== MAP_TILE_IDS.salvageYard) {
+        s.mechanicLevel = 4;
+        mechanicLeveledUp = true;
       }
     }
   } else if (targetTile?.resourcePoint) {
@@ -473,8 +504,16 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
   s.activeBattle = null;
 
   const outcomeLabel = outcome === 'victory' ? '占领胜利' : outcome === 'retreat' ? '完成撤退' : '战败';
+  const yieldDesc = targetTile?.resourcePoint
+    ? [
+        targetTile.resourcePoint.yieldMaterialsPerMin > 0 ? `${targetTile.resourcePoint.yieldMaterialsPerMin} 份原料` : '',
+        (targetTile.resourcePoint.yieldMoneyPerMin ?? 0) > 0 ? `${targetTile.resourcePoint.yieldMoneyPerMin} 金` : '',
+      ]
+        .filter(Boolean)
+        .join(' + ')
+    : '3 份原料';
   report.events.push(
-    `${b.targetName}战斗结算（${outcomeLabel}）：存活 ${survivors.length}、阵亡 ${casualties}${capturedControl ? '，已取得控制权（每分钟自动产出 3 份原料）' : ''}`,
+    `${b.targetName}战斗结算（${outcomeLabel}）：存活 ${survivors.length}、阵亡 ${casualties}${capturedControl ? `，已取得控制权（每分钟自动产出 ${yieldDesc}）` : ''}`,
   );
 
   return {

@@ -22,7 +22,11 @@ export type IconSlot =
   | 'ak47'
   | 'pistol_ammo'
   | 'rifle_ammo'
-  | 'damaged_weapon';
+  | 'damaged_weapon'
+  | 'materials'
+  | 'device_part'
+  | 'gun_part'
+  | 'blueprint';
 
 export const ICON_ASSETS: Record<IconSlot, string | null> = {
   ark: mapArkImg,
@@ -37,6 +41,10 @@ export const ICON_ASSETS: Record<IconSlot, string | null> = {
   pistol_ammo: iconPistolAmmoImg,
   rifle_ammo: iconRifleAmmoImg,
   damaged_weapon: null,
+  materials: null,
+  device_part: null,
+  gun_part: null,
+  blueprint: null,
 };
 
 const FALLBACK_SVG: Record<IconSlot, string> = {
@@ -59,6 +67,14 @@ const FALLBACK_SVG: Record<IconSlot, string> = {
   rifle_ammo: '<path d="M10 4l2-2 2 2v16h-4V4z" fill="none" stroke="#7fb069" stroke-width="1.8"/>',
   damaged_weapon:
     '<path d="M4 12h16M7 9l4 6M15 8l-3 8" fill="none" stroke="#e07a5f" stroke-width="1.8" stroke-linecap="round"/>',
+  materials:
+    '<rect x="4" y="6" width="16" height="12" rx="2" fill="none" stroke="#f6c16a" stroke-width="1.8"/><path d="M4 10h16M9 10v8M15 10v8" stroke="#f6c16a" stroke-width="1.5"/>',
+  device_part:
+    '<circle cx="12" cy="12" r="4" fill="none" stroke="#90bea4" stroke-width="1.8"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" stroke="#90bea4" stroke-width="1.8" stroke-linecap="round"/>',
+  gun_part:
+    '<path d="M5 14l6-6 3 3-6 6H5v-3zm9-9l2-2 3 3-2 2-3-3z" fill="none" stroke="#e2a856" stroke-width="1.7" stroke-linejoin="round"/>',
+  blueprint:
+    '<rect x="4" y="5" width="16" height="14" rx="1.5" fill="none" stroke="#7cb6d8" stroke-width="1.8"/><path d="M7 9h10M7 13h6M15 13h2M7 16h4" stroke="#7cb6d8" stroke-width="1.5" stroke-linecap="round"/>',
 };
 
 export function renderIcon(slot: IconSlot, alt = '', size = 24): string {

@@ -30,9 +30,9 @@ test('5×5 近海地图结构：25 格配比正确，普通点带明确测试用
   const count = (kind: string) => s.world.tiles.filter((t) => t.kind === kind).length;
   assert.equal(count('ark'), 1);
   assert.equal(count('tutorial_wreck'), 1);
-  assert.equal(count('resource_point'), 1);
+  assert.equal(count('resource_point'), 3);
   assert.equal(count('explore_spot'), 2);
-  assert.equal(count('fog'), 20);
+  assert.equal(count('fog'), 18);
 
   const north = findTile(s.world, MAP_TILE_IDS.exploreNorth)!;
   const south = findTile(s.world, MAP_TILE_IDS.exploreSouth)!;

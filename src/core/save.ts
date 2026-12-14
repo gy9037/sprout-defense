@@ -3,9 +3,9 @@ import { createDefaultLoadoutPresets } from './loadout.ts';
 import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
-import { BATTLE } from './config.ts';
 import { localDayKey } from './market.ts';
-import { createInitialWorld } from './world.ts';
+import { createDefaultWorkshopGrid } from './workshopGrid.ts';
+import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
 export interface KV {
@@ -28,33 +28,31 @@ export function deserialize(raw: string): GameState {
   if (data.version !== SAVE_VERSION) {
     throw new Error(`存档版本不兼容：${String(data.version)}，当前 ${SAVE_VERSION}`);
   }
-  // 兼容 M1/M2 旧存档：补齐 M2/M3 新增字段默认值，不丢原有经营进度
+  // 兼容 M1/M2/M3/RC3 旧存档：补齐 RC4 新增高阶资源点与网格工坊默认值，不丢原有经营进度
   const world = data.world ?? createInitialWorld();
-  for (const tile of world.tiles) {
-    const rp = tile.resourcePoint;
-    if (rp) {
-      rp.garrisonMax = rp.garrisonMax ?? BATTLE.garrisonMax;
-      if (rp.owner === 'player') {
-        rp.patrolAlive = rp.patrolAlive ?? 0;
-        rp.nestAlive = rp.nestAlive ?? 0;
-        rp.garrisonAlive = rp.garrisonAlive ?? 0;
-      } else {
-        rp.patrolAlive = rp.patrolAlive ?? BATTLE.patrolMax;
-        rp.nestAlive = rp.nestAlive ?? BATTLE.nestMax;
-        rp.garrisonAlive = rp.garrisonAlive ?? rp.patrolAlive + rp.nestAlive;
-      }
-      rp.garrisonRegenMs = rp.garrisonRegenMs ?? 0;
-    }
-  }
+  patchWorldResourcePoints(world);
+
   const lines = (data.lines ?? []).map((l) => ({
     ...l,
     autoBuyMaterials: l.autoBuyMaterials ?? false,
     autoSellAmmo: l.autoSellAmmo ?? false,
     autoSellKeepRounds: l.autoSellKeepRounds ?? 24,
   }));
+
+  const defaultWs = createDefaultWorkshopGrid(false);
+  const workshop = data.workshop
+    ? {
+        ...defaultWs,
+        ...data.workshop,
+        layout: data.workshop.layout ?? defaultWs.layout,
+        history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
+      }
+    : defaultWs;
+
   return {
     ...(data as GameState),
     lines,
+    workshop,
     rifles: data.rifles ?? 0,
     workbenchBlueprint: data.workbenchBlueprint ?? 0,
     deviceParts: data.deviceParts ?? 0,
@@ -68,8 +66,13 @@ export function deserialize(raw: string): GameState {
     },
     world,
     expedition: data.expedition ?? null,
+    autoLoopExplore: data.autoLoopExplore ?? {},
+    autoLoopStats: data.autoLoopStats ?? null,
     activeBattle: data.activeBattle ?? null,
-    loadoutPresets: Array.isArray(data.loadoutPresets) && data.loadoutPresets.length > 0 ? data.loadoutPresets : createDefaultLoadoutPresets(),
+    loadoutPresets:
+      Array.isArray(data.loadoutPresets) && data.loadoutPresets.length > 0
+        ? data.loadoutPresets
+        : createDefaultLoadoutPresets(),
     dailySales: data.dailySales ?? {
       dayKey: localDayKey(data.lastRealMs ?? Date.now()),
       batchesSold: { pistol1: 0, rifle1: 0 },
