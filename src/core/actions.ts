@@ -3,12 +3,15 @@ import { apprenticeLinesAllowed, apprenticeLinesOpen, settleLine } from './produ
 import { sellAmmoBatches } from './market.ts';
 import { emptyReport } from './report.ts';
 import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
+import { syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
+import { findTile } from './world.ts';
 
 export * from './workbench.ts';
 export * from './expedition.ts';
 export * from './battle.ts';
 export * from './loadout.ts';
 export * from './market.ts';
+export * from './workshopGrid.ts';
 
 /** 动作结果：失败时不修改状态，并说明缺什么 */
 export type Result = { ok: true } | { ok: false; reason: string };
@@ -39,6 +42,7 @@ export function recruit(s: GameState): Result {
   if (b) return fail(b);
   s.money -= ECONOMY.recruitFee;
   s.workers += 1;
+  if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
   return ok;
 }
 
@@ -79,6 +83,7 @@ export function assignCaptain(s: GameState, post: GameState['captain']): Result 
   if (post.kind === 'line' && !findLine(s, post.lineId)) return fail('产线不存在');
   if (post.kind !== 'contract') s.contractProgressMs = 0;
   s.captain = post;
+  if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
   return ok;
 }
 
@@ -232,6 +237,7 @@ export function dismissIdleWorker(s: GameState, count = 1): Result {
   const idle = idleWorkers(s);
   if (idle < n) return fail(`当前无闲置雇佣工可遣散（待命 ${idle} 人）`);
   s.workers -= n;
+  if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
   return ok;
 }
 
@@ -251,6 +257,39 @@ export function setLineAutomation(
   }
   if (line.autoBuyMaterials && line.active) {
     settleLine(s, line, emptyReport());
+  }
+  return ok;
+}
+
+/** RC4 黑市购买设备零件（6 金/件） */
+export function buyDevicePart(s: GameState, qty = 1): Result {
+  const n = Math.max(1, Math.floor(Number.isFinite(qty) ? qty : 1));
+  const cost = n * ECONOMY.devicePartBuyPrice;
+  if (s.money < cost) return fail(`余额不足：需 ${cost} 金`);
+  s.money -= cost;
+  s.deviceParts += n;
+  return ok;
+}
+
+/** RC4 黑市出售设备零件（3 金/件；整备台部署前受保护避免误卖必经件） */
+export function sellDevicePart(s: GameState, qty = 1): Result {
+  const n = Math.max(1, Math.floor(Number.isFinite(qty) ? qty : 1));
+  if (s.deviceParts < n) return fail('设备零件不足');
+  if (!s.workbench.deployed && s.deviceParts - n < 3 && s.world.tutorialWreckClaimed) {
+    return fail('教学保护：部署整备台需 3 个设备零件，请先完成整备台部署后再出售余料');
+  }
+  s.deviceParts -= n;
+  s.money += n * ECONOMY.devicePartSellPrice;
+  return ok;
+}
+
+/** RC4 切换普通探索点自动循环探索开关 */
+export function setAutoLoopExplore(s: GameState, tileId: string, enabled: boolean): Result {
+  const tile = findTile(s.world, tileId);
+  if (!tile || tile.kind !== 'explore_spot') return fail('仅普通探索点支持自动循环探索');
+  s.autoLoopExplore[tileId] = enabled;
+  if (!enabled && s.autoLoopStats?.tileId === tileId) {
+    s.autoLoopStats = null;
   }
   return ok;
 }

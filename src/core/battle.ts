@@ -196,6 +196,8 @@ const PATROL_SPAWNS: readonly { x: number; y: number }[] = [
   { x: 17.6, y: 9.5 },
   { x: 21.2, y: 2.8 },
   { x: 21.2, y: 9.2 },
+  { x: 15.8, y: 2.2 },
+  { x: 15.8, y: 9.8 },
 ];
 
 export function createSalvageYardBattle(
@@ -205,6 +207,7 @@ export function createSalvageYardBattle(
   startedAtClockMs: number,
   patrolCount: number = BATTLE.patrolMax,
   nestCount: number = BATTLE.nestMax,
+  garrisonMax: number = Math.max(BATTLE.garrisonMax, patrolCount + nestCount),
 ): BattleState {
   const snapshotSquad: SquadMemberLoadout[] = squad.map((m) => ({
     weapon: m.weapon,
@@ -240,8 +243,8 @@ export function createSalvageYardBattle(
   });
 
   // RC3 持久战场：按节点当前剩余守军部署（满编 4 只可见巡逻怪 + 2 只巢穴增援）
-  const pCount = Math.max(0, Math.min(BATTLE.patrolMax, Math.floor(patrolCount)));
-  const nCount = Math.max(0, Math.min(BATTLE.nestMax, Math.floor(nestCount)));
+  const pCount = Math.max(0, Math.min(PATROL_SPAWNS.length, Math.floor(patrolCount)));
+  const nCount = Math.max(0, Math.min(garrisonMax, Math.floor(nestCount)));
   const initialEnemies: BattleEnemy[] = PATROL_SPAWNS.slice(0, pCount).map((pos, idx) => ({
     id: `m${idx + 1}`,
     hp: BATTLE.mutant.maxHp,
@@ -273,7 +276,7 @@ export function createSalvageYardBattle(
     wave1Spawned: true,
     wave2Spawned: nCount <= 0,
     reinforcementsRemaining: nCount,
-    garrisonMax: BATTLE.garrisonMax,
+    garrisonMax,
     enemiesKilled: 0,
     ammoSpent: { pistol1: 0, rifle1: 0 },
     lootCollected: { materials: 0, gunParts: 0 },
@@ -577,7 +580,7 @@ function stepSlice(b: BattleState, dt: number): void {
     const toSpawn = b.reinforcementsRemaining;
     b.reinforcementsRemaining = 0;
     for (let i = 0; i < toSpawn; i++) {
-      const oy = toSpawn === 1 ? 0 : i === 0 ? -0.65 : 0.65;
+      const oy = toSpawn <= 1 ? 0 : (i - (toSpawn - 1) / 2) * 0.9;
       spawnEnemy(
         b,
         `n${i + 1}`,

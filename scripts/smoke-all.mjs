@@ -1,7 +1,7 @@
-// 首测 RC3 全量浏览器冒烟验收（A01–A21 + 场景美术内联 + 自动化产线 + 阶梯收购 + 离线防亏冻结 + 6守军持久消耗）：
-// 直接以 file:// 打开自包含试玩 HTML，验证零外部请求、WebP 场景背景与图标全内联加载、
-// 3 个 RC2 Bug 修复、产线自动买卖、备战就地买装备与绿色反馈、72×72 暗钢仓库网格、
-// 海岸战术海图与极简出征、6 守军持久战场与图标化结算、离线盈利 vs 亏损冻结。
+// 首测 RC4 全量浏览器冒烟验收（A01–A21 + 手铺输送带网格工坊 + 统一黑市/独立整备台 + 自动循环探索 + 2 个新战斗点 + 潜航方舟视觉）：
+// 直接以 file:// 打开自包含试玩 HTML，验证零外部请求、WebP 场景/工坊舱框全内联加载、
+// 网格工坊铺设/转向/撤销、统一黑市分类筛选与独立整备台子页签、普通探索点进度条与自动循环探索、
+// 3 个战斗占领点（6/8/10 守军）、6 守军持久战场与图标化结算、A12/A18/A20/A21 核心不变量。
 // 用法：npm run smoke:all；或 node scripts/smoke-all.mjs [HTML路径] [截图目录]
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/末世方舟-首测RC3.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-首测RC4.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -44,11 +44,13 @@ try {
   const num = (k) => page.$eval(`[data-k="${k}"]`, (e) => Number.parseInt(e.textContent, 10)).catch(() => 0);
   const click = async (sel) => {
     await page.waitForSelector(sel, { timeout: 10000 });
-    await page.$eval(sel, (el) => {
+    await page.evaluate((s) => {
+      const el = document.querySelector(s);
+      if (!el) throw new Error(`element vanished: ${s}`);
       el.scrollIntoView({ behavior: 'instant', block: 'center' });
-      if (el.disabled) throw new Error(`button disabled: ${el.outerHTML.slice(0, 120)}`);
+      if (el.disabled) throw new Error(`button disabled: ${el.outerHTML.slice(0, 140)}`);
       el.click();
-    });
+    }, sel);
     await delay(90);
   };
   const ff = async (ms) => click(`[data-act=ff][data-ms="${ms}"]`);
@@ -79,28 +81,27 @@ try {
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 
-  // ---------- 1. 新档 + 工坊/仓库/海图 3 张 WebP 场景背景内联 + 72×72 仓库网格 + 极简空闲角标 ----------
-  await check('RC3-01-新档场景可视化与自动化产线', async () => {
+  // ---------- 1. 新档 + 手铺输送带网格工坊 + 舱框 WebP 内联 + 仓库/海图 3 个战斗点 ----------
+  await check('RC4-01-手铺网格工坊与三场景视觉', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /版本 0\.1\.0-rc3/);
+    assert.match(await text(), /版本 0\.1\.0-rc4/);
     assert.equal(await num('worker-cap'), 5, 'Ⅰ级雇佣上限应为 5');
 
-    // 验证工坊 WebP 背景内联
+    // 验证工坊 WebP 背景与九宫格铆钉舱框均内联为 data URL
     const wsBg = await page.$eval('[data-scene=workshop]', (el) => getComputedStyle(el).backgroundImage);
     assert.match(wsBg, /data:image\/webp;base64,/);
+    const frameImg = await page.$eval('.ws-frame', (el) => getComputedStyle(el).borderImageSource);
+    assert.match(frameImg, /data:image\/webp;base64,/);
+    assert.match(await page.$eval('[data-k=ws-dims]', (e) => e.innerText), /6 × 4 仓位/);
+    assert.match(await page.$eval('[data-k=ws-diag]', (e) => e.innerText), /连通|运转/);
+    await page.screenshot({ path: `${shotDir}/scene-workshop.png`, fullPage: false });
 
-    // 撤下核心技师 -> 验证极简灰字角标「空闲 0/5」（移除弹窗式无人待机提示）
-    await click('[data-act=wf-sub][data-line=base]');
-    assert.match(await page.$eval('[data-k=idle-badge-base]', (e) => e.innerText), /空闲 0\/5/);
+    // 手铺一段输送带并撤销
+    await click('[data-ws-pick=belt]');
+    await click('[data-ws-cell="0,0"]');
+    await click('[data-ws-act=undo]');
 
-    // 选配方后 +1 派人 -> Bug#1 修复：自动开工并立即扣料
-    await click('[data-act=recipe-auto][data-line=base][data-recipe=pistol1]');
-    await click('[data-act=toggle][data-line=base]'); // 先手动暂停
-    await click('[data-act=wf-add][data-line=base]'); // 再 +1 派人，应自动重新开工
-    assert.match(await text(), /自动流转中|推进中/);
-    assert.equal(await num('materials'), 0);
-
-    // 切至仓库页验证 WebP 背景 + 72×72 暗钢物资格 + 折叠日志
+    // 切至仓库页验证 WebP 背景 + 72×72 暗钢物资格
     await click('[data-tab=warehouse]');
     const whBg = await page.$eval('[data-scene=warehouse]', (el) => getComputedStyle(el).backgroundImage);
     assert.match(whBg, /data:image\/webp;base64,/);
@@ -108,62 +109,70 @@ try {
     assert.ok(slotCount >= 10, '仓库应渲染 72×72 暗钢物资槽位网格');
     await page.screenshot({ path: `${shotDir}/scene-warehouse.png`, fullPage: false });
 
-    // 切至区域图验证海岸海图 WebP 背景 + SVG 航路 + 定制图标零外链
+    // 切至区域图验证海岸海图 WebP 背景 + 3 个战斗点（6/8/10 守军）+ SVG 航路
     await click('[data-tab=region]');
     const chartBg = await page.$eval('[data-scene=coastal-chart]', (el) => getComputedStyle(el).backgroundImage);
     assert.match(chartBg, /data:image\/webp;base64,/);
     assert.ok(await page.$('.route-svg'), '区域图应叠加 SVG 虚线航路');
+    await click('[data-act=select-tile][data-tile="4,1"]');
+    assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /8\/8/);
+    await click('[data-act=select-tile][data-tile="4,3"]');
+    assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /10\/10/);
+    await page.screenshot({ path: `${shotDir}/scene-coastal-chart.png`, fullPage: false });
     assert.equal(externalReqs.length, 0, '单文件禁止任何外部请求');
   });
 
   await click('[data-act=mode-test]');
 
-  // ---------- 2. 顶栏发薪进度条/飘字 + 遣散闲置 + 离线防亏冻结提示 ----------
-  await check('RC3-02-顶栏发薪飘字遣散与离线防亏冻结', async () => {
+  // ---------- 2. 统一黑市筛选 + 离线防亏冻结 + 发薪欠薪与遣散 ----------
+  await check('RC4-02-统一黑市筛选与离线防亏冻结', async () => {
     await preset('A13');
-    // 处于净亏损状态（无产出但有 10 名雇佣工）-> 顶栏应显示「离线挂机：已锁定防亏」与红字「净耗」
     assert.match(await page.$eval('[data-k=offline-lamp]', (e) => e.innerText), /已锁定防亏/);
     assert.ok(await page.$('[data-k=loss-warn]'));
 
-    // 模拟离线 9 小时 -> 应触发离线亏损冻结保护（0 收益、0 扣薪）
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-frozen-msg]');
     assert.match(await page.$eval('[data-k=offline-frozen-msg]', (e) => e.innerText), /已自动锁定离线结算/);
     await click('[data-act=close-offline]');
 
-    // 在线快进 5 秒触发分钟发薪 -> 照常扣薪产生欠薪，顶栏弹出欠薪条与发薪飘字
     await ff(5000);
     assert.ok(await page.$('[data-k=debt-bar]'));
     assert.equal(await num('debt'), 4);
+
     await click('[data-tab=market]');
-    assert.match(await page.$eval('[data-k=tier-price-pistol1]', (e) => e.innerText), /8 金\/批/);
-    await click('[data-act=sell-ammo][data-recipe=pistol1][data-batches="1"]');
+    const allRows = await page.$$eval('.mk-row', (els) => els.length);
+    assert.equal(allRows, 7, '统一黑市应同排展示全部 7 项商品');
+    await page.screenshot({ path: `${shotDir}/scene-market.png`, fullPage: false });
+    await click('[data-mk-filter=bp]');
+    assert.equal(await page.$$eval('.mk-row', (els) => els.length), 1, '图纸筛选应仅显示 1 项');
+    await click('[data-mk-filter=all]');
+
+    await click('[data-act=sell-ammo][data-recipe=pistol1]');
     await click('[data-act=repay-all]');
     assert.equal(await page.$('[data-k=debt-bar]'), null);
 
-    // 免费遣散 1 名闲置雇佣工
     const wBefore = await num('workers');
     await click('[data-act=dismiss-idle]');
     assert.equal(await num('workers'), wBefore - 1);
   });
 
-  // ---------- 3. A18 保护 + 备战就地买装备与绿色反馈 ----------
-  await check('RC3-03-A18保护与备战就地买装备反馈', async () => {
+  // ---------- 3. A18 独立整备台子页签 + 备战就地买装备 ----------
+  await check('RC4-03-A18整备台子页签与备战就地买装备', async () => {
     await preset('A18');
+    await click('[data-mk-sub=workbench]');
     assert.ok(await page.$('[data-k=a18-banner]'));
     await click('[data-act=wb-dismantle-scrap]');
     await click('[data-act=wb-repair-ak47]');
     assert.equal(await num('rifles'), 1);
 
-    // 切至「备战」页：此时有 16 金、0 发手枪弹 -> 直接点就地买 12 发手枪弹
     await click('[data-tab=loadout]');
     await click('[data-act=quick-buy-ammo][data-recipe=pistol1]');
     assert.equal(await num('pistol1'), 12);
     assert.match(await page.$eval('[data-k=buy-pop]', (e) => e.innerText), /\+12 一级手枪弹/);
   });
 
-  // ---------- 4. 6 守军持久战场（4 巡逻 + 2 巢穴）+ 极简出征 + 图标化结算 ----------
-  await check('RC3-04-6守军持久战场与图标化占领结算', async () => {
+  // ---------- 4. 6 守军持久战场 + 图标化占领结算 ----------
+  await check('RC4-04-6守军持久战场与图标化占领结算', async () => {
     await preset('A07');
     await click('[data-act=select-tile][data-tile="3,2"]');
     assert.equal(await page.$('#battle-canvas canvas'), null, '点击地图格绝不可直接开战');
@@ -178,7 +187,7 @@ try {
     assert.equal(b.enemies.length, 4, '战前明牌可见 4 只初期巡逻守军');
     assert.equal(b.reinforcementsRemaining, 2, '巢穴剩余增援 2 只');
     assert.match(await hudText(), /剩余增援：2 只/);
-    await page.screenshot({ path: `${shotDir}/battle-rc3-deploy.png`, fullPage: false });
+    await page.screenshot({ path: `${shotDir}/battle-rc4-deploy.png`, fullPage: false });
 
     await click('[data-battle-act=start-battle]');
     const p1 = await gridToPage(0.8, 2.0);
@@ -218,28 +227,26 @@ try {
     assert.ok(won, '应完成 20 秒占领胜利');
     assert.match(await page.$eval('[data-k=battle-settlement]', (e) => e.innerText), /占领胜利/);
     assert.ok(await page.$('[data-k=settle-kills]'), '应渲染图标化结算战报格');
-    await page.screenshot({ path: `${shotDir}/battle-rc3-settlement.png`, fullPage: false });
     await click('[data-act=close-settlement]');
     assert.equal(await num('worker-cap'), 12, '首次占领机械师 Ⅱ→Ⅲ，雇佣上限升至 12');
   });
 
-  // ---------- 5. A11 普通探索点配额 ----------
-  await check('RC3-05-A11普通探索点配额关闭', async () => {
+  // ---------- 5. A11 普通探索点进度条与自动循环探索 ----------
+  await check('RC4-05-A11探索进度条与自动循环探索', async () => {
     await preset('A11');
+    await click('input[data-auto-loop]');
     await click('[data-act=dispatch]');
-    await ff(8000);
-    assert.equal(await num('materials'), 2);
-    assert.equal(await num('quota-total'), 3);
-    for (let i = 0; i < 3; i++) {
-      await click('[data-act=dispatch]');
-      await ff(8000);
-    }
-    assert.equal(await num('quota-total'), 0);
+    await page.waitForSelector('[data-k=exp-rem]');
+    await ff(5000);
+    assert.ok(await page.$('[data-k=exp-rem]'), '探索途中应持续显示剩余倒计时与进度条');
+    // 快进多次让自动循环跑完全部 4 趟并配额归零自动停止
+    await ff(30000);
+    assert.equal(await num('quota-total'), 0, '自动循环探索应跑空全部配额后自动停止');
     assert.ok(await page.$('[data-act=dispatch][disabled]'));
   });
 
   // ---------- 6. A12 盈利态离线超 8 小时账单与刷新幂等 ----------
-  await check('RC3-06-A12离线账单与刷新幂等', async () => {
+  await check('RC4-06-A12离线账单与刷新幂等', async () => {
     await preset('A12');
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
@@ -255,7 +262,7 @@ try {
   });
 
   // ---------- 7. A20 战中跨工资时点 + 退出恢复 + 重进唯一扣薪 ----------
-  await check('RC3-07-A20战中跨工资时点唯一扣薪', async () => {
+  await check('RC4-07-A20战中跨工资时点唯一扣薪', async () => {
     await preset('A20');
     await click('[data-act=dispatch]');
     await page.waitForSelector('#battle-canvas canvas');
@@ -282,7 +289,7 @@ try {
   });
 
   // ---------- 8. A21 占点离线 9 小时与刷新幂等 ----------
-  await check('RC3-08-A21占点离线9小时与刷新幂等', async () => {
+  await check('RC4-08-A21占点离线9小时与刷新幂等', async () => {
     await preset('A21');
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');

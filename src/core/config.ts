@@ -1,4 +1,4 @@
-// 首测初值（PRD v1.1）。改初值需重新走通首轮资源账（PRD 第 05 节）。
+// 首测初值（PRD v1.1 + RC3/RC4 演进）。改初值需重新走通首轮资源账（PRD 第 05 节）。
 
 export const MINUTE_MS = 60_000;
 export const OFFLINE_CAP_MS = 8 * 60 * MINUTE_MS;
@@ -13,6 +13,8 @@ export interface Recipe {
   roundsPerBatch: number;
   /** 五段（领料、装填、冲压、检测、入库）基础时长，毫秒 */
   stageMs: readonly [number, number, number, number, number];
+  /** RC4 网格工坊单台加工台基础周期（ms）：手枪弹 6s/批、步枪弹 9s/批 */
+  pressMs: number;
   recipePrice: number; // 黑市配方价；0 表示注册赠送
   buyBatchPrice: number;
   sellBatchPrice: number;
@@ -27,6 +29,7 @@ export const RECIPES: Record<RecipeId, Recipe> = {
     materialsPerBatch: 2,
     roundsPerBatch: 12,
     stageMs: [4000, 8000, 8000, 6000, 4000],
+    pressMs: 6000,
     recipePrice: 0,
     buyBatchPrice: 10,
     sellBatchPrice: 8,
@@ -37,6 +40,7 @@ export const RECIPES: Record<RecipeId, Recipe> = {
     materialsPerBatch: 3,
     roundsPerBatch: 12,
     stageMs: [6000, 12000, 12000, 9000, 6000],
+    pressMs: 9000,
     recipePrice: 8,
     buyBatchPrice: 14,
     sellBatchPrice: 11,
@@ -76,6 +80,14 @@ export const PROFICIENCY_TIERS: readonly ProficiencyTier[] = [
 /** 机械师等级 Ⅰ–Ⅳ 对应的普通人力上限（队长另计） */
 export const WORKER_CAP_BY_LEVEL: readonly number[] = [0, 5, 8, 12, 18];
 
+/** RC4 机械师等级 Ⅰ–Ⅳ 对应的手铺输送带工坊网格尺寸（6×4 → 8×4 → 10×5 → 12×5） */
+export const WORKSHOP_GRID_BY_LEVEL: readonly { cols: number; rows: number; label: string }[] = [
+  { cols: 6, rows: 4, label: '起始小仓' },
+  { cols: 6, rows: 4, label: 'Ⅰ 级舱段' },
+  { cols: 8, rows: 4, label: 'Ⅱ 级扩舱' },
+  { cols: 10, rows: 5, label: 'Ⅲ 级主舱' },
+  { cols: 12, rows: 5, label: 'Ⅳ 级全舱' },
+];
 
 export interface AmmoSellTier {
   /** 本档累计上限（含，批）；兜底档为 Infinity */
@@ -109,6 +121,8 @@ export const ECONOMY = {
   contractPay: 2,
   firstAmmoTaskReward: 40,
   sparePistolPrice: 12,
+  devicePartBuyPrice: 6,
+  devicePartSellPrice: 3,
 } as const;
 
 export const WORKBENCH = {
@@ -146,7 +160,7 @@ export const BATTLE = {
   deployZone: { x1: 0.9, y1: 2.6, x2: 4.3, y2: 9.4 },
   /** 右侧占领圈与信标 */
   captureCircle: { x: 19.5, y: 6.0, radius: 2.6 },
-  /** 右侧巢穴增援口坐标（格单位，占领达 50% 时第 3 只怪从此口出现） */
+  /** 右侧巢穴增援口坐标（格单位，占领达 50% 时增援怪从此口出现） */
   reinforcementPoint: { x: 22.8, y: 6.0 },
   /** 初期守军警戒感知半径（格单位） */
   mutantAggroRadius: 7.4,
@@ -177,4 +191,48 @@ export const MAP_TILE_IDS = {
   salvageYard: '3,2',
   exploreNorth: '2,1',
   exploreSouth: '3,3',
+  /** RC4 新增高阶战斗占领点 1：废弃灯塔哨所（8 守军：5 巡逻 + 3 巢穴，产出 2 料 + 1 金/分） */
+  lighthouseOutpost: '4,1',
+  /** RC4 新增高阶战斗占领点 2：近海油轮残骸（10 守军：6 巡逻 + 4 巢穴，产出 4 料 + 2 金/分） */
+  oilTankerWreck: '4,3',
 } as const;
+
+export interface ResourcePointSpec {
+  id: string;
+  name: string;
+  patrolMax: number;
+  nestMax: number;
+  garrisonMax: number;
+  yieldMaterialsPerMin: number;
+  yieldMoneyPerMin: number;
+}
+
+export const RESOURCE_POINT_SPECS: Record<string, ResourcePointSpec> = {
+  [MAP_TILE_IDS.salvageYard]: {
+    id: MAP_TILE_IDS.salvageYard,
+    name: '沿岸回收场',
+    patrolMax: BATTLE.patrolMax,
+    nestMax: BATTLE.nestMax,
+    garrisonMax: BATTLE.garrisonMax,
+    yieldMaterialsPerMin: EXPEDITION.resourcePointYieldPerMinute,
+    yieldMoneyPerMin: 0,
+  },
+  [MAP_TILE_IDS.lighthouseOutpost]: {
+    id: MAP_TILE_IDS.lighthouseOutpost,
+    name: '废弃灯塔哨所',
+    patrolMax: 5,
+    nestMax: 3,
+    garrisonMax: 8,
+    yieldMaterialsPerMin: 2,
+    yieldMoneyPerMin: 1,
+  },
+  [MAP_TILE_IDS.oilTankerWreck]: {
+    id: MAP_TILE_IDS.oilTankerWreck,
+    name: '近海油轮残骸',
+    patrolMax: 6,
+    nestMax: 4,
+    garrisonMax: 10,
+    yieldMaterialsPerMin: 4,
+    yieldMoneyPerMin: 2,
+  },
+};

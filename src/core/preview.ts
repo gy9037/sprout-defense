@@ -2,6 +2,7 @@ import { ECONOMY, MINUTE_MS, RECIPES, type RecipeId } from './config.ts';
 import { getAmmoSellTierInfo } from './market.ts';
 import { linePersons, speedFactor } from './production.ts';
 import type { GameState, Line } from './state.ts';
+import { evaluateWorkshopForecast } from './workshopGrid.ts';
 
 /**
  * 预计产量（发/分）。单人顺序生产 = 批量×60÷基础秒数×（1＋档位加成）；
@@ -19,7 +20,7 @@ export function lineRoundsPerMinute(s: GameState, line: Line, persons: number): 
 export interface Forecast {
   rounds: Record<RecipeId, number>;
   materialsPerMinute: number;
-  /** 每分钟净收支：代加工收入 − 普通人力工资。自用或未售成品不计收入 */
+  /** 每分钟净收支：代加工收入 + 已占资源点金币 − 普通人力工资。自用或未售成品不计收入 */
   netPerMinute: number;
 }
 
@@ -33,22 +34,34 @@ export function forecast(s: GameState, change: ForecastChange = {}): Forecast {
   const rounds: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
   let materialsPerMinute = 0;
   const captain = change.captain ?? s.captain;
-  for (const line of s.lines) {
-    const staff = change.staff?.lineId === line.id ? change.staff.staff : line.staff;
-    const captainHere = captain.kind === 'line' && captain.lineId === line.id ? 1 : 0;
-    const persons = staff + captainHere;
-    const r = lineRoundsPerMinute(s, line, persons);
-    if (line.recipe) {
-      rounds[line.recipe] += r;
-      materialsPerMinute += (r / RECIPES[line.recipe].roundsPerBatch) * RECIPES[line.recipe].materialsPerBatch;
+  if (s.workshop.active && !change.staff) {
+    const wf = evaluateWorkshopForecast(s);
+    rounds.pistol1 = wf.roundsPerMin.pistol1;
+    rounds.rifle1 = wf.roundsPerMin.rifle1;
+    materialsPerMinute = wf.materialsPerMin;
+  } else {
+    for (const line of s.lines) {
+      const staff = change.staff?.lineId === line.id ? change.staff.staff : line.staff;
+      const captainHere = captain.kind === 'line' && captain.lineId === line.id ? 1 : 0;
+      const persons = staff + captainHere;
+      const r = lineRoundsPerMinute(s, line, persons);
+      if (line.recipe) {
+        rounds[line.recipe] += r;
+        materialsPerMinute += (r / RECIPES[line.recipe].roundsPerBatch) * RECIPES[line.recipe].materialsPerBatch;
+      }
     }
   }
   const contractIncome = captain.kind === 'contract' ? (MINUTE_MS / ECONOMY.contractMs) * ECONOMY.contractPay : 0;
+  let resourceMoney = 0;
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (rp && rp.owner === 'player') resourceMoney += rp.yieldMoneyPerMin ?? 0;
+  }
   const workers = s.workers + (change.workersDelta ?? 0);
   return {
     rounds,
     materialsPerMinute,
-    netPerMinute: contractIncome - workers * ECONOMY.wagePerWorkerPerMinute,
+    netPerMinute: contractIncome + resourceMoney - workers * ECONOMY.wagePerWorkerPerMinute,
   };
 }
 
@@ -76,7 +89,6 @@ export function previewChange(s: GameState, change: ForecastChange): ChangePrevi
   return { before, after, text: parts.join(' · ') };
 }
 
-
 export interface ProfitabilitySummary {
   expectedIncomePerMin: number;
   productionNetGoldPerMin: number;
@@ -89,30 +101,34 @@ export interface ProfitabilitySummary {
 }
 
 /**
- * RC3 评估当前稳态每分钟净收益（用于顶栏亏损预警与离线亏损冻结保护）：
- * - 已启用有人力产线的预计每分钟净产金（当前阶梯收购单价 − 材料成本）
- * - 已占领资源点的被动产出价值（原料/分 × 2 金）
+ * RC3/RC4 评估当前稳态每分钟净收益（用于顶栏亏损预警与离线亏损冻结保护）：
+ * - 已连通且有人力的网格工坊 / 启用产线的预计每分钟净产金
+ * - 已占领资源点的被动产出价值（原料/分 × 2 金 + 金币/分）
  * - 核心技师代加工收入（4 金/分）
  * vs 每分钟总雇佣工资（普通人力 × 1 金/分）。
  */
 export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): ProfitabilitySummary {
   let productionNetGoldPerMin = 0;
-  for (const line of s.lines) {
-    const persons = linePersons(s, line);
-    if (!line.active || !line.recipe || !s.learned[line.recipe] || persons <= 0) continue;
-    const r = RECIPES[line.recipe];
-    const rpm = lineRoundsPerMinute(s, line, persons);
-    const batchesPerMin = rpm / r.roundsPerBatch;
-    const unitPrice = getAmmoSellTierInfo(s, line.recipe, nowRealMs).unitPrice;
-    const netPerBatch = Math.max(0, unitPrice - r.materialsPerBatch * ECONOMY.materialPrice);
-    productionNetGoldPerMin += batchesPerMin * netPerBatch;
+  if (s.workshop.active) {
+    productionNetGoldPerMin = evaluateWorkshopForecast(s, nowRealMs).netGoldPerMin;
+  } else {
+    for (const line of s.lines) {
+      const persons = linePersons(s, line);
+      if (!line.active || !line.recipe || !s.learned[line.recipe] || persons <= 0) continue;
+      const r = RECIPES[line.recipe];
+      const rpm = lineRoundsPerMinute(s, line, persons);
+      const batchesPerMin = rpm / r.roundsPerBatch;
+      const unitPrice = getAmmoSellTierInfo(s, line.recipe, nowRealMs).unitPrice;
+      const netPerBatch = Math.max(0, unitPrice - r.materialsPerBatch * ECONOMY.materialPrice);
+      productionNetGoldPerMin += batchesPerMin * netPerBatch;
+    }
   }
 
   let resourceValuePerMin = 0;
   for (const tile of s.world.tiles) {
     const rp = tile.resourcePoint;
     if (rp && rp.owner === 'player') {
-      resourceValuePerMin += rp.yieldMaterialsPerMin * ECONOMY.materialPrice;
+      resourceValuePerMin += rp.yieldMaterialsPerMin * ECONOMY.materialPrice + (rp.yieldMoneyPerMin ?? 0);
     }
   }
 
