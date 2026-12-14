@@ -1,6 +1,10 @@
 import { RECIPES, WEAPONS, type RecipeId, type WeaponId } from './config.ts';
 import type { GameState, SquadMemberLoadout } from './state.ts';
 
+export const MAG_ROUNDS = 12;
+export const MAX_MAGS = 10;
+export const MAX_LOADOUT_AMMO = MAG_ROUNDS * MAX_MAGS;
+
 export interface LoadoutPreset {
   id: string;
   name: string;
@@ -42,7 +46,7 @@ export function addLoadoutPreset(
   if (!trimmed) return fail('配套名称不能为空');
   if (trimmed.length > 20) return fail('配套名称不能超过 20 个字');
   if (!Number.isFinite(ammo)) return fail('带弹数量无效');
-  const rounds = Math.floor(ammo);
+  const rounds = Math.min(MAX_LOADOUT_AMMO, Math.floor(ammo));
   if (rounds <= 0) return fail('带弹数量须大于 0');
   if (s.loadoutPresets.length >= 8) return fail('最多保存 8 套装备配套方案');
   const id = `preset-custom-${Date.now()}-${s.loadoutPresets.length + 1}`;
@@ -68,7 +72,7 @@ export function updateLoadoutPreset(
   }
   if (patch.ammo !== undefined) {
     if (!Number.isFinite(patch.ammo)) return fail('带弹数量无效');
-    const rounds = Math.floor(patch.ammo);
+    const rounds = Math.min(MAX_LOADOUT_AMMO, Math.floor(patch.ammo));
     if (rounds <= 0) return fail('带弹数量须大于 0');
     preset.ammo = rounds;
   }
