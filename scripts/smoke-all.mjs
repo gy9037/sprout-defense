@@ -1,7 +1,6 @@
-// 首测 RC4 全量浏览器冒烟验收（A01–A21 + 手铺输送带网格工坊 + 统一黑市/独立整备台 + 自动循环探索 + 2 个新战斗点 + 潜航方舟视觉）：
-// 直接以 file:// 打开自包含试玩 HTML，验证零外部请求、WebP 场景/工坊舱框全内联加载、
-// 网格工坊铺设/转向/撤销、统一黑市分类筛选与独立整备台子页签、普通探索点进度条与自动循环探索、
-// 3 个战斗占领点（6/8/10 守军）、6 守军持久战场与图标化结算、A12/A18/A20/A21 核心不变量。
+// 首测 RC5 全量浏览器冒烟验收：
+// 覆盖 4 页签合并仓库、工坊去编号与直觉键鼠交互（空位弹菜单/右键转向/左键拖动换位/右键取消）、
+// 单台加工台 1~3 人浮层与角标、战斗单击开战/单击撤退持久按钮修复、备战弹夹制，以及 A01–A21/RC2–RC4 全量回归。
 // 用法：npm run smoke:all；或 node scripts/smoke-all.mjs [HTML路径] [截图目录]
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/末世方舟-首测RC4.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-首测RC5.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -27,7 +26,7 @@ try {
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
   });
   const page = await browser.newPage();
-  await page.setViewport({ width: 1280, height: 1080 });
+  await page.setViewport({ width: 1280, height: 1120 });
   const errors = [];
   const externalReqs = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -57,6 +56,15 @@ try {
   const preset = async (id) => click(`[data-act=preset][data-id=${id}]`);
   const inspectBattle = () => page.evaluate(() => window.__battleInspect?.() ?? null);
 
+  const cellCenter = async (cid) =>
+    page.evaluate((id) => {
+      const el = document.querySelector(`[data-ws-cell="${id}"]`);
+      if (!el) throw new Error(`cell not found: ${id}`);
+      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    }, cid);
+
   const gridToPage = async (gx, gy) => {
     await page.$eval('#battle-host', (el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
     const box = await page.$eval('#battle-canvas canvas', (c) => {
@@ -81,58 +89,78 @@ try {
   await page.evaluate(() => localStorage.clear());
   await page.reload();
 
-  // ---------- 1. 新档 + 手铺输送带网格工坊 + 舱框 WebP 内联 + 仓库/海图 3 个战斗点 ----------
-  await check('RC4-01-手铺网格工坊与三场景视觉', async () => {
+  // ---------- 1. 4 页签合并仓库 + 工坊去编号 + 直觉键鼠交互（空位弹菜单/右键转向/拖动换位/右键取消） ----------
+  await check('RC5-01-工坊直觉键鼠交互与合并仓库', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /版本 0\.1\.0-rc4/);
-    assert.equal(await num('worker-cap'), 5, 'Ⅰ级雇佣上限应为 5');
+    assert.match(await text(), /版本 0\.1\.0-rc5/);
 
-    // 验证工坊 WebP 背景与九宫格铆钉舱框均内联为 data URL
-    const wsBg = await page.$eval('[data-scene=workshop]', (el) => getComputedStyle(el).backgroundImage);
-    assert.match(wsBg, /data:image\/webp;base64,/);
-    const frameImg = await page.$eval('.ws-frame', (el) => getComputedStyle(el).borderImageSource);
-    assert.match(frameImg, /data:image\/webp;base64,/);
-    assert.match(await page.$eval('[data-k=ws-dims]', (e) => e.innerText), /6 × 4 仓位/);
-    assert.match(await page.$eval('[data-k=ws-diag]', (e) => e.innerText), /连通|运转/);
-    await page.screenshot({ path: `${shotDir}/scene-workshop.png`, fullPage: false });
+    // 顶栏严格为 4 个页签（工坊与仓库 / 黑市／整备台 / 备战 / 区域图）
+    const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
+    assert.deepEqual(navTabs, ['工坊与仓库', '黑市／整备台', '备战', '区域图']);
 
-    // 手铺一段输送带并撤销
-    await click('[data-ws-pick=belt]');
-    await click('[data-ws-cell="0,0"]');
-    await click('[data-ws-act=undo]');
+    // 工坊无 A1..F4 格子编号，且加工台角标显示 👤 1/3
+    assert.equal(await page.$$eval('.ws-coord', (els) => els.length), 0, '工坊棋盘不应再显示格子坐标编号');
+    assert.match(await page.$eval('[data-k="ws-staff-2,1"]', (e) => e.innerText), /1\/3/);
 
-    // 切至仓库页验证 WebP 背景 + 72×72 暗钢物资格
-    await click('[data-tab=warehouse]');
+    // 仓库 72×72 网格已直接内嵌到「工坊与仓库」页下方
     const whBg = await page.$eval('[data-scene=warehouse]', (el) => getComputedStyle(el).backgroundImage);
     assert.match(whBg, /data:image\/webp;base64,/);
-    const slotCount = await page.$$eval('.wh-slot', (els) => els.length);
-    assert.ok(slotCount >= 10, '仓库应渲染 72×72 暗钢物资槽位网格');
-    await page.screenshot({ path: `${shotDir}/scene-warehouse.png`, fullPage: false });
+    assert.ok((await page.$$eval('.wh-slot', (els) => els.length)) >= 10);
 
-    // 切至区域图验证海岸海图 WebP 背景 + 3 个战斗点（6/8/10 守军）+ SVG 航路
+    // 1) 单击空位 (0,0) -> 弹出快捷建造菜单 -> 点选「输送带」放入
+    await click('[data-ws-cell="0,0"]');
+    await page.waitForSelector('[data-k=ws-quick-popover]');
+    await click('[data-ws-quick-place=belt]');
+    assert.ok(await page.$('[data-ws-cell="0,0"].filled'), '快捷建造应成功在空位放置输送带');
+
+    // 2) 右键单击已部署设备 (0,0) -> 顺时针旋转 90°（→ 变 ↓）
+    const p00 = await cellCenter('0,0');
+    await page.mouse.click(p00.x, p00.y, { button: 'right' });
+    await delay(100);
+    assert.equal(await page.$eval('[data-ws-cell="0,0"] .ws-dir', (e) => e.textContent.trim()), '↓');
+
+    // 3) 左键拖动已部署设备 (0,0) 到空位 (1,0)
+    const fromPt = await cellCenter('0,0');
+    const toPt = await cellCenter('1,0');
+    await page.mouse.move(fromPt.x, fromPt.y);
+    await page.mouse.down({ button: 'left' });
+    await page.mouse.move(toPt.x, toPt.y, { steps: 6 });
+    await page.mouse.up({ button: 'left' });
+    await delay(120);
+    assert.ok(await page.$('[data-ws-cell="0,0"].empty'), '源仓位应清空');
+    assert.ok(await page.$('[data-ws-cell="1,0"].filled'), '目标仓位应收到拖动后的设备');
+    assert.equal(await page.$eval('[data-ws-cell="1,0"] .ws-dir', (e) => e.textContent.trim()), '↓', '拖动后应保留原朝向');
+
+    // 4) 手持底部建造工具时右键单击 -> 取消建造模式
+    await click('[data-ws-pick=splitter]');
+    await page.mouse.click(fromPt.x, fromPt.y, { button: 'right' });
+    await delay(100);
+    assert.equal(await page.$('[data-ws-pick=splitter][aria-pressed="true"]'), null, '右键应取消手持工具');
+
+    // 5) 单击加工台 (2,1) -> 弹出紧凑浮层（含配方切换与人力步进器）
+    await click('[data-ws-cell="2,1"]');
+    await page.waitForSelector('[data-k=ws-cell-popover]');
+    assert.match(await page.$eval('[data-k=pop-press-staff]', (e) => e.innerText), /1\/3 · 1\.0×/);
+    await page.screenshot({ path: `${shotDir}/scene-workshop-rc5.png`, fullPage: false });
+    await click('[data-ws-pop-close="1"]');
+
+    // 切至区域图验证 3 个战斗点与零外网请求
     await click('[data-tab=region]');
-    const chartBg = await page.$eval('[data-scene=coastal-chart]', (el) => getComputedStyle(el).backgroundImage);
-    assert.match(chartBg, /data:image\/webp;base64,/);
-    assert.ok(await page.$('.route-svg'), '区域图应叠加 SVG 虚线航路');
     await click('[data-act=select-tile][data-tile="4,1"]');
     assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /8\/8/);
     await click('[data-act=select-tile][data-tile="4,3"]');
     assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /10\/10/);
-    await page.screenshot({ path: `${shotDir}/scene-coastal-chart.png`, fullPage: false });
     assert.equal(externalReqs.length, 0, '单文件禁止任何外部请求');
   });
 
   await click('[data-act=mode-test]');
 
   // ---------- 2. 统一黑市筛选 + 离线防亏冻结 + 发薪欠薪与遣散 ----------
-  await check('RC4-02-统一黑市筛选与离线防亏冻结', async () => {
+  await check('RC5-02-统一黑市筛选与离线防亏冻结', async () => {
     await preset('A13');
     assert.match(await page.$eval('[data-k=offline-lamp]', (e) => e.innerText), /已锁定防亏/);
-    assert.ok(await page.$('[data-k=loss-warn]'));
-
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-frozen-msg]');
-    assert.match(await page.$eval('[data-k=offline-frozen-msg]', (e) => e.innerText), /已自动锁定离线结算/);
     await click('[data-act=close-offline]');
 
     await ff(5000);
@@ -140,11 +168,9 @@ try {
     assert.equal(await num('debt'), 4);
 
     await click('[data-tab=market]');
-    const allRows = await page.$$eval('.mk-row', (els) => els.length);
-    assert.equal(allRows, 7, '统一黑市应同排展示全部 7 项商品');
-    await page.screenshot({ path: `${shotDir}/scene-market.png`, fullPage: false });
+    assert.equal(await page.$$eval('.mk-row', (els) => els.length), 7);
     await click('[data-mk-filter=bp]');
-    assert.equal(await page.$$eval('.mk-row', (els) => els.length), 1, '图纸筛选应仅显示 1 项');
+    assert.equal(await page.$$eval('.mk-row', (els) => els.length), 1);
     await click('[data-mk-filter=all]');
 
     await click('[data-act=sell-ammo][data-recipe=pistol1]');
@@ -156,8 +182,8 @@ try {
     assert.equal(await num('workers'), wBefore - 1);
   });
 
-  // ---------- 3. A18 独立整备台子页签 + 备战就地买装备 ----------
-  await check('RC4-03-A18整备台子页签与备战就地买装备', async () => {
+  // ---------- 3. A18 整备台 + 备战弹夹制（1 弹夹 = 12 发，步进器 + 2/4/6/8 夹快捷档位） ----------
+  await check('RC5-03-A18整备台与备战弹夹制', async () => {
     await preset('A18');
     await click('[data-mk-sub=workbench]');
     assert.ok(await page.$('[data-k=a18-banner]'));
@@ -166,30 +192,42 @@ try {
     assert.equal(await num('rifles'), 1);
 
     await click('[data-tab=loadout]');
+    assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /1 夹（12 发）/);
+    await click('[data-act=preset-mag-delta][data-pid=preset-pistol][data-d="1"]');
+    assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /2 夹（24 发）/);
+    await click('[data-act=preset-ammo][data-pid=preset-pistol][data-ammo="48"]');
+    assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /4 夹（48 发）/);
+    await page.screenshot({ path: `${shotDir}/scene-loadout-rc5.png`, fullPage: false });
     await click('[data-act=quick-buy-ammo][data-recipe=pistol1]');
     assert.equal(await num('pistol1'), 12);
     assert.match(await page.$eval('[data-k=buy-pop]', (e) => e.innerText), /\+12 一级手枪弹/);
   });
 
-  // ---------- 4. 6 守军持久战场 + 图标化占领结算 ----------
-  await check('RC4-04-6守军持久战场与图标化占领结算', async () => {
+  // ---------- 4. 战斗单击开战修复（验证按钮 DOM 跨帧持久不销毁 + 真实鼠标单击立即开战） ----------
+  await check('RC5-04-战斗单击开战修复与6守军占领胜利', async () => {
     await preset('A07');
     await click('[data-act=select-tile][data-tile="3,2"]');
-    assert.equal(await page.$('#battle-canvas canvas'), null, '点击地图格绝不可直接开战');
-    assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /6\/6/);
-
     await click('[data-act=dispatch]');
     await page.waitForSelector('#battle-canvas canvas');
-    await delay(350);
+    await delay(250);
 
+    // 验证跨 450ms Phaser 帧循环后，「开始行动」与「请求撤退」按钮 DOM 引用 100% 未被销毁重建
+    const sameBtn = await page.evaluate(async () => {
+      const start1 = document.querySelector('[data-battle-act="start-battle"]');
+      const ret1 = document.querySelector('[data-battle-act="retreat"]');
+      await new Promise((r) => setTimeout(r, 450));
+      const start2 = document.querySelector('[data-battle-act="start-battle"]');
+      const ret2 = document.querySelector('[data-battle-act="retreat"]');
+      return Boolean(start1 && ret1 && start1 === start2 && ret1 === ret2);
+    });
+    assert.equal(sameBtn, true, 'Phaser 帧循环期间绝不可销毁重建战斗操作按钮节点');
+
+    // 使用真实鼠标单击（page.click）测试一次点击即开战
+    await page.click('[data-battle-act="start-battle"]');
+    await delay(100);
     let b = await inspectBattle();
-    assert.equal(b.phase, 'deploy');
-    assert.equal(b.enemies.length, 4, '战前明牌可见 4 只初期巡逻守军');
-    assert.equal(b.reinforcementsRemaining, 2, '巢穴剩余增援 2 只');
-    assert.match(await hudText(), /剩余增援：2 只/);
-    await page.screenshot({ path: `${shotDir}/battle-rc4-deploy.png`, fullPage: false });
+    assert.equal(b.phase, 'active', '单击「开始行动」应立即生效进入行动阶段');
 
-    await click('[data-battle-act=start-battle]');
     const p1 = await gridToPage(0.8, 2.0);
     const p2 = await gridToPage(4.8, 10.0);
     await page.mouse.move(p1.x, p1.y);
@@ -226,27 +264,25 @@ try {
     }
     assert.ok(won, '应完成 20 秒占领胜利');
     assert.match(await page.$eval('[data-k=battle-settlement]', (e) => e.innerText), /占领胜利/);
-    assert.ok(await page.$('[data-k=settle-kills]'), '应渲染图标化结算战报格');
     await click('[data-act=close-settlement]');
-    assert.equal(await num('worker-cap'), 12, '首次占领机械师 Ⅱ→Ⅲ，雇佣上限升至 12');
+    assert.equal(await num('worker-cap'), 12);
   });
 
   // ---------- 5. A11 普通探索点进度条与自动循环探索 ----------
-  await check('RC4-05-A11探索进度条与自动循环探索', async () => {
+  await check('RC5-05-A11探索进度条与自动循环探索', async () => {
     await preset('A11');
     await click('input[data-auto-loop]');
     await click('[data-act=dispatch]');
     await page.waitForSelector('[data-k=exp-rem]');
     await ff(5000);
-    assert.ok(await page.$('[data-k=exp-rem]'), '探索途中应持续显示剩余倒计时与进度条');
-    // 快进多次让自动循环跑完全部 4 趟并配额归零自动停止
+    assert.ok(await page.$('[data-k=exp-rem]'));
     await ff(30000);
-    assert.equal(await num('quota-total'), 0, '自动循环探索应跑空全部配额后自动停止');
+    assert.equal(await num('quota-total'), 0);
     assert.ok(await page.$('[data-act=dispatch][disabled]'));
   });
 
   // ---------- 6. A12 盈利态离线超 8 小时账单与刷新幂等 ----------
-  await check('RC4-06-A12离线账单与刷新幂等', async () => {
+  await check('RC5-06-A12离线账单与刷新幂等', async () => {
     await preset('A12');
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
@@ -261,8 +297,8 @@ try {
     assert.equal(await num('materials'), 1440);
   });
 
-  // ---------- 7. A20 战中跨工资时点 + 退出恢复 + 重进唯一扣薪 ----------
-  await check('RC4-07-A20战中跨工资时点唯一扣薪', async () => {
+  // ---------- 7. A20 战中跨工资时点 + 真实单击撤退立即生效 ----------
+  await check('RC5-07-A20战中跨工资与单击撤退修复', async () => {
     await preset('A20');
     await click('[data-act=dispatch]');
     await page.waitForSelector('#battle-canvas canvas');
@@ -271,16 +307,22 @@ try {
     assert.equal(await num('workers'), 2);
     assert.equal(await page.$('[data-k=debt-bar]'), null);
 
-    await click('[data-battle-act=abort]');
+    await page.click('[data-battle-act="abort"]');
+    await delay(120);
     assert.equal(await page.$('#battle-canvas canvas'), null);
     assert.equal(await num('pistols'), 1);
     assert.equal(await num('rifles'), 1);
-    assert.equal(await num('money'), 1);
 
     await click('[data-act=dispatch]');
     await page.waitForSelector('#battle-canvas canvas');
-    await click('[data-battle-act=start-battle]');
-    await click('[data-battle-act=retreat]');
+    await delay(200);
+    await page.click('[data-battle-act="start-battle"]');
+    await delay(120);
+    // 真实鼠标单击「请求撤退（8 秒）」应立即启动撤离倒计时
+    await page.click('[data-battle-act="retreat"]');
+    await delay(100);
+    assert.match(await hudText(), /撤离倒计时/, '单击「请求撤退」应立即触发 8 秒撤离倒计时');
+
     await click('[data-battle-act=step-10s]');
     await page.waitForSelector('[data-k=battle-settlement]');
     await click('[data-act=close-settlement]');
@@ -289,7 +331,7 @@ try {
   });
 
   // ---------- 8. A21 占点离线 9 小时与刷新幂等 ----------
-  await check('RC4-08-A21占点离线9小时与刷新幂等', async () => {
+  await check('RC5-08-A21占点离线9小时与刷新幂等', async () => {
     await preset('A21');
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');

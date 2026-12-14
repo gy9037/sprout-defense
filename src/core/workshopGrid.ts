@@ -16,6 +16,14 @@ export type Dir = 0 | 1 | 2 | 3;
 
 export const DIR_ARROWS: readonly string[] = ['→', '↓', '←', '↑'];
 export const DIR_NAMES: readonly string[] = ['东', '南', '西', '北'];
+export const PRESS_MAX_STAFF = 3;
+/** 单台加工台 0/1/2/3 人运转速度倍率（0 人停机待命，1 人 1.0×，2 人 1.6×，3 人 2.2×） */
+export const PRESS_STAFF_MULTIPLIERS: readonly number[] = [0, 1.0, 1.6, 2.2];
+
+export function pressSpeedMultiplier(staff: number): number {
+  const n = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(staff)));
+  return PRESS_STAFF_MULTIPLIERS[n] ?? 0;
+}
 export const DIR_DELTAS: readonly [number, number][] = [
   [1, 0],
   [0, 1],
@@ -30,7 +38,7 @@ export const WORKSHOP_TILE_META: Record<
   belt: { name: '输送带', detail: '沿箭头送至相邻一格', cap: 40 },
   splitter: { name: '分流器', detail: '1 进最多 3 出，自动均衡分流（支持 1:2 / 1:3）', cap: 6 },
   source: { name: '原料架', detail: '向箭头方向持续供料（同仓共用）', cap: 4 },
-  press: { name: '加工台', detail: '接料后按所选配方加工并向箭头出料（占 1 人力）', cap: 8 },
+  press: { name: '加工台', detail: '接料后按所选配方加工并向箭头出料（可派驻 1~3 人加速）', cap: 8 },
   bin: { name: '收货箱', detail: '接收输送带送来的全部成品入仓（同仓共用）', cap: 4 },
 };
 
@@ -41,6 +49,8 @@ export interface WorkshopCell {
   recipe?: RecipeId;
   /** 仅 press 运行态使用：是否已领料正在加工本批 */
   inProgress?: boolean;
+  /** 仅 press 使用：目标派驻人数（0~3；0=停机待命，1=1.0×，2=1.6×，3=2.2×） */
+  staff?: number;
   /** 仅 press 运行态使用：本批已推进毫秒数 */
   progressMs?: number;
 }
@@ -96,7 +106,7 @@ export function createDefaultWorkshopGrid(active = false): WorkshopGridState {
     layout: {
       '0,1': { type: 'source', dir: 0 },
       '1,1': { type: 'belt', dir: 0 },
-      '2,1': { type: 'press', dir: 0, recipe: 'pistol1', inProgress: false, progressMs: 0 },
+      '2,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inProgress: false, progressMs: 0 },
       '3,1': { type: 'belt', dir: 0 },
       '4,1': { type: 'bin', dir: 0 },
     },
@@ -389,11 +399,18 @@ export function workshopAvailablePersons(s: GameState): number {
 export interface WorkshopStaffSnapshot {
   diagnosis: WorkshopDiagnosis;
   availablePersons: number;
+  /** 每台已连通加工台实际分到的在岗人数（0..3） */
+  pressStaff: Record<string, number>;
+  /** 实际在岗总人数（所有运转加工台人数之和） */
+  totalStaffAssigned: number;
+  /** 工坊当前剩余可增派的待命总人数（含未上岗的核心技师与未出征雇佣工） */
+  idlePersons: number;
   runningPressIds: string[];
   understaffedPressIds: string[];
+  pausedPressIds: string[];
   /** 核心技师是否在工坊值守 */
   coreInWorkshop: boolean;
-  /** 占用的雇佣工人数（总运转台数扣除免费核心技师） */
+  /** 占用的雇佣工人数（总在岗人数扣除免费核心技师） */
   hiredUsedInWorkshop: number;
 }
 
@@ -404,15 +421,45 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     const recipe = s.workshop.layout[id]?.recipe ?? 'pistol1';
     return s.learned[recipe];
   });
-  const runningPressIds = validConnected.slice(0, availablePersons);
-  const understaffedPressIds = validConnected.slice(availablePersons);
-  const coreInWorkshop = s.captain.kind !== 'contract' && runningPressIds.length > 0;
-  const hiredUsedInWorkshop = Math.max(0, runningPressIds.length - (coreInWorkshop ? 1 : 0));
+
+  const pressStaff: Record<string, number> = {};
+  const runningPressIds: string[] = [];
+  const understaffedPressIds: string[] = [];
+  const pausedPressIds: string[] = [];
+  let remaining = availablePersons;
+  let totalStaffAssigned = 0;
+
+  for (const id of validConnected) {
+    const cell = s.workshop.layout[id];
+    const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
+    if (desired === 0) {
+      pressStaff[id] = 0;
+      pausedPressIds.push(id);
+      continue;
+    }
+    const alloc = Math.min(desired, remaining);
+    pressStaff[id] = alloc;
+    if (alloc > 0) {
+      runningPressIds.push(id);
+      remaining -= alloc;
+      totalStaffAssigned += alloc;
+    } else {
+      understaffedPressIds.push(id);
+    }
+  }
+
+  const coreInWorkshop = s.captain.kind !== 'contract' && totalStaffAssigned > 0;
+  const hiredUsedInWorkshop = Math.max(0, totalStaffAssigned - (coreInWorkshop ? 1 : 0));
+  const idlePersons = Math.max(0, availablePersons - totalStaffAssigned);
   return {
     diagnosis,
     availablePersons,
+    pressStaff,
+    totalStaffAssigned,
+    idlePersons,
     runningPressIds,
     understaffedPressIds,
+    pausedPressIds,
     coreInWorkshop,
     hiredUsedInWorkshop,
   };
@@ -434,9 +481,10 @@ export function syncWorkshopStaffToBaseLine(s: GameState): void {
   }
 }
 
-export function pressTargetMs(s: GameState, recipe: RecipeId): number {
+export function pressTargetMs(s: GameState, recipe: RecipeId, staffCount = 1): number {
   const baseMs = RECIPES[recipe].pressMs;
-  return Math.max(1000, Math.round((baseMs * 100) / speedFactor(s, recipe)));
+  const mult = pressSpeedMultiplier(Math.max(1, staffCount));
+  return Math.max(500, Math.round((baseMs * 100) / (speedFactor(s, recipe) * mult)));
 }
 
 /** 下一次工坊加工台完工的剩余毫秒数（供 advance 事件驱动步进） */
@@ -448,7 +496,7 @@ export function nextWorkshopEventMs(s: GameState): number {
     const cell = s.workshop.layout[id];
     if (!cell || !cell.inProgress) continue;
     const recipe = cell.recipe ?? 'pistol1';
-    const target = pressTargetMs(s, recipe);
+    const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     const rem = Math.max(1, target - (cell.progressMs ?? 0));
     if (rem < next) next = rem;
   }
@@ -497,7 +545,7 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
     const cell = s.workshop.layout[id];
     if (!cell || !cell.inProgress) continue;
     const recipe: RecipeId = cell.recipe ?? 'pistol1';
-    const target = pressTargetMs(s, recipe);
+    const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
       const r = RECIPES[recipe];
@@ -551,7 +599,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     const recipe: RecipeId = cell.recipe ?? 'pistol1';
     if (!s.learned[recipe]) continue;
     const r = RECIPES[recipe];
-    const target = pressTargetMs(s, recipe);
+    const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     const batchesPerMin = MINUTE_MS / target;
     roundsPerMin[recipe] += batchesPerMin * r.roundsPerBatch;
     materialsPerMin += batchesPerMin * r.materialsPerBatch;
@@ -604,13 +652,29 @@ export function placeWorkshopCell(
 
   pushWorkshopHistory(ws);
   let prevRecipe: RecipeId = 'pistol1';
+  let prevStaff: number | undefined;
+  let prevInProgress = false;
+  let prevProgressMs = 0;
   if (movingFrom && ws.layout[movingFrom]) {
-    prevRecipe = ws.layout[movingFrom]!.recipe ?? 'pistol1';
+    const src = ws.layout[movingFrom]!;
+    prevRecipe = src.recipe ?? 'pistol1';
+    prevStaff = src.staff;
+    prevInProgress = Boolean(src.inProgress);
+    prevProgressMs = src.progressMs ?? 0;
     delete ws.layout[movingFrom];
   }
+  const initialStaff =
+    prevStaff !== undefined ? Math.max(0, Math.min(PRESS_MAX_STAFF, prevStaff)) : 1;
   ws.layout[id] =
     type === 'press'
-      ? { type: 'press', dir, recipe: s.learned[prevRecipe] ? prevRecipe : 'pistol1', inProgress: false, progressMs: 0 }
+      ? {
+          type: 'press',
+          dir,
+          recipe: s.learned[prevRecipe] ? prevRecipe : 'pistol1',
+          staff: initialStaff,
+          inProgress: prevInProgress,
+          progressMs: prevProgressMs,
+        }
       : { type, dir };
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
@@ -693,4 +757,44 @@ export function setWorkshopAutomation(
   }
   ws.active = true;
   return { ok: true, message: '工坊自动化配置已更新' };
+}
+
+
+/** 调整单台加工台在岗人数（0~3 人，严格受当前工坊可用总人力约束） */
+export function setPressStaff(s: GameState, id: string, target: number): WorkshopOpResult {
+  const ws = s.workshop;
+  const cell = ws.layout[id];
+  if (!cell || cell.type !== 'press') return { ok: false, reason: '请选择加工台' };
+  const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(target)));
+  const snap = getWorkshopStaffSnapshot(s);
+  const curEffective = snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
+  if (desired > curEffective) {
+    const needExtra = desired - curEffective;
+    if (snap.idlePersons < needExtra) {
+      return { ok: false, reason: `待命人力不足：当前仅剩 ${snap.idlePersons} 名空闲人力（可先招募雇佣工或从其他台调出）` };
+    }
+  }
+  pushWorkshopHistory(ws);
+  cell.staff = desired;
+  ws.active = true;
+  syncWorkshopStaffToBaseLine(s);
+  const mult = pressSpeedMultiplier(desired);
+  return {
+    ok: true,
+    message:
+      desired === 0
+        ? '该加工台已设为 0 人停机待命'
+        : `该加工台已派驻 ${desired}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
+  };
+}
+
+export function adjustPressStaff(s: GameState, id: string, delta: number): WorkshopOpResult {
+  const cell = s.workshop.layout[id];
+  if (!cell || cell.type !== 'press') return { ok: false, reason: '请选择加工台' };
+  const snap = getWorkshopStaffSnapshot(s);
+  const base = snap.pressStaff[id] !== undefined ? snap.pressStaff[id]! : Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
+  const next = base + Math.trunc(delta);
+  if (next < 0) return { ok: false, reason: '该加工台当前已为 0 人' };
+  if (next > PRESS_MAX_STAFF) return { ok: false, reason: `单台加工台最多派驻 ${PRESS_MAX_STAFF} 人` };
+  return setPressStaff(s, id, next);
 }

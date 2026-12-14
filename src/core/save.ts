@@ -44,7 +44,12 @@ export function deserialize(raw: string): GameState {
     ? {
         ...defaultWs,
         ...data.workshop,
-        layout: data.workshop.layout ?? defaultWs.layout,
+        layout: Object.fromEntries(
+          Object.entries(data.workshop.layout ?? defaultWs.layout).map(([k, c]) => [
+            k,
+            c.type === 'press' && c.staff === undefined ? { ...c, staff: 1 } : c,
+          ]),
+        ),
         history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
       }
     : defaultWs;

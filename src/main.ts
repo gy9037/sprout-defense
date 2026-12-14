@@ -4,16 +4,19 @@ import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
 import {
   DIR_ARROWS,
   DIR_NAMES,
+  PRESS_MAX_STAFF,
   WORKSHOP_TILE_META,
-  cellCode,
   evaluateWorkshopForecast,
   getWorkshopStaffSnapshot,
   gridCapForLevel,
+  parseCellId,
+  pressSpeedMultiplier,
   remainingQuota,
   syncWorkshopStaffToBaseLine,
   type Dir,
   type WorkshopTileType,
 } from './core/workshopGrid.ts';
+import { MAG_ROUNDS, MAX_MAGS } from './core/loadout.ts';
 import { BattleView } from './battle/BattleView.ts';
 import type { BattleSettlement } from './core/battle.ts';
 import {
@@ -58,7 +61,7 @@ import {
   totalQuotaRemaining,
 } from './core/world.ts';
 
-type Tab = 'production' | 'warehouse' | 'market' | 'loadout' | 'region';
+type Tab = 'production' | 'market' | 'loadout' | 'region';
 type Mode = 'play' | 'test';
 
 const BUILD = __BUILD_ID__;
@@ -86,6 +89,11 @@ let selectedWhSlot = 'materials';
 let wsTool: WorkshopTileType | null = null;
 let wsMoving: string | null = null;
 let wsSelected: string | null = null;
+let wsQuickBuildCell: string | null = null;
+let wsDragFrom: string | null = null;
+let wsDragOver: string | null = null;
+let wsDragMoved = false;
+let wsSuppressNextClick = false;
 let wsDir: Dir = 0;
 let wsNotice = '';
 let marketSubTab: 'goods' | 'workbench' = 'goods';
@@ -100,7 +108,7 @@ let expeditionPresetCounts: Record<string, number> = { 'preset-pistol': 1 };
 /** 备战页「新增配套」表单暂存 */
 let newPresetName = '';
 let newPresetWeapon: WeaponId = 'pistol';
-let newPresetAmmo = 12;
+let newPresetAmmo = 24;
 let pointerHeld = false;
 let lastHtml = '';
 let battleView: BattleView | null = null;
@@ -243,7 +251,26 @@ function renderBattleHud(): void {
       ? `剩余增援：${b.reinforcementsRemaining} 只（占领达 50% 时从右侧巢穴增援口出现）`
       : '剩余增援：0 只（无更多增援）';
 
-  battleHud.innerHTML = `
+  // RC5 Bug#4 修复：战斗操作按钮区与高频状态数字区彻底分离，绝不在帧循环中销毁重建按钮节点
+  let statusBox = battleHud.querySelector<HTMLElement>('#battle-hud-status');
+  let actionsBox = battleHud.querySelector<HTMLElement>('#battle-hud-actions');
+  if (!statusBox || !actionsBox) {
+    battleHud.innerHTML = `
+      <div id="battle-hud-status"></div>
+      <div id="battle-hud-actions" class="row">
+        <button data-battle-act="start-battle" class="btn-primary">开始行动</button>
+        <button data-battle-act="retreat">请求撤退（8 秒）</button>
+        <button data-battle-act="abort" class="protected">中途退出（恢复战前快照）</button>
+        <button data-battle-act="step-10s">测试：战斗推进 10 秒</button>
+        <span id="battle-hud-hint" class="muted"></span>
+      </div>`;
+    statusBox = battleHud.querySelector<HTMLElement>('#battle-hud-status')!;
+    actionsBox = battleHud.querySelector<HTMLElement>('#battle-hud-actions')!;
+  }
+
+  const rp = findTile(state!.world, b.targetTileId)?.resourcePoint;
+  const gBar = garrisonBarHtml(alivePatrol, aliveNest, rp?.patrolMax ?? BATTLE.patrolMax, rp?.nestMax ?? BATTLE.nestMax);
+  statusBox.innerHTML = `
     <div class="battle-hud-bar">
       <b>2.5D 战场 · ${esc(b.targetName)}</b>
       <span class="badge ${isDeploy ? 'warn' : 'ok'}" data-k="battle-phase">${isDeploy ? '战前部署暂停中' : '行动中'}</span>
@@ -258,18 +285,22 @@ function renderBattleHud(): void {
     </div>
     <div class="row">
       ${unitTags}
-      <span>守军 ${(() => { const rp = findTile(state!.world, b.targetTileId)?.resourcePoint; return garrisonBarHtml(alivePatrol, aliveNest, rp?.patrolMax ?? BATTLE.patrolMax, rp?.nestMax ?? BATTLE.nestMax); })()} <b>${alivePatrol + aliveNest}/${b.garrisonMax}</b></span>
+      <span>守军 ${gBar} <b>${alivePatrol + aliveNest}/${b.garrisonMax}</b></span>
       <span class="badge ${b.reinforcementsRemaining > 0 ? 'warn' : 'info'}" data-k="battle-reinf">${reinfText}</span>
       <span class="muted" data-k="battle-groups">编组（Ctrl+1/2/3 保存，1/2/3 选中）：${groupInfo}</span>
       <span class="muted">战利品：原料 ${b.lootCollected.materials}、枪械零件 ${b.lootCollected.gunParts}</span>
-    </div>
-    <div class="row">
-      ${isDeploy ? '<button data-battle-act="start-battle" class="btn-primary">开始行动</button>' : ''}
-      <button data-battle-act="retreat" ${b.retreatRemainingMs !== null || isDeploy ? 'disabled' : ''}>请求撤退（8 秒）</button>
-      <button data-battle-act="abort" class="protected">中途退出（恢复战前快照）</button>
-      ${mode === 'test' && !isDeploy ? '<button data-battle-act="step-10s">测试：战斗推进 10 秒</button>' : ''}
-      <span class="muted">${isDeploy ? '部署提示：左键选人 · 右键左侧部署区调整站位 · 点击「开始行动」开战' : '操作：左键单选 / 拖框多选 · 右键地面移动 / 右键敌人集火 · 1/2/3 编组'}</span>
     </div>`;
+
+  const startBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="start-battle"]')!;
+  const retreatBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="retreat"]')!;
+  const stepBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="step-10s"]')!;
+  const hintSpan = actionsBox.querySelector<HTMLElement>('#battle-hud-hint')!;
+  startBtn.hidden = !isDeploy;
+  retreatBtn.disabled = b.retreatRemainingMs !== null || isDeploy;
+  stepBtn.hidden = !(mode === 'test' && !isDeploy);
+  hintSpan.textContent = isDeploy
+    ? '部署提示：左键选人 · 右键左侧部署区调整站位 · 点击「开始行动」开战'
+    : '操作：左键单选 / 拖框多选 · 右键地面移动 / 右键敌人集火 · 1/2/3 编组';
 }
 
 battleHost.addEventListener('click', (e) => {
@@ -428,8 +459,7 @@ function render(): void {
     ${banner}
     ${header(s)}
     <nav class="tabs" data-k="main-nav">
-      ${tabBtn('production', '生产线')}
-      ${tabBtn('warehouse', '仓库')}
+      ${tabBtn('production', '工坊与仓库')}
       ${tabBtn('market', '黑市／整备台')}
       ${tabBtn('loadout', '备战')}
       ${tabBtn('region', '区域图')}
@@ -437,13 +467,11 @@ function render(): void {
     ${
       tab === 'production'
         ? productionView(s)
-        : tab === 'warehouse'
-          ? warehouseView(s)
-          : tab === 'market'
-            ? marketView(s)
-            : tab === 'loadout'
-              ? loadoutView(s)
-              : regionView(s)
+        : tab === 'market'
+          ? marketView(s)
+          : tab === 'loadout'
+            ? loadoutView(s)
+            : regionView(s)
     }
     ${footer()}
     ${offlineReport ? offlineView(offlineReport) : ''}
@@ -633,9 +661,10 @@ function productionView(s: GameState): string {
       const isWorking = m?.type === 'press' && runningSet.has(id) && ws.active;
       const isUnder = m?.type === 'press' && understaffedSet.has(id);
       const hasJoint = Boolean(m && m.type !== 'bin' && diag.connectedCells.has(id));
+      const effStaff = m?.type === 'press' ? (snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(m.staff ?? 1)))) : 0;
       const labelText = m
         ? m.type === 'press'
-          ? `${(m.recipe ?? 'pistol1') === 'rifle1' ? '步枪弹' : '手枪弹'}${isUnder ? '·缺人' : ''}`
+          ? `${(m.recipe ?? 'pistol1') === 'rifle1' ? '步枪弹' : '手枪弹'}${isUnder ? '·缺人' : effStaff === 0 ? '·待命' : ''}`
           : m.type === 'splitter' && (diag.splitterBranches[id] ?? 0) >= 2
             ? `分流 1:${diag.splitterBranches[id]}`
             : WORKSHOP_TILE_META[m.type].name
@@ -648,11 +677,13 @@ function productionView(s: GameState): string {
         suggest ? 'suggest' : '',
         isWorking ? 'working' : '',
         isUnder ? 'understaffed' : '',
+        wsDragFrom === id ? 'drag-src' : '',
+        wsDragOver === id ? 'drag-over' : '',
       ]
         .filter(Boolean)
         .join(' ');
-      cellsHtml.push(`<button class="${cls}" data-ws-cell="${id}" aria-pressed="${sel}" title="${cellCode(id)} · ${m ? WORKSHOP_TILE_META[m.type].name : '空仓位'}">
-        <span class="ws-coord">${cellCode(id)}</span>
+      cellsHtml.push(`<button class="${cls}" data-ws-cell="${id}" aria-pressed="${sel}" title="${m ? `${WORKSHOP_TILE_META[m.type].name}（左键拖动换位 / 右键顺时针转向 / 单击配置）` : '空仓位（单击弹出快捷建造）'}">
+        ${m?.type === 'press' ? `<span class="ws-staff-badge ${effStaff === 0 ? 'zero' : ''}" data-k="ws-staff-${id}">👤 ${effStaff}/${PRESS_MAX_STAFF}</span>` : ''}
         ${m ? wsMachineVisual(m.type, m.dir, false) : '<span class="ws-preview"></span>'}
         ${hasJoint ? `<i class="ws-joint d${m!.dir}" aria-hidden="true"></i>` : ''}
         ${m ? `<span class="ws-tile-label">${esc(labelText)}</span>` : ''}
@@ -677,44 +708,81 @@ function productionView(s: GameState): string {
 
   const modeHint =
     wsTool === 'belt' && !wsMoving
-      ? '连续铺带 · 点空仓位铺设（点已有输送带可改向）· R 转向 · Esc 取消'
+      ? '连续铺带 · 左键铺设 · 右键取消 · R 转向'
       : wsTool
-        ? `${wsMoving ? '搬移' : '放置'}${WORKSHOP_TILE_META[wsTool].name} · 点空仓位确认 · R 转向 · Esc 取消`
-        : '选下方设备后点空仓位铺设；点已有加工台可单独切换配方、转向或搬移。';
+        ? `放置${WORKSHOP_TILE_META[wsTool].name} · 左键落位 · 右键/Esc 取消 · R 转向`
+        : '左键空位快捷建造 · 左键拖动设备换位 · 右键设备顺时针转向 · 单击加工台调配人力与配方';
 
   const existing = wsSelected ? ws.layout[wsSelected] : undefined;
-  let inspectHtml = '';
-  if (wsTool) {
-    inspectHtml = `<b>${WORKSHOP_TILE_META[wsTool].name} · ${wsMoving ? '搬移预览' : '放置预览'}</b>
-      <p class="muted" style="margin:4px 0 8px">${WORKSHOP_TILE_META[wsTool].detail}${wsTool === 'bin' ? '' : `（当前向${DIR_NAMES[wsDir]}）`}</p>
-      ${wsTool !== 'bin' ? '<button data-ws-act="rotate">顺时针转向 R</button>' : ''}`;
-  } else if (existing && wsSelected) {
-    inspectHtml = `<b>${cellCode(wsSelected)} · ${WORKSHOP_TILE_META[existing.type].name}</b>
-      <p class="muted" style="margin:4px 0 8px">${WORKSHOP_TILE_META[existing.type].detail}${existing.type === 'bin' ? '' : `（当前向${DIR_NAMES[existing.dir]}）`}</p>
-      <div class="row" style="margin:4px 0">
-        <button data-ws-act="move">搬移</button>
-        ${existing.type !== 'bin' ? '<button data-ws-act="rotate">转向 R</button>' : ''}
-        <button data-ws-act="return">收回</button>
-      </div>`;
-    if (existing.type === 'press') {
-      const curRec = existing.recipe ?? 'pistol1';
-      inspectHtml += `<div style="margin-top:8px">
-        <span class="muted">本台加工配方：</span>
-        <div class="row" style="margin:4px 0">
-          <button data-ws-recipe="pistol1" class="${curRec === 'pistol1' ? 'on' : ''}">一级手枪弹（6s/批）</button>
-          <button data-ws-recipe="rifle1" class="${curRec === 'rifle1' ? 'on' : ''}" ${s.learned.rifle1 ? '' : 'disabled'} title="${s.learned.rifle1 ? '' : '需先在黑市购买一级步枪弹配方'}">一级步枪弹（9s/批）</button>
+  let popoverHtml = '';
+  const popAnchorId = wsQuickBuildCell && !ws.layout[wsQuickBuildCell] ? wsQuickBuildCell : !wsTool && existing && wsSelected ? wsSelected : null;
+  if (popAnchorId) {
+    const [px, py] = parseCellId(popAnchorId);
+    const leftPct = Math.min(62, Math.max(2, ((px + 0.5) / ws.cols) * 100));
+    const topPct = py >= ws.rows - 1 ? Math.max(4, ((py - 0.8) / ws.rows) * 100) : Math.min(70, ((py + 0.92) / ws.rows) * 100);
+    if (wsQuickBuildCell && !ws.layout[wsQuickBuildCell]) {
+      const quickBtns = paletteTypes
+        .map((key) => {
+          const rem = remainingQuota(ws, key);
+          return `<button class="ws-quick-btn" data-ws-quick-place="${key}" ${rem <= 0 ? 'disabled' : ''}>
+            <b>${WORKSHOP_TILE_META[key].name}</b>
+            <small>余 ${rem}</small>
+          </button>`;
+        })
+        .join('');
+      popoverHtml = `<div class="ws-popover" data-k="ws-quick-popover" style="left:${leftPct.toFixed(1)}%;top:${topPct.toFixed(1)}%">
+        <div class="ws-popover-head">
+          <b>快捷建造</b>
+          <button class="ws-popover-close" data-ws-pop-close="1">✕</button>
         </div>
+        <div class="ws-quick-grid">${quickBtns}</div>
+      </div>`;
+    } else if (existing && wsSelected) {
+      let body = '';
+      if (existing.type === 'press') {
+        const curRec = existing.recipe ?? 'pistol1';
+        const effStaff = snap.pressStaff[wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
+        const mult = pressSpeedMultiplier(effStaff);
+        body += `<div class="ws-pop-sec">
+          <div class="muted">本台配方</div>
+          <div class="row" style="margin:4px 0 0">
+            <button data-ws-recipe="pistol1" class="${curRec === 'pistol1' ? 'on' : ''}">手枪弹</button>
+            <button data-ws-recipe="rifle1" class="${curRec === 'rifle1' ? 'on' : ''}" ${s.learned.rifle1 ? '' : 'disabled'} title="${s.learned.rifle1 ? '' : '需先在黑市购买步枪弹配方'}">步枪弹</button>
+          </div>
+        </div>
+        <div class="ws-pop-sec">
+          <div class="muted">在岗人力（1人1.0× / 2人1.6× / 3人2.2×）</div>
+          <div class="ws-staff-ctrl">
+            <button data-ws-staff-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
+            <b data-k="pop-press-staff">👤 ${effStaff}/${PRESS_MAX_STAFF}${effStaff > 0 ? ` · ${mult.toFixed(1)}×` : ' · 停机'}</b>
+            <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
+          </div>
+        </div>`;
+      }
+      body += `<div class="ws-pop-sec">
+        <div class="row" style="margin:0">
+          ${existing.type !== 'bin' ? '<button data-ws-act="rotate">转向 R</button>' : ''}
+          <button data-ws-act="return" class="protected">收回</button>
+        </div>
+      </div>`;
+      popoverHtml = `<div class="ws-popover" data-k="ws-cell-popover" style="left:${leftPct.toFixed(1)}%;top:${topPct.toFixed(1)}%">
+        <div class="ws-popover-head">
+          <b>${WORKSHOP_TILE_META[existing.type].name}${existing.type === 'bin' ? '' : ` · 向${DIR_NAMES[existing.dir]}`}</b>
+          <button class="ws-popover-close" data-ws-pop-close="1">✕</button>
+        </div>
+        ${body}
       </div>`;
     }
   }
-  if ((wsTool && wsTool !== 'bin') || (!wsTool && existing && existing.type !== 'bin')) {
-    const facing = wsTool ? wsDir : existing!.dir;
-    inspectHtml += `<div class="ws-dirs">${DIR_ARROWS.map(
-      (arr, i) => `<button data-ws-dir="${i}" aria-pressed="${i === facing}">${arr} ${DIR_NAMES[i]}</button>`,
-    ).join('')}</div>`;
+
+  let inspectHtml = '';
+  if (wsTool) {
+    inspectHtml = `<b>${WORKSHOP_TILE_META[wsTool].name} · 放置预览</b>
+      <p class="muted" style="margin:4px 0 8px">${WORKSHOP_TILE_META[wsTool].detail}${wsTool === 'bin' ? '' : `（当前向${DIR_NAMES[wsDir]}，右键取消）`}</p>
+      ${wsTool !== 'bin' ? '<button data-ws-act="rotate">顺时针转向 R</button>' : ''}`;
   }
   if (wsNotice) {
-    inspectHtml += `<p class="muted" style="margin:6px 0 0">${esc(wsNotice)}</p>`;
+    inspectHtml += `<p class="muted" style="margin:4px 0 0">${esc(wsNotice)}</p>`;
   }
 
   const pTier = act.getAmmoSellTierInfo(s, 'pistol1');
@@ -742,7 +810,7 @@ function productionView(s: GameState): string {
           <div class="ws-floor">
             <div class="ws-room ${roomColsCls}">
               <div class="ws-frame" style="border-image-source:url('${WORKSHOP_ART.frameBulkhead}')">
-                <div class="ws-board" data-k="ws-board" style="--cols:${ws.cols};--rows:${ws.rows}">${cellsHtml.join('')}</div>
+                <div class="ws-board" data-k="ws-board" style="--cols:${ws.cols};--rows:${ws.rows}">${cellsHtml.join('')}${popoverHtml}</div>
               </div>
               ${
                 ws.cols < 12 || ws.rows < 5
@@ -772,7 +840,7 @@ function productionView(s: GameState): string {
         </div>
         <p class="${diag.ok ? 'ok' : 'warn'}" data-k="ws-diag" style="font-size:13px;margin:6px 0">${esc(diag.hint)}</p>
         <div class="muted" style="font-size:12.5px">
-          在岗人力：<b>${snap.runningPressIds.length}</b> / ${snap.availablePersons}（优先 1 名免费核心技师 + 雇佣工）
+          待命人力 <b data-k="ws-idle-persons">${snap.idlePersons}</b> 人 / 在岗 <b data-k="ws-active-persons">${snap.totalStaffAssigned}</b> 人（单台最高 3 人 2.2× 加速）
           ${
             snap.understaffedPressIds.length > 0
               ? `<div class="warn" style="margin-top:4px">有 <b>${snap.understaffedPressIds.length}</b> 台已连通加工台因缺人待机 <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" style="margin-left:4px;font-size:12px" ${recBlock ? 'disabled' : ''}>+ 就地招募（${ECONOMY.recruitFee} 金）</button></div>`
@@ -796,6 +864,7 @@ function productionView(s: GameState): string {
       </aside>
     </div>
     ${legacyBlock}
+    <div class="ws-warehouse-embed">${warehouseView(s)}</div>
   </div>`;
 }
 
@@ -1171,9 +1240,19 @@ function loadoutView(s: GameState): string {
         </div>
         <div class="row" style="margin-top:8px">
           <span>单套带弹：</span>
-          <button data-act="preset-ammo" data-pid="${esc(p.id)}" data-ammo="12" class="${p.ammo === 12 ? 'on' : ''}">12 发</button>
-          <button data-act="preset-ammo" data-pid="${esc(p.id)}" data-ammo="24" class="${p.ammo === 24 ? 'on' : ''}">24 发</button>
-          <input type="number" min="1" max="120" value="${p.ammo}" data-preset-ammo-input="${esc(p.id)}" style="width:66px"> 发
+          <span class="mag-stepper">
+            <button data-act="preset-mag-delta" data-pid="${esc(p.id)}" data-d="-1" ${p.ammo <= MAG_ROUNDS ? 'disabled' : ''}>−1 夹</button>
+            <b data-k="preset-mags-${esc(p.id)}">${Math.max(1, Math.round(p.ammo / MAG_ROUNDS))} 夹（${p.ammo} 发）</b>
+            <button data-act="preset-mag-delta" data-pid="${esc(p.id)}" data-d="1" ${p.ammo >= MAX_MAGS * MAG_ROUNDS ? 'disabled' : ''}>＋1 夹</button>
+          </span>
+          <span class="mag-presets">
+            ${([2, 4, 6, 8] as const)
+              .map(
+                (mg) =>
+                  `<button data-act="preset-ammo" data-pid="${esc(p.id)}" data-ammo="${mg * MAG_ROUNDS}" class="${p.ammo === mg * MAG_ROUNDS ? 'on' : ''}">${mg} 夹(${mg * MAG_ROUNDS})</button>`,
+              )
+              .join('')}
+          </span>
           ${!p.isDefault ? `<button data-act="preset-delete" data-pid="${esc(p.id)}" class="protected">删除</button>` : ''}
         </div>
         ${
@@ -1210,7 +1289,19 @@ function loadoutView(s: GameState): string {
           <option value="ak47" ${newPresetWeapon === 'ak47' ? 'selected' : ''}>AK-47（一级步枪弹）</option>
         </select>
         <span>带弹</span>
-        <input id="new-preset-ammo" type="number" min="1" max="120" value="${newPresetAmmo}" style="width:68px"> 发
+        <span class="mag-stepper">
+          <button data-act="new-preset-mag-delta" data-d="-1" ${newPresetAmmo <= MAG_ROUNDS ? 'disabled' : ''}>−1 夹</button>
+          <b data-k="new-preset-mags">${Math.max(1, Math.round(newPresetAmmo / MAG_ROUNDS))} 夹（${newPresetAmmo} 发）</b>
+          <button data-act="new-preset-mag-delta" data-d="1" ${newPresetAmmo >= MAX_MAGS * MAG_ROUNDS ? 'disabled' : ''}>＋1 夹</button>
+        </span>
+        <span class="mag-presets">
+          ${([2, 4, 6, 8] as const)
+            .map(
+              (mg) =>
+                `<button data-act="new-preset-mag-set" data-ammo="${mg * MAG_ROUNDS}" class="${newPresetAmmo === mg * MAG_ROUNDS ? 'on' : ''}">${mg} 夹</button>`,
+            )
+            .join('')}
+        </span>
         <button data-act="preset-add" class="btn-primary">保存新方案</button>
       </div>
     </section>`;
@@ -1598,7 +1689,10 @@ window.addEventListener('keydown', (e) => {
     wsTool = null;
     wsMoving = null;
     wsSelected = null;
-    wsNotice = '已取消当前选择';
+    wsQuickBuildCell = null;
+    wsDragFrom = null;
+    wsDragOver = null;
+    wsNotice = '已取消当前操作';
     render();
   } else if (e.key.toLowerCase() === 'r') {
     if (wsTool && wsTool !== 'bin') {
@@ -1615,9 +1709,110 @@ window.addEventListener('keydown', (e) => {
     }
   }
 });
+app.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !state || tab !== 'production' || state.activeBattle) return;
+  if (wsTool) return;
+  const cellBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-ws-cell]');
+  if (!cellBtn) return;
+  const cid = cellBtn.dataset.wsCell!;
+  if (!state.workshop.layout[cid]) return;
+  wsDragFrom = cid;
+  wsDragOver = null;
+  wsDragMoved = false;
+  cellBtn.classList.add('drag-src');
+});
+window.addEventListener('pointermove', (e) => {
+  if (!wsDragFrom || !state) return;
+  const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+  const targetBtn = el?.closest<HTMLButtonElement>('[data-ws-cell]') ?? null;
+  const targetId = targetBtn?.dataset.wsCell ?? null;
+  if (targetId === wsDragOver) return;
+  if (wsDragOver) {
+    const prevEl = app.querySelector<HTMLButtonElement>(`[data-ws-cell="${wsDragOver}"]`);
+    prevEl?.classList.remove('drag-over');
+    const pr = prevEl?.querySelector('.ws-preview');
+    if (pr) pr.innerHTML = '';
+  }
+  wsDragOver = null;
+  if (targetId && targetId !== wsDragFrom && !state.workshop.layout[targetId]) {
+    wsDragOver = targetId;
+    wsDragMoved = true;
+    targetBtn!.classList.add('drag-over');
+    const srcCell = state.workshop.layout[wsDragFrom];
+    const pr = targetBtn!.querySelector('.ws-preview');
+    if (srcCell && pr) {
+      pr.innerHTML =
+        wsMachineVisual(srcCell.type, srcCell.dir, true) +
+        (srcCell.type === 'bin' ? '' : `<span class="ws-dir">${DIR_ARROWS[srcCell.dir]}</span>`);
+    }
+  }
+});
+app.addEventListener('contextmenu', (e) => {
+  if (!state || tab !== 'production' || state.activeBattle) return;
+  const inWorkshop = Boolean((e.target as HTMLElement).closest('[data-scene="workshop"]'));
+  if (!inWorkshop && !wsDragFrom && !wsTool && !wsQuickBuildCell) return;
+  e.preventDefault();
+  if (wsDragFrom || wsTool || wsMoving || wsQuickBuildCell) {
+    wsDragFrom = null;
+    wsDragOver = null;
+    wsDragMoved = false;
+    wsTool = null;
+    wsMoving = null;
+    wsQuickBuildCell = null;
+    wsNotice = '已取消当前操作';
+    render();
+    return;
+  }
+  const cellBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-ws-cell]');
+  if (cellBtn) {
+    const cid = cellBtn.dataset.wsCell!;
+    if (state.workshop.layout[cid]) {
+      run((s) => {
+        const res = act.rotateWorkshopCell(s, cid);
+        if (res.ok) wsNotice = res.message;
+        return res;
+      });
+    }
+  }
+});
 window.addEventListener('pointerdown', () => (pointerHeld = true));
-window.addEventListener('pointerup', () => setTimeout(() => (pointerHeld = false), 0));
-window.addEventListener('pointercancel', () => (pointerHeld = false));
+window.addEventListener('pointerup', () => {
+  if (wsDragFrom && state) {
+    const fromId = wsDragFrom;
+    const toId = wsDragOver;
+    const moved = wsDragMoved;
+    wsDragFrom = null;
+    wsDragOver = null;
+    wsDragMoved = false;
+    if (moved && toId && toId !== fromId && !state.workshop.layout[toId]) {
+      const src = state.workshop.layout[fromId];
+      if (src) {
+        wsSuppressNextClick = true;
+        wsSelected = null;
+        wsQuickBuildCell = null;
+        run((s) => {
+          const res = act.placeWorkshopCell(s, toId, src.type, src.dir, fromId);
+          if (res.ok) wsNotice = `已将${WORKSHOP_TILE_META[src.type].name}拖动至新仓位`;
+          return res;
+        });
+      }
+    } else {
+      app.querySelectorAll('.ws-cell.drag-src,.ws-cell.drag-over').forEach((el) => {
+        el.classList.remove('drag-src', 'drag-over');
+      });
+    }
+  }
+  setTimeout(() => {
+    pointerHeld = false;
+    wsSuppressNextClick = false;
+  }, 0);
+});
+window.addEventListener('pointercancel', () => {
+  wsDragFrom = null;
+  wsDragOver = null;
+  wsDragMoved = false;
+  pointerHeld = false;
+});
 
 function onClick(b: HTMLButtonElement): void {
   const d = b.dataset;
@@ -1636,24 +1831,58 @@ function onClick(b: HTMLButtonElement): void {
     render();
     return;
   }
+  if (d.wsPopClose) {
+    wsSelected = null;
+    wsQuickBuildCell = null;
+    render();
+    return;
+  }
+  if (d.wsQuickPlace && wsQuickBuildCell && state) {
+    const cid = wsQuickBuildCell;
+    const kind = d.wsQuickPlace as WorkshopTileType;
+    wsQuickBuildCell = null;
+    run((s) => {
+      const res = act.placeWorkshopCell(s, cid, kind, wsDir, null);
+      if (res.ok) {
+        wsNotice = res.message;
+        wsSelected = kind === 'press' ? cid : null;
+      }
+      return res;
+    });
+    return;
+  }
+  if (d.wsStaffDelta && wsSelected && state) {
+    const id = wsSelected;
+    const delta = Number(d.wsStaffDelta);
+    run((s) => {
+      const res = act.adjustPressStaff(s, id, delta);
+      if (res.ok) wsNotice = res.message;
+      return res;
+    });
+    return;
+  }
   if (d.wsPick && state) {
     const pick = d.wsPick as WorkshopTileType;
     wsTool = wsTool === pick && !wsMoving ? null : pick;
     wsMoving = null;
     wsSelected = null;
-    wsNotice = wsTool ? `准备放置${WORKSHOP_TILE_META[wsTool].name}（按 R 转向，Esc 取消）` : '已收起放置工具';
+    wsQuickBuildCell = null;
+    wsNotice = wsTool ? `准备放置${WORKSHOP_TILE_META[wsTool].name}（左键放置 · R 转向 · 右键/Esc 取消）` : '已收起放置工具';
     render();
     return;
   }
   if (d.wsCell && state) {
+    if (wsSuppressNextClick) return;
     const cid = d.wsCell;
     if (!wsTool) {
       if (state.workshop.layout[cid]) {
-        wsSelected = cid;
-        wsNotice = `已选中 ${cellCode(cid)} ${WORKSHOP_TILE_META[state.workshop.layout[cid]!.type].name}`;
+        wsQuickBuildCell = null;
+        wsSelected = wsSelected === cid ? null : cid;
+        wsNotice = wsSelected ? `已选中${WORKSHOP_TILE_META[state.workshop.layout[cid]!.type].name}` : '';
       } else {
         wsSelected = null;
-        wsNotice = `${cellCode(cid)} 为空仓位，请先选择下方待装设备`;
+        wsQuickBuildCell = wsQuickBuildCell === cid ? null : cid;
+        wsNotice = wsQuickBuildCell ? '请选择要建造的设备（右键/Esc 取消）' : '';
       }
       render();
       return;
@@ -1744,7 +1973,7 @@ function onClick(b: HTMLButtonElement): void {
       wsMoving = wsSelected;
       wsTool = m.type;
       wsDir = m.dir;
-      wsNotice = `请选择 ${cellCode(wsSelected)} ${WORKSHOP_TILE_META[m.type].name} 的搬入空位`;
+      wsNotice = `请选择${WORKSHOP_TILE_META[m.type].name}的搬入空位`;
       render();
       return;
     }
@@ -1940,6 +2169,25 @@ function onClick(b: HTMLButtonElement): void {
       return run(act.repairTutorialRifle, '已修好教学 AK-47！教学保护解除，余料可正常交易');
     case 'preset-ammo':
       return run((s) => act.updateLoadoutPreset(s, d.pid ?? '', { ammo: Number(d.ammo) }));
+    case 'preset-mag-delta':
+      return run((s) => {
+        const p = s.loadoutPresets.find((x) => x.id === d.pid);
+        if (!p) return { ok: false, reason: '未找到配套方案' };
+        const curMags = Math.max(1, Math.round(p.ammo / MAG_ROUNDS));
+        const nextMags = Math.max(1, Math.min(MAX_MAGS, curMags + Number(d.d)));
+        return act.updateLoadoutPreset(s, p.id, { ammo: nextMags * MAG_ROUNDS });
+      });
+    case 'new-preset-mag-delta': {
+      const curMags = Math.max(1, Math.round(newPresetAmmo / MAG_ROUNDS));
+      const nextMags = Math.max(1, Math.min(MAX_MAGS, curMags + Number(d.d)));
+      newPresetAmmo = nextMags * MAG_ROUNDS;
+      render();
+      return;
+    }
+    case 'new-preset-mag-set':
+      newPresetAmmo = Math.max(MAG_ROUNDS, Math.min(MAX_MAGS * MAG_ROUNDS, Number(d.ammo) || 24));
+      render();
+      return;
     case 'preset-delete':
       return run((s) => {
         const pid = d.pid ?? '';
