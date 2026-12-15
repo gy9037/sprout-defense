@@ -6,11 +6,14 @@ import {
   DIR_NAMES,
   PRESS_MAX_STAFF,
   WORKSHOP_TILE_META,
+  evaluateWorkshopBalance,
   evaluateWorkshopForecast,
   getWorkshopStaffSnapshot,
   gridCapForLevel,
+  loaderTargetMs,
   parseCellId,
   pressSpeedMultiplier,
+  pressTargetMs,
   remainingQuota,
   syncWorkshopStaffToBaseLine,
   type Dir,
@@ -96,6 +99,7 @@ let wsDragMoved = false;
 let wsSuppressNextClick = false;
 let wsDir: Dir = 0;
 let wsNotice = '';
+let wsFloatPops: Record<string, { text: string; until: number }> = {};
 let marketSubTab: 'goods' | 'workbench' = 'goods';
 let marketFilter: 'all' | 'ammo_mat' | 'weapon_part' | 'bp' = 'all';
 let offlineReport: Report | null = null;
@@ -341,8 +345,26 @@ function tick(): void {
   }
 }
 
+function triggerPressFloatPops(s: GameState, r: Report): void {
+  if (!s.workshop.active) return;
+  const totalRounds = (r.ammoProduced.pistol1 ?? 0) + (r.ammoProduced.rifle1 ?? 0);
+  if (totalRounds <= 0) return;
+  const snap = getWorkshopStaffSnapshot(s);
+  const until = Date.now() + 1600;
+  for (const pid of snap.runningPressIds) {
+    const cell = s.workshop.layout[pid];
+    if (!cell) continue;
+    const rec = cell.recipe ?? 'pistol1';
+    const rounds = r.ammoProduced[rec] ?? 0;
+    if (rounds > 0) {
+      wsFloatPops[pid] = { text: `+${RECIPES[rec].roundsPerBatch} 弹`, until };
+    }
+  }
+}
+
 function record(r: Report): void {
   if (!state) return;
+  triggerPressFloatPops(state, r);
   if (r.wagesPaid > 0) triggerWagePop(r.wagesPaid);
   if (r.wagesDue > 0) {
     const minute = Math.floor(state.clockMs / MINUTE_MS);
@@ -615,6 +637,9 @@ function wsMachineVisual(type: WorkshopTileType, dir: Dir = 0, ghost = false): s
   if (type === 'splitter') {
     return `<span class="ws-machine splitter${gCls}" aria-hidden="true"><i class="ws-splitface" style="--turn:${dir * 90}deg"><em>1:3</em></i></span>`;
   }
+  if (type === 'loader') {
+    return `<span class="ws-machine loader${gCls}" aria-hidden="true"><i class="ws-loaderface"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 8H33L27 21H13L7 8Z" fill="#d98c3a" stroke="#ffe1a8" stroke-width="2" stroke-linejoin="round"/><rect x="13" y="21" width="14" height="7" rx="1.5" fill="#9c5a22" stroke="#f5c678" stroke-width="1.8"/><path d="M16 28V33H24V28" fill="#5e3819" stroke="#f5c678" stroke-width="1.6"/><circle cx="12" cy="12" r="1.5" fill="#fff2cc"/><circle cx="28" cy="12" r="1.5" fill="#fff2cc"/><path d="M15 14H25" stroke="#5c3111" stroke-width="2" stroke-linecap="round"/></svg></i></span>`;
+  }
   const art =
     type === 'source'
       ? WORKSHOP_ART.machineSource
@@ -628,24 +653,46 @@ function productionView(s: GameState): string {
   const ws = s.workshop;
   const snap = getWorkshopStaffSnapshot(s);
   const diag = snap.diagnosis;
+  const bal = evaluateWorkshopBalance(s, snap);
   const wf = evaluateWorkshopForecast(s);
   const capNow = gridCapForLevel(s.mechanicLevel);
   const canExpand = ws.cols < capNow.cols || ws.rows < capNow.rows;
   const nextLv = Math.min(4, s.mechanicLevel + 1);
   const nextCap = gridCapForLevel(nextLv);
   const recBlock = act.recruitBlock(s);
-  const runningSet = new Set(snap.runningPressIds);
-  const understaffedSet = new Set(snap.understaffedPressIds);
+  const runningLoaderSet = new Set(snap.runningLoaderIds);
+  const runningPressSet = new Set(snap.runningPressIds);
+  const understaffedLoaderSet = new Set(snap.understaffedLoaderIds);
+  const understaffedPressSet = new Set(snap.understaffedPressIds);
+  const nowMs = Date.now();
 
-  const parcelAtCell = new Set<string>();
-  if (ws.active && snap.runningPressIds.length > 0 && (s.materials > 0 || ws.autoBuyMaterials || snap.runningPressIds.some((id) => ws.layout[id]?.inProgress))) {
-    const tickStep = Math.floor(s.clockMs / 650);
+  // 清理过期飘字
+  for (const [k, v] of Object.entries(wsFloatPops)) {
+    if (nowMs >= v.until) delete wsFloatPops[k];
+  }
+
+  // 动态包裹流：速度与密度严格绑定实际有效吞吐；堵料段显示琥珀滞留光晕
+  const parcelAtCell = new Map<string, 'normal' | 'jammed' | 'fast'>();
+  const hasMaterialFlow =
+    s.materials > 0 ||
+    ws.autoBuyMaterials ||
+    snap.runningPressIds.some((id) => ws.layout[id]?.inProgress);
+  if (ws.active && snap.runningPressIds.length > 0 && bal.effectiveBatchesPerMin > 0 && hasMaterialFlow) {
+    const stepMs = Math.max(180, Math.min(680, Math.round(7200 / Math.max(6, bal.effectiveBatchesPerMin))));
+    const tickStep = Math.floor(s.clockMs / stepMs);
+    const dense = bal.effectiveBatchesPerMin >= 18;
     for (let idx = 0; idx < snap.runningPressIds.length; idx++) {
       const pid = snap.runningPressIds[idx]!;
       const path = diag.pressPaths[pid];
-      if (path && path.length > 0) {
-        const at = path[(tickStep + idx * 2) % path.length]!;
-        parcelAtCell.add(at);
+      const pBal = bal.pressBalance[pid];
+      if (!path || path.length === 0) continue;
+      const style: 'normal' | 'jammed' | 'fast' =
+        pBal?.status === 'jammed' ? 'jammed' : dense ? 'fast' : 'normal';
+      const at1 = path[(tickStep + idx * 2) % path.length]!;
+      parcelAtCell.set(at1, style);
+      if (dense && path.length >= 4) {
+        const at2 = path[(tickStep + idx * 2 + Math.floor(path.length / 2)) % path.length]!;
+        parcelAtCell.set(at2, style);
       }
     }
   }
@@ -658,16 +705,55 @@ function productionView(s: GameState): string {
       const sel = wsSelected === id;
       const may = Boolean(wsTool) && !m;
       const suggest = diag.gap === id && (!wsTool || wsTool === diag.expected);
-      const isWorking = m?.type === 'press' && runningSet.has(id) && ws.active;
-      const isUnder = m?.type === 'press' && understaffedSet.has(id);
+      const isLoader = m?.type === 'loader';
+      const isPress = m?.type === 'press';
+      const isMachine = isLoader || isPress;
+      const isWorking =
+        ws.active &&
+        ((isLoader && runningLoaderSet.has(id)) || (isPress && runningPressSet.has(id)));
+      const isUnder =
+        (isLoader && understaffedLoaderSet.has(id)) || (isPress && understaffedPressSet.has(id));
       const hasJoint = Boolean(m && m.type !== 'bin' && diag.connectedCells.has(id));
-      const effStaff = m?.type === 'press' ? (snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(m.staff ?? 1)))) : 0;
+      const effStaff = isLoader
+        ? (snap.loaderStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(m.staff ?? 1))))
+        : isPress
+          ? (snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(m.staff ?? 1))))
+          : 0;
+      const subBal = isLoader ? bal.loaderBalance[id] : isPress ? bal.pressBalance[id] : undefined;
+      const balCls = isWorking && subBal ? subBal.status : '';
+
+      let statusPillHtml = '';
+      if (isMachine && isWorking && subBal) {
+        if (subBal.status === 'jammed' && isLoader) {
+          statusPillHtml = `<span class="ws-status-pill jammed" data-k="ws-status-${id}">堵料</span>`;
+        } else if (subBal.status === 'starved' && isPress) {
+          statusPillHtml = `<span class="ws-status-pill starved" data-k="ws-status-${id}">缺半成品</span>`;
+        } else if (subBal.status === 'balanced') {
+          statusPillHtml = `<span class="ws-status-pill" data-k="ws-status-${id}">满载</span>`;
+        }
+      }
+
+      let progHtml = '';
+      if (isLoader && isWorking) {
+        const target = loaderTargetMs(effStaff);
+        const pct = Math.min(100, Math.max(0, Math.round(((m.progressMs ?? 0) / target) * 100)));
+        const jammedCls = subBal?.status === 'jammed' ? ' jammed' : '';
+        progHtml = `<span class="ws-prog loader${jammedCls}" data-k="ws-prog-${id}"><i style="width:${pct}%"></i></span>`;
+      } else if (isPress && (isWorking || m.inProgress)) {
+        const rec = m.recipe ?? 'pistol1';
+        const target = pressTargetMs(s, rec, Math.max(1, effStaff));
+        const pct = Math.min(100, Math.max(0, Math.round(((m.progressMs ?? 0) / target) * 100)));
+        progHtml = `<span class="ws-prog" data-k="ws-prog-${id}"><i style="width:${pct}%"></i></span>`;
+      }
+
       const labelText = m
-        ? m.type === 'press'
-          ? `${(m.recipe ?? 'pistol1') === 'rifle1' ? '步枪弹' : '手枪弹'}${isUnder ? '·缺人' : effStaff === 0 ? '·待命' : ''}`
-          : m.type === 'splitter' && (diag.splitterBranches[id] ?? 0) >= 2
-            ? `分流 1:${diag.splitterBranches[id]}`
-            : WORKSHOP_TILE_META[m.type].name
+        ? isPress
+          ? `${(m.recipe ?? 'pistol1') === 'rifle1' ? '步枪弹' : '手枪弹'}${isUnder ? '·缺人' : effStaff === 0 ? '·停机' : ''}`
+          : isLoader
+            ? `装料台${isUnder ? '·缺人' : effStaff === 0 ? '·停机' : ''}`
+            : m.type === 'splitter' && (diag.splitterBranches[id] ?? 0) >= 2
+              ? `分流 1:${diag.splitterBranches[id]}`
+              : WORKSHOP_TILE_META[m.type].name
         : '';
       const cls = [
         'ws-cell',
@@ -677,23 +763,29 @@ function productionView(s: GameState): string {
         suggest ? 'suggest' : '',
         isWorking ? 'working' : '',
         isUnder ? 'understaffed' : '',
+        balCls,
         wsDragFrom === id ? 'drag-src' : '',
         wsDragOver === id ? 'drag-over' : '',
       ]
         .filter(Boolean)
         .join(' ');
+      const parcelStyle = parcelAtCell.get(id);
+      const floatPop = wsFloatPops[id];
       cellsHtml.push(`<button class="${cls}" data-ws-cell="${id}" aria-pressed="${sel}" title="${m ? `${WORKSHOP_TILE_META[m.type].name}（左键拖动换位 / 右键顺时针转向 / 单击配置）` : '空仓位（单击弹出快捷建造）'}">
-        ${m?.type === 'press' ? `<span class="ws-staff-badge ${effStaff === 0 ? 'zero' : ''}" data-k="ws-staff-${id}">👤 ${effStaff}/${PRESS_MAX_STAFF}</span>` : ''}
+        ${isMachine ? `<span class="ws-staff-badge ${effStaff === 0 ? 'zero' : ''}" data-k="ws-staff-${id}">👤${effStaff}/${PRESS_MAX_STAFF}</span>` : ''}
+        ${statusPillHtml}
         ${m ? wsMachineVisual(m.type, m.dir, false) : '<span class="ws-preview"></span>'}
         ${hasJoint ? `<i class="ws-joint d${m!.dir}" aria-hidden="true"></i>` : ''}
         ${m ? `<span class="ws-tile-label">${esc(labelText)}</span>` : ''}
         ${m && m.type !== 'bin' ? `<span class="ws-dir">${DIR_ARROWS[m.dir]}</span>` : ''}
-        ${parcelAtCell.has(id) ? '<i class="ws-parcel" style="left:50%;top:50%" aria-hidden="true"></i>' : ''}
+        ${progHtml}
+        ${parcelStyle ? `<i class="ws-parcel ${parcelStyle}" style="left:50%;top:50%" aria-hidden="true"></i>` : ''}
+        ${floatPop ? `<span class="ws-float-pop" data-k="ws-pop-${id}">${esc(floatPop.text)}</span>` : ''}
       </button>`);
     }
   }
 
-  const paletteTypes: WorkshopTileType[] = ['belt', 'splitter', 'source', 'press', 'bin'];
+  const paletteTypes: WorkshopTileType[] = ['belt', 'splitter', 'source', 'loader', 'press', 'bin'];
   const paletteHtml = paletteTypes
     .map((key) => {
       const meta = WORKSHOP_TILE_META[key];
@@ -711,7 +803,7 @@ function productionView(s: GameState): string {
       ? '连续铺带 · 左键铺设 · 右键取消 · R 转向'
       : wsTool
         ? `放置${WORKSHOP_TILE_META[wsTool].name} · 左键落位 · 右键/Esc 取消 · R 转向`
-        : '左键空位快捷建造 · 左键拖动设备换位 · 右键设备顺时针转向 · 单击加工台调配人力与配方';
+        : '左键空位快捷建造 · 左键拖动换位 · 右键顺时针转向 · 右侧列表可直接调配人力';
 
   const existing = wsSelected ? ws.layout[wsSelected] : undefined;
   let popoverHtml = '';
@@ -744,7 +836,7 @@ function productionView(s: GameState): string {
         const effStaff = snap.pressStaff[wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
         const mult = pressSpeedMultiplier(effStaff);
         body += `<div class="ws-pop-sec">
-          <div class="muted">本台配方</div>
+          <div class="muted">本台配方（6s 手枪弹 / 9s 步枪弹）</div>
           <div class="row" style="margin:4px 0 0">
             <button data-ws-recipe="pistol1" class="${curRec === 'pistol1' ? 'on' : ''}">手枪弹</button>
             <button data-ws-recipe="rifle1" class="${curRec === 'rifle1' ? 'on' : ''}" ${s.learned.rifle1 ? '' : 'disabled'} title="${s.learned.rifle1 ? '' : '需先在黑市购买步枪弹配方'}">步枪弹</button>
@@ -755,6 +847,17 @@ function productionView(s: GameState): string {
           <div class="ws-staff-ctrl">
             <button data-ws-staff-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
             <b data-k="pop-press-staff">👤 ${effStaff}/${PRESS_MAX_STAFF}${effStaff > 0 ? ` · ${mult.toFixed(1)}×` : ' · 停机'}</b>
+            <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
+          </div>
+        </div>`;
+      } else if (existing.type === 'loader') {
+        const effStaff = snap.loaderStaff[wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
+        const mult = pressSpeedMultiplier(effStaff);
+        body += `<div class="ws-pop-sec">
+          <div class="muted">装料工序（1人 3s · 20批/分，可分流供 2 台加工台）</div>
+          <div class="ws-staff-ctrl">
+            <button data-ws-staff-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
+            <b data-k="pop-loader-staff">👤 ${effStaff}/${PRESS_MAX_STAFF}${effStaff > 0 ? ` · ${mult.toFixed(1)}×` : ' · 停机'}</b>
             <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
           </div>
         </div>`;
@@ -785,6 +888,54 @@ function productionView(s: GameState): string {
     inspectHtml += `<p class="muted" style="margin:4px 0 0">${esc(wsNotice)}</p>`;
   }
 
+  // 右侧常驻「工坊人力快捷调度」列表（全部已部署装料台 + 加工台）
+  const deployedLoaders = Object.entries(ws.layout)
+    .filter(([, c]) => c.type === 'loader')
+    .sort(([a], [b]) => a.localeCompare(b));
+  const deployedPresses = Object.entries(ws.layout)
+    .filter(([, c]) => c.type === 'press')
+    .sort(([a], [b]) => a.localeCompare(b));
+  const quickStaffRows: string[] = [];
+  deployedLoaders.forEach(([cid, cell], idx) => {
+    const connected = diag.connectedLoaderIds.includes(cid);
+    const effStaff = connected ? (snap.loaderStaff[cid] ?? 0) : Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
+    const mult = pressSpeedMultiplier(effStaff);
+    const sBal = bal.loaderBalance[cid];
+    const lampCls = !connected || effStaff === 0 ? 'gray' : sBal?.status === 'jammed' ? 'amber' : 'green';
+    const statusTag = !connected ? '未连通' : effStaff === 0 ? '停机' : sBal?.status === 'jammed' ? '堵料' : `${mult.toFixed(1)}×`;
+    quickStaffRows.push(`<div class="ws-qs-row" data-k="ws-qs-${cid}">
+      <div class="ws-qs-info">
+        <span class="ws-qs-lamp ${lampCls}"></span>
+        <span class="ws-qs-name"><b>装料台 #${idx + 1}</b><small>${statusTag}</small></span>
+      </div>
+      <div class="ws-qs-ctrl">
+        <button data-ws-quick-staff="${cid}" data-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
+        <b data-k="ws-qs-val-${cid}">${effStaff}/${PRESS_MAX_STAFF}</b>
+        <button data-ws-quick-staff="${cid}" data-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
+      </div>
+    </div>`);
+  });
+  deployedPresses.forEach(([cid, cell], idx) => {
+    const connected = diag.connectedPressIds.includes(cid);
+    const effStaff = connected ? (snap.pressStaff[cid] ?? 0) : Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
+    const mult = pressSpeedMultiplier(effStaff);
+    const sBal = bal.pressBalance[cid];
+    const recName = (cell.recipe ?? 'pistol1') === 'rifle1' ? '步枪弹' : '手枪弹';
+    const lampCls = !connected || effStaff === 0 ? 'gray' : sBal?.status === 'starved' || sBal?.status === 'jammed' ? 'amber' : 'green';
+    const statusTag = !connected ? '未连通' : effStaff === 0 ? '停机' : sBal?.status === 'starved' ? '缺半成品' : `${mult.toFixed(1)}×`;
+    quickStaffRows.push(`<div class="ws-qs-row" data-k="ws-qs-${cid}">
+      <div class="ws-qs-info">
+        <span class="ws-qs-lamp ${lampCls}"></span>
+        <span class="ws-qs-name"><b>加工台 #${idx + 1}</b><small>${recName}·${statusTag}</small></span>
+      </div>
+      <div class="ws-qs-ctrl">
+        <button data-ws-quick-staff="${cid}" data-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
+        <b data-k="ws-qs-val-${cid}">${effStaff}/${PRESS_MAX_STAFF}</b>
+        <button data-ws-quick-staff="${cid}" data-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
+      </div>
+    </div>`);
+  });
+
   const pTier = act.getAmmoSellTierInfo(s, 'pistol1');
   const rTier = act.getAmmoSellTierInfo(s, 'rifle1');
   const keepOpts = AUTO_SELL_KEEP_OPTIONS.map(
@@ -799,13 +950,15 @@ function productionView(s: GameState): string {
       ? `<div style="margin-top:12px">${s.lines.map((l) => lineCardView(s, l, idleWorkers(s), recBlock)).join('')}</div>`
       : '';
 
+  const totalUnderstaffed = snap.understaffedLoaderIds.length + snap.understaffedPressIds.length;
+
   return `<div class="scene-shell" data-scene="workshop" style="background-image:url('${SCENE_BGS.workshop}')">
     <div class="ws-layout">
       <div>
         <section class="ws-bay">
           <div class="ws-baybar">
-            <strong>潜航方舟 · 输送带工坊（${capNow.label}）</strong>
-            <span data-k="ws-dims">${ws.cols} × ${ws.rows} 仓位 · 已布置 ${Object.keys(ws.layout).length} · 运转 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} 台</span>
+            <strong>潜航方舟 · 两工序输送带工坊（${capNow.label}）</strong>
+            <span data-k="ws-dims">${ws.cols} × ${ws.rows} 仓位 · 装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length}</span>
           </div>
           <div class="ws-floor">
             <div class="ws-room ${roomColsCls}">
@@ -834,16 +987,27 @@ function productionView(s: GameState): string {
         <h3>流水线控制台</h3>
         <div class="ws-route">
           <b class="${diag.ok ? 'on' : ''}">原料架</b> →
-          <b class="${diag.ok ? 'on' : ''}">输送带/分流</b> →
+          <b class="${snap.runningLoaderIds.length > 0 ? 'on' : ''}">装料台×${diag.connectedLoaderIds.length}</b> →
           <b class="${snap.runningPressIds.length > 0 ? 'on' : ''}">加工台×${diag.connectedPressIds.length}</b> →
           <b class="${diag.ok ? 'on' : ''}">收货箱</b>
         </div>
-        <p class="${diag.ok ? 'ok' : 'warn'}" data-k="ws-diag" style="font-size:13px;margin:6px 0">${esc(diag.hint)}</p>
-        <div class="muted" style="font-size:12.5px">
-          待命人力 <b data-k="ws-idle-persons">${snap.idlePersons}</b> 人 / 在岗 <b data-k="ws-active-persons">${snap.totalStaffAssigned}</b> 人（单台最高 3 人 2.2× 加速）
+        ${
+          diag.ok
+            ? `<div class="ws-balance-banner ${bal.overallStatus}" data-k="ws-balance">
+                <div>${esc(bal.overallHint)}</div>
+                <div class="ws-balance-metrics">装料产能 <b>${bal.totalLoaderRatePerMin.toFixed(0)}</b> 批/分 vs 加工需求 <b>${bal.totalPressDemandPerMin.toFixed(0)}</b> 批/分 · 实效 <b>${bal.effectiveBatchesPerMin.toFixed(0)}</b> 批/分</div>
+              </div>`
+            : `<p class="warn" data-k="ws-diag" style="font-size:13px;margin:6px 0">${esc(diag.hint)}</p>`
+        }
+        <div class="ws-quick-staff" data-k="ws-quick-staff">
+          <div class="ws-qs-head">
+            <b>工坊人力快捷调度</b>
+            <span class="muted">待命 <b data-k="ws-idle-persons">${snap.idlePersons}</b> · 在岗 <b data-k="ws-active-persons">${snap.totalStaffAssigned}</b></span>
+          </div>
+          <div class="ws-qs-list">${quickStaffRows.length > 0 ? quickStaffRows.join('') : '<span class="muted">尚未布置装料台或加工台</span>'}</div>
           ${
-            snap.understaffedPressIds.length > 0
-              ? `<div class="warn" style="margin-top:4px">有 <b>${snap.understaffedPressIds.length}</b> 台已连通加工台因缺人待机 <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" style="margin-left:4px;font-size:12px" ${recBlock ? 'disabled' : ''}>+ 就地招募（${ECONOMY.recruitFee} 金）</button></div>`
+            totalUnderstaffed > 0
+              ? `<div class="warn" style="margin-top:6px;font-size:12px">有 <b>${totalUnderstaffed}</b> 台机台缺人待机 <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" style="margin-left:4px;font-size:12px" ${recBlock ? 'disabled' : ''}>+ 招募（${ECONOMY.recruitFee} 金）</button></div>`
               : ''
           }
         </div>
@@ -1845,8 +2009,18 @@ function onClick(b: HTMLButtonElement): void {
       const res = act.placeWorkshopCell(s, cid, kind, wsDir, null);
       if (res.ok) {
         wsNotice = res.message;
-        wsSelected = kind === 'press' ? cid : null;
+        wsSelected = kind === 'press' || kind === 'loader' ? cid : null;
       }
+      return res;
+    });
+    return;
+  }
+  if (d.wsQuickStaff && state) {
+    const id = d.wsQuickStaff;
+    const delta = Number(d.delta);
+    run((s) => {
+      const res = act.adjustMachineStaff(s, id, delta);
+      if (res.ok) wsNotice = res.message;
       return res;
     });
     return;
@@ -1855,7 +2029,7 @@ function onClick(b: HTMLButtonElement): void {
     const id = wsSelected;
     const delta = Number(d.wsStaffDelta);
     run((s) => {
-      const res = act.adjustPressStaff(s, id, delta);
+      const res = act.adjustMachineStaff(s, id, delta);
       if (res.ok) wsNotice = res.message;
       return res;
     });

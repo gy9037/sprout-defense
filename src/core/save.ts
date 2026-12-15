@@ -44,12 +44,18 @@ export function deserialize(raw: string): GameState {
     ? {
         ...defaultWs,
         ...data.workshop,
-        layout: Object.fromEntries(
-          Object.entries(data.workshop.layout ?? defaultWs.layout).map(([k, c]) => [
-            k,
-            c.type === 'press' && c.staff === undefined ? { ...c, staff: 1 } : c,
-          ]),
-        ),
+        layout: (() => {
+          const raw = data.workshop.layout ?? defaultWs.layout;
+          // 兼容 RC4/RC5 老存档：若布局中尚无「装料台」，平滑迁移为含装料台的默认两工序连通布局
+          const hasLoader = Object.values(raw).some((c) => c && c.type === 'loader');
+          const srcLayout = hasLoader ? raw : defaultWs.layout;
+          return Object.fromEntries(
+            Object.entries(srcLayout).map(([k, c]) => [
+              k,
+              (c.type === 'press' || c.type === 'loader') && c.staff === undefined ? { ...c, staff: 1 } : c,
+            ]),
+          );
+        })(),
         history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
       }
     : defaultWs;

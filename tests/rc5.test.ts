@@ -107,6 +107,8 @@ test('RC5 稳态产量与离线盈利/防亏判定随 1/2/3 人加速精确同�
   const f2 = evaluateWorkshopForecast(s);
   assert.equal(Math.round(f2.roundsPerMin.pistol1), 192); // 16 批/分 × 12 发
 
+  s.workers = 3;
+  assert.equal(setPressStaff(s, '0,1', 2).ok, true);
   assert.equal(setPressStaff(s, '2,1', 3).ok, true);
   const f3 = evaluateWorkshopForecast(s);
   assert.ok(f3.roundsPerMin.pistol1 > 260 && f3.roundsPerMin.pistol1 < 268); // 2.2× ≈ 264 发/分
