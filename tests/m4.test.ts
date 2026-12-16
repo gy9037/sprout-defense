@@ -226,6 +226,7 @@ test('A19 新档正常阅读与操作节奏全路径（A01→A04→A05→A06→A
   advance(s, 30_000);
   assert.equal(s.money, 40);
   assert.equal(s.ammo.pistol1, 12);
+
   assert.equal(act.setLineActive(s, 'base', false).ok, true);
   snap('A01 首批完工');
 
@@ -255,16 +256,20 @@ test('A19 新档正常阅读与操作节奏全路径（A01→A04→A05→A06→A
   assert.equal(act.setLineActive(s, 'base', true).ok, true);
   advance(s, 45_000);
   assert.equal(s.ammo.rifle1, 12);
+  assert.equal(act.buyMaterials(s, 3).ok, true);
+  advance(s, 45_000);
+  assert.equal(s.ammo.rifle1, 24);
 
-  // 5. 补招第 2 名普通队员（−6），阅读配装 20 秒，派双人攻打沿岸回收场
-  advance(s, 10_000);
+  // 5. 核心技师暂转代加工补现金流缓冲，补招第 2 名普通队员（−6），派双人攻打沿岸回收场
+  assert.equal(act.assignCaptain(s, { kind: 'contract' }).ok, true);
+  advance(s, 30_000);
   assert.equal(act.recruit(s).ok, true);
   snap('A06 补招第2人');
   advance(s, 20_000);
   assert.equal(
     act.dispatchExpedition(s, MAP_TILE_IDS.salvageYard, [
       { weapon: 'pistol', ammo: 12 },
-      { weapon: 'ak47', ammo: 12 },
+      { weapon: 'ak47', ammo: 24 },
     ]).ok,
     true,
   );
@@ -274,7 +279,7 @@ test('A19 新档正常阅读与操作节奏全路径（A01→A04→A05→A06→A
   act.startBattlePhase(b);
   commandMove(b, BATTLE.captureCircle.x, BATTLE.captureCircle.y);
   let battleElapsedMs = 0;
-  for (let i = 0; i < 40 && !b.outcome; i++) {
+  for (let i = 0; i < 60 && !b.outcome; i++) {
     const aliveEnemy = b.enemies.find((e) => e.alive);
     if (aliveEnemy && b.captureMs < 18_000) {
       commandAttackEnemy(b, aliveEnemy.id);

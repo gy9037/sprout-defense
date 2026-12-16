@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/末世方舟-首测RC6.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-首测RC7.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -92,7 +92,7 @@ try {
   // ---------- 1. 4 页签合并仓库 + 工坊去编号 + 直觉键鼠交互（空位弹菜单/右键转向/拖动换位/右键取消） ----------
   await check('RC6-01-两工序堵料配比与快捷派人', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /版本 0\.1\.0-rc6/);
+    assert.match(await text(), /版本 0\.1\.0-rc7/);
 
     // 顶栏严格为 4 个页签（工坊与仓库 / 黑市／整备台 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
@@ -153,15 +153,24 @@ try {
     await delay(100);
     assert.equal(await page.$('[data-ws-pick=splitter][aria-pressed="true"]'), null, '右键应取消手持工具');
 
-    // 5) 单击加工台 (2,1) -> 弹出紧凑浮层（含配方切换与人力步进器）
+    // RC7 #22: 顶栏外包代工开关 + 工坊估算净产金
+    assert.ok(await page.$('input[data-top-contract="1"]'), '顶栏应包含外包代工开关');
+    assert.ok(await page.$('.hud-ws-est'), '顶栏应包含工坊估算净产金');
+    assert.ok(await page.$('input[data-press-auto-buy="2,1"]'), '右侧面板应含单台自动买料开关');
+    assert.ok(await page.$('input[data-press-auto-sell="2,1"]'), '右侧面板应含单台自动卖弹开关');
+
+    // 5) 单击加工台 (2,1) -> 弹出紧凑浮层（含配方切换、人力步进器与单台自动化）
     await click('[data-ws-cell="2,1"]');
     await page.waitForSelector('[data-k=ws-cell-popover]');
     assert.match(await page.$eval('[data-k=pop-press-staff]', (e) => e.innerText), /1\/3 · 1\.0×/);
-    await page.screenshot({ path: `${shotDir}/scene-workshop-rc6.png`, fullPage: false });
+    assert.ok(await page.$('[data-k=pop-press-auto]'), '加工台浮层应含单台自动买料/卖弹控件');
+    await page.screenshot({ path: `${shotDir}/scene-workshop-rc7.png`, fullPage: false });
     await click('[data-ws-pop-close="1"]');
 
-    // 切至区域图验证 3 个战斗点与零外网请求
+    // 切至区域图验证 RC7 #23 缺口提示 + 3 个战斗点与零外网请求
     await click('[data-tab=region]');
+    await click('[data-act=select-tile][data-tile="2,2"]');
+    assert.ok(await page.$('.pick-shortage-line'), '区域图无法加人时应直接展示缺口原因与补齐按钮');
     await click('[data-act=select-tile][data-tile="4,1"]');
     assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /8\/8/);
     await click('[data-act=select-tile][data-tile="4,3"]');
@@ -208,12 +217,14 @@ try {
     assert.equal(await num('rifles'), 1);
 
     await click('[data-tab=loadout]');
+    assert.ok(await page.$('.loadout-card.compact'), '备战页应展示极简结果优先卡片');
+    await page.screenshot({ path: `${shotDir}/scene-loadout-rc7.png`, fullPage: false });
+    await click('[data-act=preset-toggle-edit][data-pid=preset-pistol]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /1 夹（12 发）/);
     await click('[data-act=preset-mag-delta][data-pid=preset-pistol][data-d="1"]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /2 夹（24 发）/);
     await click('[data-act=preset-ammo][data-pid=preset-pistol][data-ammo="48"]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /4 夹（48 发）/);
-    await page.screenshot({ path: `${shotDir}/scene-loadout-rc6.png`, fullPage: false });
     await click('[data-act=quick-buy-ammo][data-recipe=pistol1]');
     assert.equal(await num('pistol1'), 12);
     assert.match(await page.$eval('[data-k=buy-pop]', (e) => e.innerText), /\+12 一级手枪弹/);
@@ -303,9 +314,11 @@ try {
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
+    assert.ok(await page.$('.off-hero'), '离线账单应包含顶部核心结论卡');
+    assert.ok(await page.$('.off-ledger-grid'), '离线账单应包含收入/支出分组对账栏');
     assert.match(bill, /480\.0 分钟/);
-    assert.match(bill, /\+1440 份/);
-    assert.match(bill, /\+1920 金/);
+    assert.match(bill, /1,?440 份/);
+    assert.match(bill, /1,?920 金/);
     await click('[data-act=close-offline]');
     await page.reload();
     await delay(200);
@@ -323,7 +336,7 @@ try {
     assert.equal(await num('workers'), 2);
     assert.equal(await page.$('[data-k=debt-bar]'), null);
 
-    await page.click('[data-battle-act="abort"]');
+    await click('[data-battle-act="abort"]');
     await delay(120);
     assert.equal(await page.$('#battle-canvas canvas'), null);
     assert.equal(await num('pistols'), 1);
@@ -353,8 +366,8 @@ try {
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
     assert.match(bill, /480\.0 分钟/);
-    assert.match(bill, /\+1440 份/);
-    assert.match(bill, /960／960 金/);
+    assert.match(bill, /\+1,?440 份/);
+    assert.match(bill, /−960 金/);
     await click('[data-act=close-offline]');
     assert.equal(await num('money'), 40);
     assert.equal(await num('materials'), 1445);

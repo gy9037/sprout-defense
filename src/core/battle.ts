@@ -22,6 +22,8 @@ export interface BattleUnit {
   targetEnemyId: string | null;
   cooldownMs: number;
   alive: boolean;
+  /** 本帧是否处于移动状态（用于独立判定该单位开火瞬间的站定/移动命中率） */
+  isMoving: boolean;
 }
 
 export interface BattleEnemy {
@@ -45,6 +47,15 @@ export interface BattleShot {
   toY: number;
   weapon: WeaponId;
   ttlMs: number;
+  hit: boolean;
+}
+
+export interface BattleMissPop {
+  id: number;
+  x: number;
+  y: number;
+  ttlMs: number;
+  maxTtlMs: number;
 }
 
 export interface BattleLoot {
@@ -87,6 +98,17 @@ export interface BattleState {
   settled: boolean;
   /** 仅用于战场画布绘制枪口/弹道反馈 */
   shots: BattleShot[];
+  /** 未命中飘字反馈 */
+  missPops: BattleMissPop[];
+  /** 确定性战斗随机数状态（xorshift32） */
+  rngState: number;
+  nextEffectId: number;
+  /** 开火与命中统计（区分站定与移动射击） */
+  shotsFired: { stationary: number; moving: number };
+  shotsHit: { stationary: number; moving: number };
+  shotsMissed: { stationary: number; moving: number };
+  /** 可选：覆盖命中率配置（仅供平衡性测试与基准对比脚本使用） */
+  hitChanceOverride?: { stationary: number; moving: number };
 }
 
 export interface BattleSettlement {
@@ -208,6 +230,7 @@ export function createSalvageYardBattle(
   patrolCount: number = BATTLE.patrolMax,
   nestCount: number = BATTLE.nestMax,
   garrisonMax: number = Math.max(BATTLE.garrisonMax, patrolCount + nestCount),
+  rngSeed?: number,
 ): BattleState {
   const snapshotSquad: SquadMemberLoadout[] = squad.map((m) => ({
     weapon: m.weapon,
@@ -239,6 +262,7 @@ export function createSalvageYardBattle(
       targetEnemyId: null,
       cooldownMs: 0,
       alive: true,
+      isMoving: false,
     };
   });
 
@@ -284,7 +308,23 @@ export function createSalvageYardBattle(
     outcome: null,
     settled: false,
     shots: [],
+    missPops: [],
+    rngState: ((rngSeed ?? (startedAtClockMs ^ (squad.length * 2654435761))) >>> 0) || 2463534242,
+    nextEffectId: 0,
+    shotsFired: { stationary: 0, moving: 0 },
+    shotsHit: { stationary: 0, moving: 0 },
+    shotsMissed: { stationary: 0, moving: 0 },
   };
+}
+
+/** 确定性 [0, 1) 随机数（xorshift32），保证战斗模拟与单测完全可复现 */
+export function nextBattleRandom(b: BattleState): number {
+  let x = (b.rngState >>> 0) || 2463534242;
+  x ^= (x << 13) >>> 0;
+  x ^= x >>> 17;
+  x ^= (x << 5) >>> 0;
+  b.rngState = x >>> 0;
+  return b.rngState / 4294967296;
 }
 
 // ---------- A07 选择、编组与指令 ----------
@@ -426,9 +466,12 @@ function stepSlice(b: BattleState, dt: number): void {
   if (b.outcome) return;
   b.elapsedMs += dt;
 
-  // 衰减弹道视觉提示
+  // 衰减弹道与未命中飘字视觉提示
   for (const sh of b.shots) sh.ttlMs -= dt;
   b.shots = b.shots.filter((sh) => sh.ttlMs > 0);
+  if (!Array.isArray(b.missPops)) b.missPops = [];
+  for (const mp of b.missPops) mp.ttlMs -= dt;
+  b.missPops = b.missPops.filter((mp) => mp.ttlMs > 0);
 
   const sec = dt / 1000;
 
@@ -445,6 +488,8 @@ function stepSlice(b: BattleState, dt: number): void {
       : null;
     if (u.targetEnemyId && !targetEnemy) u.targetEnemyId = null;
 
+    const prevX = u.x;
+    const prevY = u.y;
     if (u.moveTarget) {
       const moved = moveTowards(u.x, u.y, u.moveTarget.x, u.moveTarget.y, BATTLE.unitSpeed * sec);
       u.x = moved.x;
@@ -458,6 +503,7 @@ function stepSlice(b: BattleState, dt: number): void {
         u.y = moved.y;
       }
     }
+    u.isMoving = Math.hypot(u.x - prevX, u.y - prevY) > 1e-4;
 
     // 进入射程自动交战（指定目标优先，否则最近存活敌人）
     if (!targetEnemy) {
@@ -475,7 +521,19 @@ function stepSlice(b: BattleState, dt: number): void {
     if (targetEnemy && dist(u.x, u.y, targetEnemy.x, targetEnemy.y) <= wSpec.range) {
       if (u.cooldownMs <= 0 && currentAmmo(u) > 0 && consumeAmmo(b, u)) {
         u.cooldownMs = wSpec.intervalMs;
-        targetEnemy.hp = Math.max(0, targetEnemy.hp - wSpec.damage);
+        const moving = u.isMoving;
+        const hitChance = moving
+          ? (b.hitChanceOverride?.moving ?? BATTLE.hitChanceMoving)
+          : (b.hitChanceOverride?.stationary ?? BATTLE.hitChanceStationary);
+        const hit = hitChance >= 1 ? true : hitChance <= 0 ? false : nextBattleRandom(b) < hitChance;
+        const bucket = moving ? 'moving' : 'stationary';
+        if (!b.shotsFired) b.shotsFired = { stationary: 0, moving: 0 };
+        if (!b.shotsHit) b.shotsHit = { stationary: 0, moving: 0 };
+        if (!b.shotsMissed) b.shotsMissed = { stationary: 0, moving: 0 };
+        b.shotsFired[bucket] += 1;
+        if (hit) b.shotsHit[bucket] += 1;
+        else b.shotsMissed[bucket] += 1;
+
         b.shots.push({
           fromX: u.x,
           fromY: u.y,
@@ -483,12 +541,25 @@ function stepSlice(b: BattleState, dt: number): void {
           toY: targetEnemy.y,
           weapon: u.activeWeapon,
           ttlMs: 140,
+          hit,
         });
-        if (targetEnemy.hp <= 0) {
-          targetEnemy.alive = false;
-          b.enemiesKilled += 1;
-          b.lootCollected.materials += 1;
-          if (b.enemiesKilled === 2) b.lootCollected.gunParts += 1;
+        if (hit) {
+          targetEnemy.hp = Math.max(0, targetEnemy.hp - wSpec.damage);
+          if (targetEnemy.hp <= 0) {
+            targetEnemy.alive = false;
+            b.enemiesKilled += 1;
+            b.lootCollected.materials += 1;
+            if (b.enemiesKilled === 2) b.lootCollected.gunParts += 1;
+          }
+        } else {
+          b.nextEffectId = (b.nextEffectId ?? 0) + 1;
+          b.missPops.push({
+            id: b.nextEffectId,
+            x: targetEnemy.x,
+            y: targetEnemy.y,
+            ttlMs: 650,
+            maxTtlMs: 650,
+          });
         }
       }
     }

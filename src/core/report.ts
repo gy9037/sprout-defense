@@ -9,12 +9,22 @@ export interface Report {
   cappedByOfflineLimit: boolean;
   /** RC3 是否因离线前净亏损而触发离线锁定保护（0 收益、0 扣薪） */
   offlineFrozenForLoss: boolean;
+  /** RC7 #21：结算前/后金币与弹药快照，确保账单收入 − 支出 === 实际金币净变化 */
+  startMoney: number;
+  endMoney: number;
+  startAmmo: Record<RecipeId, number>;
+  endAmmo: Record<RecipeId, number>;
   /** RC3 产线自动买料数量与花费 */
   autoBoughtMaterials: number;
   autoSpentMoney: number;
-  /** RC3 产线自动卖弹批次与收入 */
+  /** RC3 产线自动卖弹批次、发数与收入 */
   autoSoldBatches: Record<RecipeId, number>;
+  autoSoldRounds: Record<RecipeId, number>;
   autoSoldIncome: number;
+  /** RC7 #21：分项收入明细（autoSoldIncome + contractIncome + resourceMoneyGained + taskRewardIncome === income） */
+  contractIncome: number;
+  resourceMoneyGained: number;
+  taskRewardIncome: number;
   /** RC3 期间恢复的守军数量 */
   garrisonRecovered: number;
   income: number;
@@ -41,10 +51,18 @@ export function emptyReport(): Report {
     rawGapMs: 0,
     cappedByOfflineLimit: false,
     offlineFrozenForLoss: false,
+    startMoney: 0,
+    endMoney: 0,
+    startAmmo: { pistol1: 0, rifle1: 0 },
+    endAmmo: { pistol1: 0, rifle1: 0 },
     autoBoughtMaterials: 0,
     autoSpentMoney: 0,
     autoSoldBatches: { pistol1: 0, rifle1: 0 },
+    autoSoldRounds: { pistol1: 0, rifle1: 0 },
     autoSoldIncome: 0,
+    contractIncome: 0,
+    resourceMoneyGained: 0,
+    taskRewardIncome: 0,
     garrisonRecovered: 0,
     income: 0,
     wagesDue: 0,
