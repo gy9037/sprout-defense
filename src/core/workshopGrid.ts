@@ -835,6 +835,20 @@ function effectivePressReservedLoad(
   return load;
 }
 
+/** 检查某台装料台当前是否仍有沿输送带可达的下游加工台接受指定配方 */
+function hasReachablePressForRecipe(
+  s: GameState,
+  lid: string,
+  recipe: RecipeId,
+  diag: WorkshopDiagnosis,
+): boolean {
+  const reachable = diag.loaderToPresses[lid] ?? [];
+  return reachable.some((pid) => {
+    const pc = s.workshop.layout[pid];
+    return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === recipe;
+  });
+}
+
 /** 尝试把装料台完工的 1 批半成品交付给沿输送带可达且配方匹配、缓冲未满的下游加工台 */
 function tryDeliverFromLoader(
   s: GameState,
@@ -978,7 +992,7 @@ function tryStartPressBatch(s: GameState, cell: WorkshopCell): boolean {
   return true;
 }
 
-/** 尝试将所有挂起待交货的装料台半成品送入可达下游空位 */
+/** 尝试将所有挂起待交货的装料台半成品送入可达下游空位；若可达下游已全部换配方不再接收则退还原料解堵 */
 function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot): void {
   const loaderIds = Object.keys(s.workshop.layout)
     .filter((id) => s.workshop.layout[id]?.type === 'loader')
@@ -986,7 +1000,15 @@ function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot)
   for (const lid of loaderIds) {
     const cell = s.workshop.layout[lid]!;
     if (!cell.pendingDeliveryRecipe) continue;
-    if (tryDeliverFromLoader(s, lid, cell.pendingDeliveryRecipe, cell.targetPressId, snap)) {
+    const rec = cell.pendingDeliveryRecipe;
+    if (tryDeliverFromLoader(s, lid, rec, cell.targetPressId, snap)) {
+      cell.pendingDeliveryRecipe = null;
+      cell.targetPressId = undefined;
+    } else if (
+      (snap.diagnosis.loaderToPresses[lid] ?? []).length > 0 &&
+      !hasReachablePressForRecipe(s, lid, rec, snap.diagnosis)
+    ) {
+      s.materials += RECIPES[rec].materialsPerBatch;
       cell.pendingDeliveryRecipe = null;
       cell.targetPressId = undefined;
     }
@@ -1033,6 +1055,13 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       cell.progressMs = 0;
       cell.inProgressRecipe = undefined;
       if (tryDeliverFromLoader(s, lid, rec, pref, snap)) {
+        cell.pendingDeliveryRecipe = null;
+        cell.targetPressId = undefined;
+      } else if (
+        (snap.diagnosis.loaderToPresses[lid] ?? []).length > 0 &&
+        !hasReachablePressForRecipe(s, lid, rec, snap.diagnosis)
+      ) {
+        s.materials += RECIPES[rec].materialsPerBatch;
         cell.pendingDeliveryRecipe = null;
         cell.targetPressId = undefined;
       } else {
@@ -1258,11 +1287,52 @@ export function setPressRecipe(s: GameState, id: string, recipe: RecipeId): Work
   if (!s.learned[recipe]) return { ok: false, reason: `尚未解锁「${RECIPES[recipe].name}」配方，请先在黑市购买` };
   if (cell.recipe === recipe) return { ok: true, message: `当前已选 ${RECIPES[recipe].name}` };
   pushWorkshopHistory(ws);
+
+  const oldRec: RecipeId = cell.recipe ?? 'pistol1';
+  // 1. 退还本台未消耗的旧配方缓冲与未完工在制批次的原料，保证严格守恒
+  const oldBuf = Math.max(0, Math.floor(cell.inputBuffer ?? 0));
+  if (oldBuf > 0) {
+    s.materials += oldBuf * RECIPES[oldRec].materialsPerBatch;
+  }
+  if (cell.inProgress) {
+    const runningRec: RecipeId = cell.inProgressRecipe ?? oldRec;
+    s.materials += RECIPES[runningRec].materialsPerBatch;
+  }
+
   cell.recipe = recipe;
   cell.inputBuffer = 0;
   cell.inProgress = false;
   cell.inProgressRecipe = undefined;
   cell.progressMs = 0;
+
+  // 2. 扫描上游装料台：若旧在途/待交批次在切配方后已无任何可达下游加工台接收，退还原料并释放装料台防死锁
+  const diag = diagnoseWorkshopGrid(ws);
+  for (const [lid, lCell] of Object.entries(ws.layout)) {
+    if (lCell.type !== 'loader') continue;
+    if (lCell.pendingDeliveryRecipe) {
+      const pRec = lCell.pendingDeliveryRecipe;
+      if (!hasReachablePressForRecipe(s, lid, pRec, diag)) {
+        s.materials += RECIPES[pRec].materialsPerBatch;
+        lCell.pendingDeliveryRecipe = null;
+        lCell.targetPressId = undefined;
+      } else if (lCell.targetPressId === id) {
+        lCell.targetPressId = undefined;
+      }
+    }
+    if (lCell.inProgress) {
+      const iRec: RecipeId = lCell.inProgressRecipe ?? 'pistol1';
+      if (!hasReachablePressForRecipe(s, lid, iRec, diag)) {
+        s.materials += RECIPES[iRec].materialsPerBatch;
+        lCell.inProgress = false;
+        lCell.progressMs = 0;
+        lCell.inProgressRecipe = undefined;
+        lCell.targetPressId = undefined;
+      } else if (lCell.targetPressId === id) {
+        lCell.targetPressId = undefined;
+      }
+    }
+  }
+
   ws.active = true;
   return { ok: true, message: `加工台已切换为「${RECIPES[recipe].name}」` };
 }

@@ -365,3 +365,96 @@ test('RC6 存档架构版本迁移与手铺布局严格保留（RC4/RC5 老档 /
   assert.deepEqual(reloaded3.workshop.layout, expectedLayout);
   assert.equal(serialize(reloaded1), serialize(reloaded3));
 });
+
+test('RC6 Issue#18-1 运行中切配方（1500ms / 3001ms / 6001ms）绝不死锁，连续产出步枪弹且原料严格守恒', () => {
+  for (const switchAtMs of [1500, 3001, 6001]) {
+    let s = newGame(1_700_000_000_000);
+    s.workshop.active = true;
+    s.workers = 0;
+    const startMaterials = 100;
+    s.materials = startMaterials;
+    s.learned.rifle1 = true;
+
+    const assertConservation = (tag: string) => {
+      const p = s.workshop.layout['2,1']!;
+      const l = s.workshop.layout['0,1']!;
+      const pistolBatches = s.ammo.pistol1 / 12;
+      const rifleBatches = s.ammo.rifle1 / 12;
+      const inPressMats = p.inProgress ? ((p.inProgressRecipe ?? p.recipe ?? 'pistol1') === 'rifle1' ? 3 : 2) : 0;
+      const bufMats = (p.inputBuffer ?? 0) * ((p.recipe ?? 'pistol1') === 'rifle1' ? 3 : 2);
+      const inLoaderMats = l.inProgress ? ((l.inProgressRecipe ?? 'pistol1') === 'rifle1' ? 3 : 2) : 0;
+      const pendMats = l.pendingDeliveryRecipe ? (l.pendingDeliveryRecipe === 'rifle1' ? 3 : 2) : 0;
+      assert.equal(
+        s.materials + pistolBatches * 2 + rifleBatches * 3 + inPressMats + bufMats + inLoaderMats + pendMats,
+        startMaterials,
+        `switch@${switchAtMs}ms ${tag}: 原料+产出+在制品必须严格守恒`,
+      );
+    };
+
+    advance(s, switchAtMs);
+    assertConservation('before-switch');
+    assert.equal(act.setPressRecipe(s, '2,1', 'rifle1').ok, true);
+    assertConservation('right-after-switch');
+
+    // 切配方后推进 30s：3s 装料 + 3×9s 加工 = 30s，精确产出 3 批（36 发）步枪弹，绝不死锁
+    advance(s, 30_000);
+    assert.equal(s.ammo.rifle1, 36, `switch@${switchAtMs}ms 切配方后 30s 应连续产出 36 发步枪弹`);
+    assertConservation('after-30s');
+
+    // 保存重载后再推进 60s：继续稳定产出步枪弹
+    s = deserialize(serialize(s));
+    advance(s, 60_000);
+    assert.ok(s.ammo.rifle1 >= 108, `switch@${switchAtMs}ms 重载续跑 60s 应累计 ≥108 发步枪弹，实际 ${s.ammo.rifle1}`);
+    assertConservation('after-reload-60s');
+  }
+});
+
+test('RC6 Issue#18-2 兼容迁移 #15 预览档（存档 A 续跑 60s 精确 72 发；存档 B 续跑 60s 精确 48 发，重载幂等）', () => {
+  // 存档 A：#15 格式，默认手枪弹运行 12000ms（初始 12 料：已出 12 发、加工中 1 批、旧 semiFinished.pistol1 = 2、余料 4）
+  const baseA = newGame(1_700_000_000_000);
+  baseA.workshop.active = true;
+  baseA.workers = 0;
+  baseA.learned.rifle1 = true;
+  baseA.materials = 4;
+  baseA.ammo.pistol1 = 12;
+  baseA.flags.firstAmmoTaskPaid = true;
+  baseA.money = 40;
+  baseA.workshop.layout['2,1'] = { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inProgress: true, progressMs: 3000 };
+  baseA.workshop.layout['0,1'] = { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 };
+  const rawAObj = JSON.parse(serialize(baseA));
+  rawAObj.workshop.semiFinished = { pistol1: 2, rifle1: 0 };
+  delete rawAObj.workshop.layout['2,1'].inputBuffer;
+
+  const loadedA1 = deserialize(JSON.stringify(rawAObj));
+  assert.equal((loadedA1.workshop as { semiFinished?: unknown }).semiFinished, undefined, '旧 semiFinished 迁完后应清除');
+  assert.equal(loadedA1.workshop.layout['2,1']?.inputBuffer, 2, '旧 semiFinished=2 应无损迁入加工台 inputBuffer');
+  // 重复保存重载幂等（不会重复迁入或退料）
+  const loadedA2 = deserialize(serialize(loadedA1));
+  assert.equal(serialize(loadedA1), serialize(loadedA2));
+
+  advance(loadedA2, 60_000);
+  assert.equal(loadedA2.ammo.pistol1, 72, '存档 A 续跑 60s 应精确累计 72 发手枪弹');
+
+  // 存档 B：#15 格式，开工前选 rifle1 运行 1500ms（初始 12 料已扣 3 料余 9 料，loader.inProgress=true 但缺 inProgressRecipe）
+  const baseB = newGame(1_700_000_000_000);
+  baseB.workshop.active = true;
+  baseB.workers = 0;
+  baseB.learned.rifle1 = true;
+  baseB.materials = 9;
+  baseB.workshop.layout['2,1'] = { type: 'press', dir: 0, recipe: 'rifle1', staff: 1, inProgress: false, progressMs: 0 };
+  baseB.workshop.layout['0,1'] = { type: 'loader', dir: 0, staff: 1, inProgress: true, progressMs: 1500 };
+  const rawBObj = JSON.parse(serialize(baseB));
+  rawBObj.workshop.semiFinished = { pistol1: 0, rifle1: 0 };
+  delete rawBObj.workshop.layout['0,1'].inProgressRecipe;
+  delete rawBObj.workshop.layout['0,1'].recipe;
+  delete rawBObj.workshop.layout['2,1'].inputBuffer;
+
+  const loadedB1 = deserialize(JSON.stringify(rawBObj));
+  assert.equal(loadedB1.workshop.layout['0,1']?.inProgressRecipe, 'rifle1', '缺 inProgressRecipe 时应由下游加工台推导为 rifle1');
+  const loadedB2 = deserialize(serialize(loadedB1));
+  assert.equal(serialize(loadedB1), serialize(loadedB2));
+
+  advance(loadedB2, 60_000);
+  assert.equal(loadedB2.ammo.rifle1, 48, '存档 B 续跑 60s 应精确产出 48 发步枪弹');
+  assert.equal(loadedB2.ammo.pistol1, 0);
+});
