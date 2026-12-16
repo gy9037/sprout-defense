@@ -4,7 +4,8 @@ import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
 import { localDayKey } from './market.ts';
-import { createDefaultWorkshopGrid } from './workshopGrid.ts';
+import { RECIPES, type RecipeId } from './config.ts';
+import { PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, cloneStructuralLayout, createDefaultWorkshopGrid, diagnoseWorkshopGrid } from './workshopGrid.ts';
 import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
@@ -40,22 +41,103 @@ export function deserialize(raw: string): GameState {
   }));
 
   const defaultWs = createDefaultWorkshopGrid(false);
+  let refundedLegacyMaterials = 0;
   const workshop = data.workshop
-    ? {
-        ...defaultWs,
-        ...data.workshop,
-        layout: Object.fromEntries(
-          Object.entries(data.workshop.layout ?? defaultWs.layout).map(([k, c]) => [
-            k,
-            c.type === 'press' && c.staff === undefined ? { ...c, staff: 1 } : c,
-          ]),
-        ),
-        history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
-      }
+    ? (() => {
+        const rawWs = data.workshop as typeof data.workshop & {
+          semiFinished?: Partial<Record<RecipeId, number>>;
+        };
+        const rawLayout = rawWs.layout ?? defaultWs.layout;
+        const hasLoader = Object.values(rawLayout).some((c) => c && c.type === 'loader');
+        // 仅当 schemaVersion !== 2 且布局中无 loader（RC4/RC5 老存档）时迁为默认两工序布局；
+        // PR #14 预览档（缺 schemaVersion 但已有 loader）与 schemaVersion === 2 存档（即使清空全部 loader）均严格保留原布局。
+        const needsSchemaV2Migration =
+          rawWs.schemaVersion !== WORKSHOP_SCHEMA_VERSION && !hasLoader;
+        const srcLayout = needsSchemaV2Migration ? defaultWs.layout : rawLayout;
+
+        const nextLayout = Object.fromEntries(
+          Object.entries(srcLayout).map(([k, c]) => {
+            if (c.type === 'press') {
+              return [
+                k,
+                {
+                  ...c,
+                  staff: c.staff === undefined ? 1 : c.staff,
+                  inputBuffer: Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(c.inputBuffer ?? 0))),
+                },
+              ];
+            }
+            if (c.type === 'loader') {
+              return [k, c.staff === undefined ? { ...c, staff: 1 } : { ...c }];
+            }
+            return [k, { ...c }];
+          }),
+        );
+
+        const nextWs = {
+          ...defaultWs,
+          ...rawWs,
+          schemaVersion: WORKSHOP_SCHEMA_VERSION,
+          layout: nextLayout,
+          history: Array.isArray(rawWs.history) ? rawWs.history.map((h) => cloneStructuralLayout(h ?? {})) : [],
+        };
+        delete (nextWs as { semiFinished?: unknown }).semiFinished;
+
+        const diag = diagnoseWorkshopGrid(nextWs);
+
+        // 兼容 PR #15 预览档迁移 1：将旧全局 semiFinished 逐批迁入对应配方加工台 inputBuffer（超上限退还原料），并删除旧字段确保幂等
+        const legacySemi = rawWs.semiFinished;
+        if (legacySemi && typeof legacySemi === 'object') {
+          for (const rec of ['pistol1', 'rifle1'] as const) {
+            let count = Math.max(0, Math.floor(legacySemi[rec] ?? 0));
+            if (count <= 0) continue;
+            // 优先分配给已连通的同配方加工台，其次任意同配方加工台
+            const pressIds = [
+              ...diag.connectedPressIds,
+              ...Object.keys(nextLayout).filter(
+                (id) => nextLayout[id]?.type === 'press' && !diag.connectedPressIds.includes(id),
+              ),
+            ].filter((id) => (nextLayout[id]?.recipe ?? 'pistol1') === rec);
+            for (const pid of pressIds) {
+              if (count <= 0) break;
+              const pc = nextLayout[pid]!;
+              const cur = Math.max(0, Math.floor(pc.inputBuffer ?? 0));
+              const room = Math.max(0, PRESS_BUFFER_CAP - cur);
+              const give = Math.min(room, count);
+              if (give > 0) {
+                pc.inputBuffer = cur + give;
+                count -= give;
+              }
+            }
+            if (count > 0) {
+              refundedLegacyMaterials += count * RECIPES[rec].materialsPerBatch;
+            }
+          }
+        }
+
+        // 兼容 PR #15 预览档迁移 2：若 loader.inProgress 为真但缺失 inProgressRecipe，按其旧 recipe 或可达下游加工台配方推导
+        for (const [lid, cell] of Object.entries(nextLayout)) {
+          if (cell.type !== 'loader' || !cell.inProgress || cell.inProgressRecipe) continue;
+          const legacyRec = cell.recipe;
+          if (legacyRec === 'pistol1' || legacyRec === 'rifle1') {
+            cell.inProgressRecipe = legacyRec;
+            delete cell.recipe;
+            continue;
+          }
+          const reachable = diag.loaderToPresses[lid] ?? [];
+          const inferred = reachable
+            .map((pid) => nextLayout[pid]?.recipe)
+            .find((r): r is RecipeId => r === 'pistol1' || r === 'rifle1');
+          cell.inProgressRecipe = inferred ?? 'pistol1';
+        }
+
+        return nextWs;
+      })()
     : defaultWs;
 
   return {
     ...(data as GameState),
+    materials: (data.materials ?? 0) + refundedLegacyMaterials,
     lines,
     workshop,
     rifles: data.rifles ?? 0,

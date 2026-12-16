@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/末世方舟-首测RC5.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-首测RC6.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -90,9 +90,9 @@ try {
   await page.reload();
 
   // ---------- 1. 4 页签合并仓库 + 工坊去编号 + 直觉键鼠交互（空位弹菜单/右键转向/拖动换位/右键取消） ----------
-  await check('RC5-01-工坊直觉键鼠交互与合并仓库', async () => {
+  await check('RC6-01-两工序堵料配比与快捷派人', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /版本 0\.1\.0-rc5/);
+    assert.match(await text(), /版本 0\.1\.0-rc6/);
 
     // 顶栏严格为 4 个页签（工坊与仓库 / 黑市／整备台 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
@@ -101,6 +101,22 @@ try {
     // 工坊无 A1..F4 格子编号，且加工台角标显示 👤 1/3
     assert.equal(await page.$$eval('.ws-coord', (els) => els.length), 0, '工坊棋盘不应再显示格子坐标编号');
     assert.match(await page.$eval('[data-k="ws-staff-2,1"]', (e) => e.innerText), /1\/3/);
+    // RC6: 6 种底部组件（含装料台）
+    const palNames = await page.$$eval('[data-k=ws-palette] button b', (els) => els.map((e) => e.textContent.trim()));
+    assert.deepEqual(palNames, ['输送带', '分流器', '原料架', '装料台', '加工台', '收货箱']);
+    // RC6: 默认 1 装料台 (0,1) + 1 加工台 (2,1) 呈堵料状态，且有实时进度条
+    assert.match(await page.$eval('[data-k="ws-staff-0,1"]', (e) => e.innerText), /1\/3/);
+    assert.match(await page.$eval('[data-k="ws-status-0,1"]', (e) => e.innerText), /堵料/);
+    assert.match(await page.$eval('[data-k=ws-balance]', (e) => e.innerText), /堵料/);
+    assert.ok(await page.$('[data-k="ws-prog-0,1"]'), '装料台应显示实时进度条');
+    assert.ok(await page.$('[data-k="ws-prog-2,1"]'), '加工台应显示实时进度条');
+    // RC6: 右侧常驻「工坊人力快捷调度」可直接 -/+ 调配，无需点击棋盘
+    assert.ok(await page.$('[data-k=ws-quick-staff]'), '右侧应常驻工坊人力快捷调度列表');
+    assert.equal(await page.$eval('[data-k="ws-qs-val-2,1"]', (e) => e.innerText.trim()), '1/3');
+    await click('[data-ws-quick-staff="2,1"][data-delta="-1"]');
+    assert.equal(await page.$eval('[data-k="ws-qs-val-2,1"]', (e) => e.innerText.trim()), '0/3');
+    await click('[data-ws-quick-staff="2,1"][data-delta="1"]');
+    assert.equal(await page.$eval('[data-k="ws-qs-val-2,1"]', (e) => e.innerText.trim()), '1/3');
 
     // 仓库 72×72 网格已直接内嵌到「工坊与仓库」页下方
     const whBg = await page.$eval('[data-scene=warehouse]', (el) => getComputedStyle(el).backgroundImage);
@@ -141,7 +157,7 @@ try {
     await click('[data-ws-cell="2,1"]');
     await page.waitForSelector('[data-k=ws-cell-popover]');
     assert.match(await page.$eval('[data-k=pop-press-staff]', (e) => e.innerText), /1\/3 · 1\.0×/);
-    await page.screenshot({ path: `${shotDir}/scene-workshop-rc5.png`, fullPage: false });
+    await page.screenshot({ path: `${shotDir}/scene-workshop-rc6.png`, fullPage: false });
     await click('[data-ws-pop-close="1"]');
 
     // 切至区域图验证 3 个战斗点与零外网请求
@@ -197,7 +213,7 @@ try {
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /2 夹（24 发）/);
     await click('[data-act=preset-ammo][data-pid=preset-pistol][data-ammo="48"]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /4 夹（48 发）/);
-    await page.screenshot({ path: `${shotDir}/scene-loadout-rc5.png`, fullPage: false });
+    await page.screenshot({ path: `${shotDir}/scene-loadout-rc6.png`, fullPage: false });
     await click('[data-act=quick-buy-ammo][data-recipe=pistol1]');
     assert.equal(await num('pistol1'), 12);
     assert.match(await page.$eval('[data-k=buy-pop]', (e) => e.innerText), /\+12 一级手枪弹/);
