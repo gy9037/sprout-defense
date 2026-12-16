@@ -140,16 +140,20 @@ export interface DispatchShortageItem {
 
 export interface DispatchAddCheck {
   canAdd: boolean;
+  /** RC7-fix1 #23：当前已选方案本身是否满足人力、武器与弹药条件可立即出征 */
+  currentReady: boolean;
   currentSelectedWorkers: number;
   idleCount: number;
   remainingIdle: number;
+  /** 当前已选方案本身的缺口（仅在已选人数 > 0 且超配时非空） */
+  currentShortages: DispatchShortageItem[];
   shortages: DispatchShortageItem[];
   reasonText: string;
 }
 
 /**
- * RC7 #23：综合当前所有已选出征方案，精确计算再给 presetId 加 1 人是否可行及全部同时缺失项。
- * 绝不遗漏多方案共享武器/弹药或待命人力不足的情况。
+ * RC7/RC7-fix1 #23：综合当前所有已选出征方案，严格区分「已选人数」「当前方案缺口」与「再加 1 人缺口」。
+ * 仅当当前已选方案真正满足全部条件可出征时才提示「当前 X 人可出征」。
  */
 export function evaluateDispatchAddShortage(
   s: GameState,
@@ -170,12 +174,69 @@ export function evaluateDispatchAddShortage(
     usedAmmo[WEAPONS[p.weapon].ammoRecipe] += n * p.ammo;
   }
 
+  // 先核对当前已选方案自身是否存在缺口
+  const currentShortages: DispatchShortageItem[] = [];
+  if (usedWorkers > idleCount) {
+    currentShortages.push({
+      kind: 'worker',
+      label: '待命雇佣工',
+      have: idleCount,
+      used: usedWorkers,
+      needNext: usedWorkers,
+      missing: usedWorkers - idleCount,
+    });
+  }
+  if (usedWeapons.pistol > s.pistols) {
+    currentShortages.push({
+      kind: 'pistol',
+      label: WEAPONS.pistol.name,
+      have: s.pistols,
+      used: usedWeapons.pistol,
+      needNext: usedWeapons.pistol,
+      missing: usedWeapons.pistol - s.pistols,
+    });
+  }
+  if (usedWeapons.ak47 > s.rifles) {
+    currentShortages.push({
+      kind: 'ak47',
+      label: WEAPONS.ak47.name,
+      have: s.rifles,
+      used: usedWeapons.ak47,
+      needNext: usedWeapons.ak47,
+      missing: usedWeapons.ak47 - s.rifles,
+    });
+  }
+  if (usedAmmo.pistol1 > s.ammo.pistol1) {
+    currentShortages.push({
+      kind: 'pistol1',
+      label: RECIPES.pistol1.name,
+      have: s.ammo.pistol1,
+      used: usedAmmo.pistol1,
+      needNext: usedAmmo.pistol1,
+      missing: usedAmmo.pistol1 - s.ammo.pistol1,
+    });
+  }
+  if (usedAmmo.rifle1 > s.ammo.rifle1) {
+    currentShortages.push({
+      kind: 'rifle1',
+      label: RECIPES.rifle1.name,
+      have: s.ammo.rifle1,
+      used: usedAmmo.rifle1,
+      needNext: usedAmmo.rifle1,
+      missing: usedAmmo.rifle1 - s.ammo.rifle1,
+    });
+  }
+
+  const currentReady = usedWorkers > 0 && currentShortages.length === 0;
+
   if (!preset) {
     return {
       canAdd: false,
+      currentReady,
       currentSelectedWorkers: usedWorkers,
       idleCount,
       remainingIdle: Math.max(0, idleCount - usedWorkers),
+      currentShortages,
       shortages: [],
       reasonText: '未找到该装备方案',
     };
@@ -202,7 +263,13 @@ export function evaluateDispatchAddShortage(
       needNext: nextWorkers,
       missing,
     });
-    parts.push(`待命人力 ${usedWorkers}/${idleCount} 已分配，再加 1 人还缺 ${missing} 名待命雇佣工`);
+    if (usedWorkers === 0) {
+      parts.push(`待命人力不足（现有 ${idleCount} 人），选 1 人需 ${nextWorkers} 名待命雇佣工`);
+    } else if (usedWorkers > idleCount) {
+      parts.push(`待命人力不足（已选 ${usedWorkers} 人 / 现有 ${idleCount} 人），再加 1 人共缺 ${missing} 名待命雇佣工`);
+    } else {
+      parts.push(`待命人力 ${usedWorkers}/${idleCount} 已分配，再加 1 人还缺 ${missing} 名待命雇佣工`);
+    }
   }
 
   if (nextWeapon > weaponStock) {
@@ -216,7 +283,13 @@ export function evaluateDispatchAddShortage(
       needNext: nextWeapon,
       missing,
     });
-    parts.push(`${wName} ${usedWeapons[wId]}/${weaponStock} 把已分配，再加 1 人还缺 ${missing} 把${wName}`);
+    if (usedWeapons[wId] === 0) {
+      parts.push(`${wName}不足（现有 ${weaponStock} 把），选 1 人还缺 ${missing} 把${wName}`);
+    } else if (usedWeapons[wId] > weaponStock) {
+      parts.push(`${wName}不足（已选 ${usedWeapons[wId]} 把 / 现有 ${weaponStock} 把），再加 1 人共缺 ${missing} 把${wName}`);
+    } else {
+      parts.push(`${wName} ${usedWeapons[wId]}/${weaponStock} 把已分配，再加 1 人还缺 ${missing} 把${wName}`);
+    }
   }
 
   if (nextAmmo > ammoStock) {
@@ -230,16 +303,28 @@ export function evaluateDispatchAddShortage(
       needNext: nextAmmo,
       missing,
     });
-    parts.push(`${aName} ${usedAmmo[aId]}/${ammoStock} 发已分配，再加 1 人还缺 ${missing} 发`);
+    if (usedAmmo[aId] === 0) {
+      parts.push(`${aName}不足（现有 ${ammoStock} 发），选 1 人还缺 ${missing} 发`);
+    } else if (usedAmmo[aId] > ammoStock) {
+      parts.push(`${aName}不足（已选 ${usedAmmo[aId]} 发 / 现有 ${ammoStock} 发），再加 1 人共缺 ${missing} 发`);
+    } else {
+      parts.push(`${aName} ${usedAmmo[aId]}/${ammoStock} 发已分配，再加 1 人还缺 ${missing} 发`);
+    }
   }
 
   const canAdd = shortages.length === 0;
-  const prefix = usedWorkers > 0 ? `当前 ${usedWorkers} 人可出征 · ` : '';
+  const prefix = currentReady
+    ? `当前 ${usedWorkers} 人可出征 · `
+    : usedWorkers > 0
+      ? `已选 ${usedWorkers} 人（当前方案尚缺配置，暂不可出征）· `
+      : '当前未选人 · ';
   return {
     canAdd,
+    currentReady,
     currentSelectedWorkers: usedWorkers,
     idleCount,
     remainingIdle: Math.max(0, idleCount - usedWorkers),
+    currentShortages,
     shortages,
     reasonText: canAdd ? '' : `${prefix}${parts.join('；')}`,
   };

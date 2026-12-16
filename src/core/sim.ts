@@ -1,10 +1,10 @@
-import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
+import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS, RECIPES, type RecipeId } from './config.ts';
 import { evaluateOfflineProfitability } from './preview.ts';
 import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
+import { getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -113,6 +113,8 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
     }
 
+    // RC7-fix1 #21：按实际事件时刻推进 lastRealMs，确保跨自然日自动卖弹按真实成交日结算阶梯价
+    s.lastRealMs += dt;
     if (s.workshop.active) {
       stepWorkshopGrid(s, dt, report);
     } else {
@@ -146,11 +148,11 @@ export function syncToReal(
   nowRealMs: number,
   options?: { isOffline?: boolean },
 ): Report {
-  const gap = nowRealMs - s.lastRealMs;
+  const startRealMs = s.lastRealMs;
+  const gap = nowRealMs - startRealMs;
   if (gap <= 0) return emptyReport();
   const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
-  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, nowRealMs) : null;
-  s.lastRealMs = nowRealMs;
+  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, startRealMs) : null;
   const report = emptyReport();
   report.rawGapMs = gap;
   report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
@@ -159,14 +161,19 @@ export function syncToReal(
   report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
   report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
 
-  // RC3 离线亏损冻结保护：离线前处于净亏损状态（预计收益 < 总工资）则 0 收益 0 扣薪，保持状态不变
+  // RC3/RC7-fix1 离线亏损冻结保护：离线前处于净亏损/现金流亏损状态则 0 收益 0 扣薪，保持状态不变
   if (prof?.isLoss) {
+    s.lastRealMs = nowRealMs;
     report.offlineFrozenForLoss = true;
+    if (prof.stopReason) report.stopReasons.push(prof.stopReason);
     report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
     return report;
   }
 
+  // 逐事件推进（advance 内部同步推进 s.lastRealMs 精确处理跨午夜），结束后封顶对齐 nowRealMs 保证幂等
   advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  s.lastRealMs = nowRealMs;
+
   if (!s.workshop.active) {
     for (const line of s.lines) {
       if (!line.active) continue;
@@ -175,6 +182,31 @@ export function syncToReal(
       if (block === 'no-material') report.stopReasons.push(`${label}：缺料停开新批`);
       else if (block === 'no-staff') report.stopReasons.push(`${label}：无人停工`);
       else if (block === 'no-recipe') report.stopReasons.push(`${label}：未选配方`);
+    }
+  } else {
+    const snap = getWorkshopStaffSnapshot(s);
+    if (snap.diagnosis.connectedPressIds.length === 0) {
+      report.stopReasons.push('工坊：未连通完整流水线，停产');
+    } else if (snap.runningLoaderIds.length === 0 || snap.runningPressIds.length === 0) {
+      report.stopReasons.push('工坊：装料台或加工台无人值守，停产');
+    } else {
+      let missingNoAuto = false;
+      let missingNoMoney = false;
+      for (const pid of snap.runningPressIds) {
+        const pc = s.workshop.layout[pid];
+        if (!pc || pc.type !== 'press') continue;
+        const rec: RecipeId = pc.recipe ?? 'pistol1';
+        if (!s.learned[rec]) continue;
+        const need = RECIPES[rec].materialsPerBatch;
+        const hasWork = Boolean(pc.inProgress) || (pc.inputBuffer ?? 0) > 0;
+        if (!hasWork && s.materials < need) {
+          const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+          if (!allowBuy) missingNoAuto = true;
+          else if (s.money < (need - s.materials) * ECONOMY.materialPrice) missingNoMoney = true;
+        }
+      }
+      if (missingNoAuto) report.stopReasons.push('工坊：缺原料且未开自动买料，停开新批');
+      if (missingNoMoney) report.stopReasons.push('工坊：缺原料且金币不足，无法自动买料');
     }
   }
   return report;

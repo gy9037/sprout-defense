@@ -109,7 +109,7 @@ let confirmingReset = false;
 let repayInput: number | null = null;
 let selectedTileId: string = MAP_TILE_IDS.tutorialWreck;
 /** 区域图出征选择的各套装备配套数量（key: presetId） */
-let expeditionPresetCounts: Record<string, number> = { 'preset-pistol': 1 };
+let expeditionPresetCounts: Record<string, number> = {};
 /** 备战页「新增配套」表单暂存 */
 let newPresetName = '';
 let newPresetWeapon: WeaponId = 'pistol';
@@ -618,8 +618,12 @@ function header(s: GameState): string {
         <span style="font-size:12px">固定现金流 <b data-k="net">${fmtNet(f.netPerMinute)}</b> 金/分${s.workers > 0 ? ` · ${nextWageSec}s 发薪 ${s.workers}金` : ''}</span>
         <div class="payroll-bar"><div class="payroll-bar-fill" style="width:${s.workers > 0 ? wagePct.toFixed(1) : '0'}%"></div></div>
       </div>
-      <span class="hud-ws-est" data-k="ws-est-gold" title="按当前连通工坊稳态产量折算的预计净产金；未开启自动卖弹或手动售出前，成品暂存仓库不直接入账">
-        工坊预计 <b class="ok">+${wsNetRounded} 金/分</b><small class="muted">${anyAutoSell ? '（已开自动卖弹）' : '（未售暂未折现）'}</small>
+      <span class="hud-ws-est" data-k="ws-est-gold" title="按分钟结算口径：区分实际现金收支（已开自动卖弹/代加工/资源点金币 − 买料 − 工资）与工坊理论满载预测；缺料停产或未卖弹时不计实际到账">
+        ${
+          prof.stopReason
+            ? `<b class="warn" data-k="ws-stop-status">${esc(prof.stopReason.replace(/^工坊：/, ''))}</b><small class="muted"> · 实际净现金 ${fmtNet(Math.round(prof.actualCashNetPerMin * 10) / 10)} 金/分（满载预计 +${wsNetRounded}）</small>`
+            : `实际净现金 <b class="${prof.actualCashNetPerMin >= 0 ? 'ok' : 'warn'}" data-k="ws-actual-cash">${fmtNet(Math.round(prof.actualCashNetPerMin * 10) / 10)} 金/分</b><small class="muted"> · 工坊预计 +${wsNetRounded}/分${anyAutoSell ? '（自动卖弹）' : '（未售暂未折现）'}</small>`
+        }
       </span>
       ${prof.isLoss ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss} 金/分</span>` : ''}
       <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>

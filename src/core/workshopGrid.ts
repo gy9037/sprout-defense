@@ -173,7 +173,16 @@ export function cloneLayout(layout: Record<string, WorkshopCell>): Record<string
  * 仅克隆工坊布局结构（type / dir / recipe / staff），剥离所有运行时在制品、缓冲与进度字段。
  * 确保撤销布局（history）绝不会把旧在制批次“凭空复制”回棋盘导致重复退料或重复产出。
  */
-export function cloneStructuralLayout(layout: Record<string, WorkshopCell>): Record<string, WorkshopCell> {
+export interface LegacyWorkshopAutomation {
+  autoBuyMaterials: boolean;
+  autoSellAmmo: boolean;
+  autoSellKeepRounds: number;
+}
+
+export function cloneStructuralLayout(
+  layout: Record<string, WorkshopCell>,
+  legacyAuto?: LegacyWorkshopAutomation,
+): Record<string, WorkshopCell> {
   const out: Record<string, WorkshopCell> = {};
   for (const [k, v] of Object.entries(layout)) {
     if (!v) continue;
@@ -186,9 +195,14 @@ export function cloneStructuralLayout(layout: Record<string, WorkshopCell>): Rec
         staff: v.staff === undefined ? 1 : v.staff,
         inProgress: false,
         progressMs: 0,
-        autoBuyMaterials: Boolean(v.autoBuyMaterials),
-        autoSellAmmo: Boolean(v.autoSellAmmo),
-        autoSellKeepRounds: Math.max(0, Math.floor(v.autoSellKeepRounds ?? 24)),
+        autoBuyMaterials:
+          v.autoBuyMaterials !== undefined ? Boolean(v.autoBuyMaterials) : Boolean(legacyAuto?.autoBuyMaterials),
+        autoSellAmmo:
+          v.autoSellAmmo !== undefined ? Boolean(v.autoSellAmmo) : Boolean(legacyAuto?.autoSellAmmo),
+        autoSellKeepRounds: Math.max(
+          0,
+          Math.floor(v.autoSellKeepRounds ?? legacyAuto?.autoSellKeepRounds ?? 24),
+        ),
       };
     } else if (v.type === 'loader') {
       out[k] = {

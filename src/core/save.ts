@@ -54,24 +54,30 @@ export function deserialize(raw: string): GameState {
         const needsSchemaV2Migration =
           rawWs.schemaVersion !== WORKSHOP_SCHEMA_VERSION && !hasLoader;
         const srcLayout = needsSchemaV2Migration ? defaultWs.layout : rawLayout;
+        const legacyAuto = {
+          autoBuyMaterials: Boolean(rawWs.autoBuyMaterials),
+          autoSellAmmo: Boolean(rawWs.autoSellAmmo),
+          autoSellKeepRounds: Math.max(0, Math.floor(rawWs.autoSellKeepRounds ?? 24)),
+        };
 
         const nextLayout = Object.fromEntries(
           Object.entries(srcLayout).map(([k, c]) => {
             if (c.type === 'press') {
+              // RC7-fix1 #22：RC5 直升替换默认格时强制继承旧全局配置；RC6 升级仅对缺省字段一次性继承，新档显式 false 严格保留
+              const inheritBuy = needsSchemaV2Migration || c.autoBuyMaterials === undefined;
+              const inheritSell = needsSchemaV2Migration || c.autoSellAmmo === undefined;
+              const inheritKeep = needsSchemaV2Migration || c.autoSellKeepRounds === undefined;
               return [
                 k,
                 {
                   ...c,
                   staff: c.staff === undefined ? 1 : c.staff,
                   inputBuffer: Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(c.inputBuffer ?? 0))),
-                  // RC7 #22：兼容 07733ad 老存档，单台缺省字段一次性继承旧全局自动化配置
-                  autoBuyMaterials:
-                    c.autoBuyMaterials !== undefined ? Boolean(c.autoBuyMaterials) : Boolean(rawWs.autoBuyMaterials),
-                  autoSellAmmo:
-                    c.autoSellAmmo !== undefined ? Boolean(c.autoSellAmmo) : Boolean(rawWs.autoSellAmmo),
+                  autoBuyMaterials: inheritBuy ? legacyAuto.autoBuyMaterials : Boolean(c.autoBuyMaterials),
+                  autoSellAmmo: inheritSell ? legacyAuto.autoSellAmmo : Boolean(c.autoSellAmmo),
                   autoSellKeepRounds: Math.max(
                     0,
-                    Math.floor(c.autoSellKeepRounds ?? rawWs.autoSellKeepRounds ?? 24),
+                    Math.floor(inheritKeep ? legacyAuto.autoSellKeepRounds : (c.autoSellKeepRounds ?? 24)),
                   ),
                 },
               ];
@@ -88,7 +94,9 @@ export function deserialize(raw: string): GameState {
           ...rawWs,
           schemaVersion: WORKSHOP_SCHEMA_VERSION,
           layout: nextLayout,
-          history: Array.isArray(rawWs.history) ? rawWs.history.map((h) => cloneStructuralLayout(h ?? {})) : [],
+          history: Array.isArray(rawWs.history)
+            ? rawWs.history.map((h) => cloneStructuralLayout(h ?? {}, legacyAuto))
+            : [],
         };
         delete (nextWs as { semiFinished?: unknown }).semiFinished;
 
