@@ -21,6 +21,10 @@ export const PRESS_MAX_STAFF = 3;
 export const PRESS_STAFF_MULTIPLIERS: readonly number[] = [0, 1.0, 1.6, 2.2];
 /** 装料台基础耗时（3 秒/批） */
 export const LOADER_BASE_MS = 3000;
+/** RC6 工坊存档架构版本（2 = 含装料台两工序，用于精准区分 RC4/RC5 老存档与玩家主动拆除装料台） */
+export const WORKSHOP_SCHEMA_VERSION = 2;
+/** 每台连通运转加工台对应的半成品药筒缓冲上限（批） */
+export const SEMI_BUFFER_CAP_PER_PRESS = 2;
 
 export function pressSpeedMultiplier(staff: number): number {
   const n = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(staff)));
@@ -60,11 +64,15 @@ export interface WorkshopCell {
 }
 
 export interface WorkshopGridState {
+  /** 工坊布局架构版本（2 = RC6 两工序，显式标识以防止误迁移玩家手铺布局） */
+  schemaVersion: number;
   /** 是否由网格工坊驱动生产（为保持旧单测零回归，newGame 默认 false，玩家端与 RC4+ 激活为 true） */
   active: boolean;
   cols: number;
   rows: number;
   layout: Record<string, WorkshopCell>;
+  /** 装料台产出的待加工半成品药筒缓冲（按配方分桶，持久化进存档） */
+  semiFinished: Record<RecipeId, number>;
   history: Record<string, WorkshopCell>[];
   autoBuyMaterials: boolean;
   autoSellAmmo: boolean;
@@ -108,9 +116,11 @@ export function gridCapForLevel(level: number): { cols: number; rows: number; la
  */
 export function createDefaultWorkshopGrid(active = false): WorkshopGridState {
   return {
+    schemaVersion: WORKSHOP_SCHEMA_VERSION,
     active,
     cols: 6,
     rows: 4,
+    semiFinished: { pistol1: 0, rifle1: 0 },
     layout: {
       '0,3': { type: 'source', dir: 3 },
       '0,2': { type: 'belt', dir: 3 },
@@ -781,28 +791,47 @@ export function evaluateWorkshopBalance(s: GameState, snap?: WorkshopStaffSnapsh
   };
 }
 
-/** 下一次工坊加工台完工的剩余毫秒数（供 advance 事件驱动步进） */
+function ensureSemiFinished(ws: WorkshopGridState): Record<RecipeId, number> {
+  if (!ws.semiFinished) ws.semiFinished = { pistol1: 0, rifle1: 0 };
+  if (typeof ws.semiFinished.pistol1 !== 'number') ws.semiFinished.pistol1 = 0;
+  if (typeof ws.semiFinished.rifle1 !== 'number') ws.semiFinished.rifle1 = 0;
+  return ws.semiFinished;
+}
+
+/** 计算指定配方当前下游连通运转加工台数量及对应的半成品缓冲上限 */
+function semiBufferCapForRecipe(s: GameState, snap: WorkshopStaffSnapshot, recipe: RecipeId): number {
+  let count = 0;
+  for (const pid of snap.runningPressIds) {
+    const cell = s.workshop.layout[pid];
+    if (cell && (cell.recipe ?? 'pistol1') === recipe) count += 1;
+  }
+  return count * SEMI_BUFFER_CAP_PER_PRESS;
+}
+
+/** 下一次工坊装料台或加工台完工的剩余毫秒数（供 advance 事件驱动步进，保证切片完全一致） */
 export function nextWorkshopEventMs(s: GameState): number {
   if (!s.workshop.active) return Infinity;
   const snap = getWorkshopStaffSnapshot(s);
-  const bal = evaluateWorkshopBalance(s, snap);
   let next = Infinity;
+  for (const lid of snap.runningLoaderIds) {
+    const cell = s.workshop.layout[lid];
+    if (!cell || !cell.inProgress) continue;
+    const target = loaderTargetMs(snap.loaderStaff[lid] ?? 1);
+    const rem = Math.max(1, target - (cell.progressMs ?? 0));
+    if (rem < next) next = rem;
+  }
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
     if (!cell || !cell.inProgress) continue;
-    const ratio = bal.pressBalance[id]?.pressRatio ?? 0;
-    if (ratio <= 0) continue;
     const recipe = cell.recipe ?? 'pistol1';
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
-    const remProgress = Math.max(1, target - (cell.progressMs ?? 0));
-    const remWall = Math.max(1, Math.ceil(remProgress / ratio));
-    if (remWall < next) next = remWall;
+    const rem = Math.max(1, target - (cell.progressMs ?? 0));
+    if (rem < next) next = rem;
   }
   return next;
 }
 
-function tryStartPressBatch(s: GameState, cell: WorkshopCell, report: Report): boolean {
-  const recipe: RecipeId = cell.recipe ?? 'pistol1';
+function tryConsumeMaterialsForRecipe(s: GameState, recipe: RecipeId, report: Report): boolean {
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
   if (s.materials < need && s.workshop.autoBuyMaterials) {
@@ -818,59 +847,127 @@ function tryStartPressBatch(s: GameState, cell: WorkshopCell, report: Report): b
   if (s.materials < need) return false;
   s.materials -= need;
   report.materialsUsed += need;
+  return true;
+}
+
+/** 装料台根据下游连通加工台需求，挑选最缺半成品的配方领原料开批 */
+function tryStartLoaderBatch(
+  s: GameState,
+  lid: string,
+  cell: WorkshopCell,
+  snap: WorkshopStaffSnapshot,
+  report: Report,
+): boolean {
+  const semi = ensureSemiFinished(s.workshop);
+  const runningPressSet = new Set(snap.runningPressIds);
+  const downstreamPresses = (snap.diagnosis.loaderToPresses[lid] ?? []).filter((pid) => runningPressSet.has(pid));
+  if (downstreamPresses.length === 0) return false;
+
+  // 统计下游需要的去重配方，优先满足：1) 有空闲等待加工台的配方 2) 缓冲数量最少的配方
+  const candidateRecipes: RecipeId[] = [];
+  for (const pid of downstreamPresses) {
+    const rec: RecipeId = s.workshop.layout[pid]?.recipe ?? 'pistol1';
+    if (s.learned[rec] && !candidateRecipes.includes(rec)) candidateRecipes.push(rec);
+  }
+  if (candidateRecipes.length === 0) return false;
+
+  const hasIdlePress = (rec: RecipeId): boolean =>
+    downstreamPresses.some((pid) => {
+      const pc = s.workshop.layout[pid];
+      return pc && (pc.recipe ?? 'pistol1') === rec && !pc.inProgress;
+    });
+
+  // 统计已在途（其他装料台正在装料）的同配方批次数，防止同批抢占超过缓冲上限
+  const inFlightFor = (rec: RecipeId): number => {
+    let n = 0;
+    for (const olid of snap.runningLoaderIds) {
+      const oc = s.workshop.layout[olid];
+      if (oc && oc.inProgress && (oc.recipe ?? 'pistol1') === rec) n += 1;
+    }
+    return n;
+  };
+
+  candidateRecipes.sort((a, b) => {
+    const idleA = hasIdlePress(a) ? 0 : 1;
+    const idleB = hasIdlePress(b) ? 0 : 1;
+    if (idleA !== idleB) return idleA - idleB;
+    const effA = semi[a] + inFlightFor(a);
+    const effB = semi[b] + inFlightFor(b);
+    return effA - effB;
+  });
+
+  for (const rec of candidateRecipes) {
+    const cap = semiBufferCapForRecipe(s, snap, rec);
+    if (semi[rec] >= cap) continue;
+    if (!tryConsumeMaterialsForRecipe(s, rec, report)) continue;
+    cell.recipe = rec;
+    cell.inProgress = true;
+    cell.progressMs = 0;
+    return true;
+  }
+  return false;
+}
+
+/** 加工台从半成品药筒缓冲领取 1 批半成品正式开工（必须等装料台先产出半成品） */
+function tryStartPressBatch(s: GameState, cell: WorkshopCell): boolean {
+  const recipe: RecipeId = cell.recipe ?? 'pistol1';
+  if (!s.learned[recipe]) return false;
+  const semi = ensureSemiFinished(s.workshop);
+  if (semi[recipe] <= 0) return false;
+  semi[recipe] -= 1;
   cell.inProgress = true;
   cell.progressMs = 0;
   return true;
 }
 
-/** 尝试为所有空闲但已连通且有人力与半成品供给的加工台领料开批 */
+/** 尝试为所有空闲加工台领半成品开批，并为所有空闲装料台领原料开批 */
 export function settleWorkshopGrid(s: GameState, report: Report): void {
   if (!s.workshop.active) return;
   syncWorkshopStaffToBaseLine(s);
   const snap = getWorkshopStaffSnapshot(s);
-  const bal = evaluateWorkshopBalance(s, snap);
+
+  // 1. 先让加工台从半成品缓冲领取已备好的半成品开工（腾出缓冲空间）
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
     if (!cell || cell.inProgress) continue;
-    if ((bal.pressBalance[id]?.pressRatio ?? 0) <= 0) continue;
-    tryStartPressBatch(s, cell, report);
+    tryStartPressBatch(s, cell);
+  }
+
+  // 2. 再让装料台消耗原料开工生产半成品（下游缓冲满时自然挂起堵料）
+  for (const lid of snap.runningLoaderIds) {
+    const cell = s.workshop.layout[lid];
+    if (!cell || cell.inProgress) continue;
+    tryStartLoaderBatch(s, lid, cell, snap, report);
   }
 }
 
-/** 推进网格工坊装料台与加工台进度、结算成品与自动卖弹 */
+/** 推进网格工坊装料台与加工台真实进度、投入半成品缓冲、结算成品与自动卖弹 */
 export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void {
   if (!s.workshop.active || dt <= 0) return;
   const snap = getWorkshopStaffSnapshot(s);
-  const bal = evaluateWorkshopBalance(s, snap);
+  const semi = ensureSemiFinished(s.workshop);
 
-  // 1. 推进装料台循环进度条（用于实时可视化，堵料时按 loaderRatio 节流）
+  // 1. 推进装料台真实进度（3000ms / 1~3人倍率 → 产出 1 批半成品投入缓冲）
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
-    if (!cell) continue;
-    const ratio = bal.loaderBalance[lid]?.loaderRatio ?? 0;
-    const hasWork =
-      ratio > 0 &&
-      (s.materials > 0 ||
-        s.workshop.autoBuyMaterials ||
-        snap.runningPressIds.some((pid) => s.workshop.layout[pid]?.inProgress));
-    if (!hasWork) {
-      cell.inProgress = false;
-      continue;
-    }
-    cell.inProgress = true;
+    if (!cell || !cell.inProgress) continue;
     const target = loaderTargetMs(snap.loaderStaff[lid] ?? 1);
-    cell.progressMs = ((cell.progressMs ?? 0) + dt * ratio) % target;
+    cell.progressMs = (cell.progressMs ?? 0) + dt;
+    if (cell.progressMs >= target) {
+      const rec: RecipeId = cell.recipe ?? 'pistol1';
+      cell.inProgress = false;
+      cell.progressMs = 0;
+      semi[rec] += 1;
+    }
   }
 
-  // 2. 推进加工台进度（受上游装料供给 pressRatio 真实节流）
+  // 2. 推进加工台真实进度（6000ms 手枪弹 / 9000ms 步枪弹 / 1~3人倍率 → 产出 12 发成品）
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
     if (!cell || !cell.inProgress) continue;
-    const ratio = bal.pressBalance[id]?.pressRatio ?? 0;
-    if (ratio <= 0) continue;
     const recipe: RecipeId = cell.recipe ?? 'pistol1';
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
-    cell.progressMs = (cell.progressMs ?? 0) + dt * ratio;
+    cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
       const r = RECIPES[recipe];
       cell.inProgress = false;

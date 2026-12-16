@@ -736,7 +736,9 @@ function productionView(s: GameState): string {
       let progHtml = '';
       if (isLoader && isWorking) {
         const target = loaderTargetMs(effStaff);
-        const pct = Math.min(100, Math.max(0, Math.round(((m.progressMs ?? 0) / target) * 100)));
+        const semiTotal = (ws.semiFinished?.pistol1 ?? 0) + (ws.semiFinished?.rifle1 ?? 0);
+        const waitingFull = !m.inProgress && subBal?.status === 'jammed' && semiTotal > 0;
+        const pct = waitingFull ? 100 : Math.min(100, Math.max(0, Math.round(((m.progressMs ?? 0) / target) * 100)));
         const jammedCls = subBal?.status === 'jammed' ? ' jammed' : '';
         progHtml = `<span class="ws-prog loader${jammedCls}" data-k="ws-prog-${id}"><i style="width:${pct}%"></i></span>`;
       } else if (isPress && (isWorking || m.inProgress)) {

@@ -4,7 +4,7 @@ import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
 import { localDayKey } from './market.ts';
-import { createDefaultWorkshopGrid } from './workshopGrid.ts';
+import { WORKSHOP_SCHEMA_VERSION, createDefaultWorkshopGrid } from './workshopGrid.ts';
 import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
@@ -41,23 +41,31 @@ export function deserialize(raw: string): GameState {
 
   const defaultWs = createDefaultWorkshopGrid(false);
   const workshop = data.workshop
-    ? {
-        ...defaultWs,
-        ...data.workshop,
-        layout: (() => {
-          const raw = data.workshop.layout ?? defaultWs.layout;
-          // 兼容 RC4/RC5 老存档：若布局中尚无「装料台」，平滑迁移为含装料台的默认两工序连通布局
-          const hasLoader = Object.values(raw).some((c) => c && c.type === 'loader');
-          const srcLayout = hasLoader ? raw : defaultWs.layout;
-          return Object.fromEntries(
+    ? (() => {
+        // 仅当缺失或低于 schemaVersion === 2（即 RC4/RC5 老存档）时执行一次性迁移；
+        // 凡 schemaVersion === 2 的 RC6+ 存档，即便玩家清空全部装料台也严格保留每格手铺布局。
+        const needsSchemaV2Migration = data.workshop.schemaVersion !== WORKSHOP_SCHEMA_VERSION;
+        const srcLayout = needsSchemaV2Migration
+          ? defaultWs.layout
+          : (data.workshop.layout ?? defaultWs.layout);
+        const rawSemi = data.workshop.semiFinished;
+        return {
+          ...defaultWs,
+          ...data.workshop,
+          schemaVersion: WORKSHOP_SCHEMA_VERSION,
+          semiFinished: {
+            pistol1: Math.max(0, Math.floor(rawSemi?.pistol1 ?? 0)),
+            rifle1: Math.max(0, Math.floor(rawSemi?.rifle1 ?? 0)),
+          },
+          layout: Object.fromEntries(
             Object.entries(srcLayout).map(([k, c]) => [
               k,
               (c.type === 'press' || c.type === 'loader') && c.staff === undefined ? { ...c, staff: 1 } : c,
             ]),
-          );
-        })(),
-        history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
-      }
+          ),
+          history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
+        };
+      })()
     : defaultWs;
 
   return {
