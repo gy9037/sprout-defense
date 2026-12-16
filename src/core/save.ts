@@ -5,7 +5,7 @@ import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
 import { localDayKey } from './market.ts';
 import { RECIPES, type RecipeId } from './config.ts';
-import { PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, createDefaultWorkshopGrid, diagnoseWorkshopGrid } from './workshopGrid.ts';
+import { PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, cloneStructuralLayout, createDefaultWorkshopGrid, diagnoseWorkshopGrid } from './workshopGrid.ts';
 import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
@@ -79,7 +79,7 @@ export function deserialize(raw: string): GameState {
           ...rawWs,
           schemaVersion: WORKSHOP_SCHEMA_VERSION,
           layout: nextLayout,
-          history: Array.isArray(rawWs.history) ? rawWs.history : [],
+          history: Array.isArray(rawWs.history) ? rawWs.history.map((h) => cloneStructuralLayout(h ?? {})) : [],
         };
         delete (nextWs as { semiFinished?: unknown }).semiFinished;
 

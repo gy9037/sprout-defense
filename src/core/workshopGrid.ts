@@ -152,8 +152,81 @@ export function cloneLayout(layout: Record<string, WorkshopCell>): Record<string
   return out;
 }
 
+/**
+ * 仅克隆工坊布局结构（type / dir / recipe / staff），剥离所有运行时在制品、缓冲与进度字段。
+ * 确保撤销布局（history）绝不会把旧在制批次“凭空复制”回棋盘导致重复退料或重复产出。
+ */
+export function cloneStructuralLayout(layout: Record<string, WorkshopCell>): Record<string, WorkshopCell> {
+  const out: Record<string, WorkshopCell> = {};
+  for (const [k, v] of Object.entries(layout)) {
+    if (!v) continue;
+    if (v.type === 'press') {
+      out[k] = {
+        type: 'press',
+        dir: v.dir,
+        recipe: v.recipe ?? 'pistol1',
+        inputBuffer: 0,
+        staff: v.staff === undefined ? 1 : v.staff,
+        inProgress: false,
+        progressMs: 0,
+      };
+    } else if (v.type === 'loader') {
+      out[k] = {
+        type: 'loader',
+        dir: v.dir,
+        staff: v.staff === undefined ? 1 : v.staff,
+        inProgress: false,
+        progressMs: 0,
+      };
+    } else {
+      out[k] = { type: v.type, dir: v.dir };
+    }
+  }
+  return out;
+}
+
+/** 退还单个格子内尚未产出的在制品、缓冲与待交批次对应的原料，并清空运行时状态 */
+function refundCellWipMaterials(s: GameState, cell: WorkshopCell | undefined): void {
+  if (!cell) return;
+  if (cell.type === 'press') {
+    const rec: RecipeId = cell.recipe ?? 'pistol1';
+    const buf = Math.max(0, Math.floor(cell.inputBuffer ?? 0));
+    if (buf > 0) {
+      s.materials += buf * RECIPES[rec].materialsPerBatch;
+    }
+    if (cell.inProgress) {
+      const runningRec: RecipeId = cell.inProgressRecipe ?? rec;
+      s.materials += RECIPES[runningRec].materialsPerBatch;
+    }
+    cell.inputBuffer = 0;
+    cell.inProgress = false;
+    cell.inProgressRecipe = undefined;
+    cell.progressMs = 0;
+  } else if (cell.type === 'loader') {
+    if (cell.pendingDeliveryRecipe) {
+      s.materials += RECIPES[cell.pendingDeliveryRecipe].materialsPerBatch;
+    }
+    if (cell.inProgress) {
+      const runningRec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
+      s.materials += RECIPES[runningRec].materialsPerBatch;
+    }
+    cell.pendingDeliveryRecipe = null;
+    cell.inProgress = false;
+    cell.inProgressRecipe = undefined;
+    cell.targetPressId = undefined;
+    cell.progressMs = 0;
+  }
+}
+
+/** 退还整张工坊布局中全部未产出的在制品与缓冲原料（保证撤销布局时物料 100% 守恒） */
+function refundAllLayoutWipMaterials(s: GameState): void {
+  for (const cell of Object.values(s.workshop.layout)) {
+    refundCellWipMaterials(s, cell);
+  }
+}
+
 export function pushWorkshopHistory(ws: WorkshopGridState): void {
-  ws.history.push(cloneLayout(ws.layout));
+  ws.history.push(cloneStructuralLayout(ws.layout));
   if (ws.history.length > 40) ws.history.shift();
 }
 
@@ -1264,6 +1337,7 @@ export function removeWorkshopCell(s: GameState, id: string): WorkshopOpResult {
   const cell = ws.layout[id];
   if (!cell) return { ok: false, reason: '该格为空' };
   pushWorkshopHistory(ws);
+  refundCellWipMaterials(s, cell);
   delete ws.layout[id];
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
@@ -1274,7 +1348,9 @@ export function undoWorkshopLayout(s: GameState): WorkshopOpResult {
   const ws = s.workshop;
   const prev = ws.history.pop();
   if (!prev) return { ok: false, reason: '没有可撤销的布局记录' };
-  ws.layout = prev;
+  // 先退还当前布局中全部未产出的在制品/缓冲原料，再恢复纯结构历史快照（零在制品），确保物料绝对守恒
+  refundAllLayoutWipMaterials(s);
+  ws.layout = cloneStructuralLayout(prev);
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
   return { ok: true, message: '已撤销上一步布局' };

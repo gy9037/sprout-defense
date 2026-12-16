@@ -458,3 +458,154 @@ test('RC6 Issue#18-2 兼容迁移 #15 预览档（存档 A 续跑 60s 精确 72 
   assert.equal(loadedB2.ammo.rifle1, 48, '存档 B 续跑 60s 应精确产出 48 发步枪弹');
   assert.equal(loadedB2.ammo.pistol1, 0);
 });
+
+function totalWorkshopMaterialsEquivalent(s: ReturnType<typeof newGame>): number {
+  let wip = 0;
+  for (const c of Object.values(s.workshop.layout)) {
+    if (c.type === 'press') {
+      const rec = c.recipe ?? 'pistol1';
+      const cost = rec === 'rifle1' ? 3 : 2;
+      wip += Math.max(0, Math.floor(c.inputBuffer ?? 0)) * cost;
+      if (c.inProgress) {
+        const r = c.inProgressRecipe ?? rec;
+        wip += r === 'rifle1' ? 3 : 2;
+      }
+    } else if (c.type === 'loader') {
+      if (c.pendingDeliveryRecipe) {
+        wip += c.pendingDeliveryRecipe === 'rifle1' ? 3 : 2;
+      }
+      if (c.inProgress) {
+        const r = c.inProgressRecipe ?? 'pistol1';
+        wip += r === 'rifle1' ? 3 : 2;
+      }
+    }
+  }
+  const ammoMat = (s.ammo.pistol1 / 12) * 2 + (s.ammo.rifle1 / 12) * 3;
+  return s.materials + wip + ammoMat;
+}
+
+test('RC6 Issue#18-3 切配方后撤销（4 轮/立即/延时/读档后撤销/连续切换/拆除）全程物料守恒 100', () => {
+  // 场景 A：Issue #18 评论原样复现（连续 4 轮 切配方→500ms→撤销→500ms，及每轮撤销前保存重载）
+  for (const reloadBeforeUndo of [false, true]) {
+    let s = newGame(1_700_000_000_000);
+    s.workshop.active = true;
+    s.workers = 0;
+    s.materials = 100;
+    s.learned.rifle1 = true;
+
+    advance(s, 6001);
+    assert.equal(totalWorkshopMaterialsEquivalent(s), 100, '初始 6001ms 守恒');
+
+    for (let round = 1; round <= 4; round++) {
+      assert.equal(act.setPressRecipe(s, '2,1', 'rifle1').ok, true);
+      assert.equal(totalWorkshopMaterialsEquivalent(s), 100, `round ${round} 切配方后守恒`);
+      advance(s, 500);
+      assert.equal(totalWorkshopMaterialsEquivalent(s), 100, `round ${round} 切后 500ms 守恒`);
+      if (reloadBeforeUndo) {
+        s = deserialize(serialize(s));
+        assert.equal(totalWorkshopMaterialsEquivalent(s), 100, `round ${round} 撤销前重载守恒`);
+      }
+      assert.equal(act.undoWorkshopLayout(s).ok, true);
+      assert.equal(totalWorkshopMaterialsEquivalent(s), 100, `round ${round} 撤销后守恒（严禁重复退料）`);
+      advance(s, 500);
+      assert.equal(totalWorkshopMaterialsEquivalent(s), 100, `round ${round} 撤销后 500ms 守恒`);
+    }
+    assert.ok(s.materials <= 100, `4 轮后库存绝不可超 100，实际 ${s.materials}`);
+  }
+
+  // 场景 B：立即撤销、延时撤销（已有成品产出后撤销不重复结算）、连续来回切配方
+  const s2 = newGame(1_700_000_000_000);
+  s2.workshop.active = true;
+  s2.materials = 100;
+  s2.learned.rifle1 = true;
+
+  advance(s2, 15_000); // 已产出 24 发手枪弹
+  const pistolBefore = s2.ammo.pistol1;
+  assert.equal(pistolBefore, 24);
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100);
+
+  // 立即切配方 + 立即撤销
+  assert.equal(act.setPressRecipe(s2, '2,1', 'rifle1').ok, true);
+  assert.equal(act.undoWorkshopLayout(s2).ok, true);
+  assert.equal(s2.ammo.pistol1, pistolBefore, '立即撤销不可重复结算或回滚已产成品');
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100);
+
+  // 连续切换 + 延时推进产步枪弹 + 撤销
+  assert.equal(act.setPressRecipe(s2, '2,1', 'rifle1').ok, true);
+  advance(s2, 12_000); // 产出 12 发步枪弹
+  assert.equal(s2.ammo.rifle1, 12);
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100);
+  assert.equal(act.undoWorkshopLayout(s2).ok, true);
+  assert.equal(s2.ammo.rifle1, 12, '延时撤销后已产出步枪弹必须保留且不重复计入');
+  assert.equal(s2.ammo.pistol1, 24);
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100);
+
+  // 拆除运转中的加工台与装料台 + 撤销，全程守恒
+  advance(s2, 4500);
+  assert.equal(removeWorkshopCell(s2, '2,1').ok, true);
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100, '拆除加工台应退还在制品料');
+  assert.equal(removeWorkshopCell(s2, '0,1').ok, true);
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100, '拆除装料台应退还在制品料');
+  assert.equal(act.undoWorkshopLayout(s2).ok, true);
+  assert.equal(act.undoWorkshopLayout(s2).ok, true);
+  assert.equal(totalWorkshopMaterialsEquivalent(s2), 100, '撤销拆除后全程严格守恒');
+});
+
+test('RC6 独立对抗性压测：300 步随机混合切配方/撤销/拆除/转向/调人/重载/推进全程物料严格守恒', () => {
+  let s = newGame(1_700_000_000_000);
+  s.workshop.active = true;
+  s.workers = 3;
+  s.money = 500;
+  s.materials = 200;
+  s.learned.rifle1 = true;
+
+  // 确定性伪随机生成器
+  let seed = 20261216;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+
+  for (let step = 0; step < 300; step++) {
+    const r = rand();
+    if (r < 0.30) {
+      advance(s, 300 + Math.floor(rand() * 3200));
+    } else if (r < 0.48) {
+      const targetRec = rand() < 0.5 ? 'pistol1' : 'rifle1';
+      act.setPressRecipe(s, '2,1', targetRec);
+    } else if (r < 0.64) {
+      act.undoWorkshopLayout(s);
+    } else if (r < 0.74) {
+      s = deserialize(serialize(s));
+    } else if (r < 0.82) {
+      const cellId = rand() < 0.5 ? '0,1' : '2,1';
+      setMachineStaff(s, cellId, Math.floor(rand() * 4));
+    } else if (r < 0.90) {
+      act.rotateWorkshopCell(s, '1,1');
+    } else if (r < 0.95) {
+      if (s.workshop.layout['5,2']) {
+        removeWorkshopCell(s, '5,2');
+      } else {
+        placeWorkshopCell(s, '5,2', 'belt', 2);
+      }
+    } else {
+      if (s.workshop.layout['2,1']) {
+        removeWorkshopCell(s, '2,1');
+      } else {
+        placeWorkshopCell(s, '2,1', 'press', 0);
+      }
+    }
+
+    assert.equal(
+      totalWorkshopMaterialsEquivalent(s),
+      200,
+      `第 ${step} 步后物料不守恒：实际 ${totalWorkshopMaterialsEquivalent(s)}`,
+    );
+    assert.ok(s.materials >= 0, `第 ${step} 步后原料为负：${s.materials}`);
+    for (const c of Object.values(s.workshop.layout)) {
+      if (c.type === 'press') {
+        assert.ok((c.inputBuffer ?? 0) <= PRESS_BUFFER_CAP, `第 ${step} 步加工台缓冲超上限`);
+      }
+    }
+  }
+});
