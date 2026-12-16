@@ -177,6 +177,7 @@ export function deserialize(raw: string): GameState {
       Array.isArray(data.loadoutPresets) && data.loadoutPresets.length > 0
         ? data.loadoutPresets
         : createDefaultLoadoutPresets(),
+    recentCashLedger: Array.isArray(data.recentCashLedger) ? data.recentCashLedger : [],
     dailySales: data.dailySales ?? {
       dayKey: localDayKey(data.lastRealMs ?? Date.now()),
       batchesSold: { pistol1: 0, rifle1: 0 },

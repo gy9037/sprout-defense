@@ -1,14 +1,15 @@
 import * as act from '../src/core/actions.ts';
+import { dispatchExpedition } from '../src/core/expedition.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BATTLE, MINUTE_MS } from '../src/core/config.ts';
+import { BATTLE, MAP_TILE_IDS, MINUTE_MS } from '../src/core/config.ts';
 import { idleWorkers, newGame } from '../src/core/state.ts';
 import { createSalvageYardBattle, stepBattle } from '../src/core/battle.ts';
 import { evaluateDispatchAddShortage, evaluatePresetStock, updateLoadoutPreset } from '../src/core/loadout.ts';
 import { recruit } from '../src/core/actions.ts';
 import { evaluateOfflineProfitability } from '../src/core/preview.ts';
 import { deserialize, serialize } from '../src/core/save.ts';
-import { advance, syncToReal } from '../src/core/sim.ts';
+import { advance, summarizeRecentCashflow, syncToReal } from '../src/core/sim.ts';
 import {
   diagnoseSplitterCell,
   placeWorkshopCell,
@@ -496,4 +497,131 @@ test('RC7-fix1 #23：新档缺口提示不误报可出征，且工坊产线抽�
   assert.equal(chk1.currentReady, true);
   assert.equal(chk1.canAdd, false);
   assert.ok(chk1.reasonText.includes('当前 1 人可出征'));
+});
+
+
+test('RC7-fix2 #21：生产中途离线（已付费在制品）不误冻，有限原料无法成交按防亏保护', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+
+  // Case A: 40 金、0 原料、开买开卖、留 96 发，在线跑 4 秒（已付 8 金形成 2 批在制，剩 32 金）
+  const sA = newGame(t0);
+  sA.workshop.active = true;
+  sA.money = 40;
+  sA.materials = 0;
+  sA.workers = 1;
+  sA.flags.firstAmmoTaskPaid = true;
+  assert.equal(setPressAutomation(sA, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  for (let i = 1; i <= 4; i++) syncToReal(sA, t0 + i * 1000, { isOffline: false });
+  assert.equal(sA.money, 32);
+
+  const onlineA = deserialize(serialize(sA));
+  const offlineA = deserialize(serialize(sA));
+  assert.equal(evaluateOfflineProfitability(offlineA, offlineA.lastRealMs).isLoss, false, '已付费在制品计入保留进度后 32 金足够盈利，绝不能误冻');
+
+  const tEnd = offlineA.lastRealMs + 10 * MINUTE_MS;
+  for (let t = onlineA.lastRealMs + 1000; t <= tEnd; t += 1000) {
+    syncToReal(onlineA, t, { isOffline: false });
+  }
+  const offRepA = syncToReal(offlineA, tEnd, { isOffline: true });
+  assert.equal(offRepA.offlineFrozenForLoss, false);
+  assert.equal(offlineA.money, onlineA.money, '中途离线与在线 10 分钟余额必须完全一致');
+  assert.ok(offlineA.money > 400, `盈利档应正常产出，当前 ${offlineA.money}`);
+  assert.equal(offlineA.wageDebt, 0);
+  assert.equal(offlineA.workers, 1);
+
+  // Case B: 100 金、2 份原料、关买开卖、留 96 发，跑 4 秒后仅 1 批在制且永远无法跨过 96 发成交 -> 必须防亏冻结
+  const sB = newGame(t0);
+  sB.workshop.active = true;
+  sB.money = 100;
+  sB.materials = 2;
+  sB.workers = 1;
+  sB.flags.firstAmmoTaskPaid = true;
+  assert.equal(setPressAutomation(sB, '2,1', { autoBuyMaterials: false, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  for (let i = 1; i <= 4; i++) syncToReal(sB, t0 + i * 1000, { isOffline: false });
+  assert.equal(evaluateOfflineProfitability(sB, sB.lastRealMs).isLoss, true, '仅够 1 批无法成交必须判定亏损保护');
+  const offRepB = syncToReal(sB, sB.lastRealMs + 10 * MINUTE_MS, { isOffline: true });
+  assert.equal(offRepB.offlineFrozenForLoss, true);
+  assert.equal(sB.money, 100, '防亏冻结后余额保持 100 不扣薪');
+});
+
+test('RC7-fix2 #22：近 60 秒滚动实收净额与真实余额变化严格一致（未达保留量/稳态成交/断料），不把预测当实收', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.money = 100;
+  s.materials = 0;
+  s.workers = 1;
+  s.flags.firstAmmoTaskPaid = true;
+  assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+
+  // 刚开工时 0 秒窗口实收为 0（不是预测的 +39）
+  assert.equal(summarizeRecentCashflow(s).net, 0);
+
+  // 首分钟：100 → 63（实收净额 −37 金，与收入 − 采购 − 工资完全一致）
+  for (let i = 1; i <= 60; i++) syncToReal(s, t0 + i * 1000, { isOffline: false });
+  const m1 = summarizeRecentCashflow(s);
+  assert.equal(m1.net, s.money - 100);
+  assert.equal(m1.income - m1.autoBuy - m1.wages, m1.net);
+  assert.ok(m1.net < 0, `首分钟补保留量阶段实收应为负，当前 ${m1.net}`);
+
+  // 第二分钟：进入稳态成交，近 60 秒实收转正且与第二分钟余额净变化一致
+  const moneyAt60 = s.money;
+  for (let i = 61; i <= 120; i++) syncToReal(s, t0 + i * 1000, { isOffline: false });
+  const m2 = summarizeRecentCashflow(s);
+  assert.equal(m2.net, s.money - moneyAt60);
+  assert.ok(m2.net > 0, `稳态成交后近 60 秒实收应转正，当前 ${m2.net}`);
+
+  // 断料关买开卖 1 分钟：仅扣工资 1 金，实收净额精确为 −1，未售库存不计现金
+  const s2 = newGame(t0);
+  s2.workshop.active = true;
+  s2.money = 100;
+  s2.materials = 2;
+  s2.workers = 1;
+  s2.flags.firstAmmoTaskPaid = true;
+  assert.equal(setPressAutomation(s2, '2,1', { autoBuyMaterials: false, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  for (let i = 1; i <= 60; i++) syncToReal(s2, t0 + i * 1000, { isOffline: false });
+  const mStarved = summarizeRecentCashflow(s2);
+  assert.equal(mStarved.income, 0);
+  assert.equal(mStarved.wages, 1);
+  assert.equal(mStarved.net, -1);
+  assert.equal(s2.money, 99);
+});
+
+test('RC7-fix2 #23：队长代加工时抽调唯一雇工必须净增 1 名待命且真正可出征；多人连续抽调均生效', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  // 1) 队长代加工 + 1 雇工 + 默认两台各设 1 人（装料台 0 实配、加工台 1 实配）
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.money = 100;
+  s.workers = 1;
+  s.ammo.pistol1 = 12;
+  assert.equal(act.toggleCaptainContract(s, true).ok, true);
+  advance(s, 100);
+  assert.equal(idleWorkers(s), 0);
+
+  assert.equal(act.pullWorkerFromProduction(s).ok, true);
+  assert.equal(idleWorkers(s), 1, '队长代加工时抽调唯一雇工后待命必须立即为 1');
+  advance(s, 500);
+  assert.equal(idleWorkers(s), 1, '推进 500ms 后待命必须仍为 1');
+  const reloaded = deserialize(serialize(s));
+  advance(reloaded, 500);
+  assert.equal(idleWorkers(reloaded), 1, '保存重载后待命必须仍为 1');
+
+  // 真正派遣单人前往教学残骸必须成功
+  const disp = dispatchExpedition(reloaded, MAP_TILE_IDS.tutorialWreck, [{ weapon: 'pistol', ammo: 12 }]);
+  assert.equal(disp.ok, true, `抽调后应能正常出征，失败原因: ${disp.ok ? '' : disp.reason}`);
+
+  // 2) 2+2 配置（队长在岗 + 2 雇工）连续抽调 2 次净增待命 0→1→2，第 3 次拒绝并保留队长在岗
+  const s2 = newGame(t0);
+  s2.workshop.active = true;
+  s2.workers = 2;
+  assert.equal(act.setMachineStaff(s2, '0,1', 2).ok, true);
+  assert.equal(act.setMachineStaff(s2, '2,1', 2).ok, true);
+  assert.equal(idleWorkers(s2), 0);
+  assert.equal(act.pullWorkerFromProduction(s2).ok, true);
+  assert.equal(idleWorkers(s2), 1);
+  assert.equal(act.pullWorkerFromProduction(s2).ok, true);
+  assert.equal(idleWorkers(s2), 2);
+  assert.equal(act.pullWorkerFromProduction(s2).ok, false, '仅剩免费队长时不应再抽调');
+  assert.equal(idleWorkers(s2), 2);
 });

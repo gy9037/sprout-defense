@@ -93,13 +93,77 @@ function stepResourcePoints(s: GameState, report: Report): void {
  * 推进游戏时钟。在线与离线共用。
  * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段/加工台完成中最早者。
  */
+function recordCashLedgerDelta(
+  s: GameState,
+  deltaIncome: number,
+  deltaAutoBuy: number,
+  deltaWages: number,
+): void {
+  if (!Array.isArray(s.recentCashLedger)) s.recentCashLedger = [];
+  if (deltaIncome > 0 || deltaAutoBuy > 0 || deltaWages > 0) {
+    const last = s.recentCashLedger[s.recentCashLedger.length - 1];
+    if (last && last.clockMs === s.clockMs) {
+      last.income += deltaIncome;
+      last.autoBuy += deltaAutoBuy;
+      last.wages += deltaWages;
+    } else {
+      s.recentCashLedger.push({
+        clockMs: s.clockMs,
+        income: deltaIncome,
+        autoBuy: deltaAutoBuy,
+        wages: deltaWages,
+      });
+    }
+  }
+  const cutoff = s.clockMs - MINUTE_MS;
+  while (s.recentCashLedger.length > 0 && (s.recentCashLedger[0]!.clockMs < cutoff || (cutoff > 0 && s.recentCashLedger[0]!.clockMs === cutoff))) {
+    s.recentCashLedger.shift();
+  }
+}
+
+export interface RecentCashSummary {
+  windowMs: number;
+  income: number;
+  autoBuy: number;
+  wages: number;
+  net: number;
+}
+
+/** RC7-fix2 #22：统计近 60 秒滚动窗口内的真实经营现金流水（收入 − 采购 − 实付工资，不含未售库存估值） */
+export function summarizeRecentCashflow(s: GameState, windowMs = MINUTE_MS): RecentCashSummary {
+  const ledger = Array.isArray(s.recentCashLedger) ? s.recentCashLedger : [];
+  const cutoff = s.clockMs - windowMs;
+  let income = 0;
+  let autoBuy = 0;
+  let wages = 0;
+  for (const e of ledger) {
+    if ((e.clockMs > cutoff || (cutoff === 0 && e.clockMs === 0)) && e.clockMs <= s.clockMs) {
+      income += e.income;
+      autoBuy += e.autoBuy;
+      wages += e.wages;
+    }
+  }
+  return {
+    windowMs: Math.min(windowMs, s.clockMs),
+    income,
+    autoBuy,
+    wages,
+    net: income - autoBuy - wages,
+  };
+}
+
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
   if (report.elapsedMs === 0) {
     report.startMoney = s.money;
     report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
   }
   let remaining = Math.max(0, Math.floor(ms));
+  const i0 = report.income;
+  const b0 = report.autoSpentMoney;
+  const w0 = report.wagesPaid;
   settle(s, report);
+  recordCashLedgerDelta(s, report.income - i0, report.autoSpentMoney - b0, report.wagesPaid - w0);
+
   while (remaining > 0) {
     const speeds = speedSnapshot(s);
     let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
@@ -112,6 +176,10 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     } else {
       for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
     }
+
+    const prevInc = report.income;
+    const prevBuy = report.autoSpentMoney;
+    const prevWage = report.wagesPaid;
 
     // RC7-fix1 #21：按实际事件时刻推进 lastRealMs，确保跨自然日自动卖弹按真实成交日结算阶梯价
     s.lastRealMs += dt;
@@ -133,6 +201,12 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       payWages(s, report);
       settle(s, report);
     }
+    recordCashLedgerDelta(
+      s,
+      report.income - prevInc,
+      report.autoSpentMoney - prevBuy,
+      report.wagesPaid - prevWage,
+    );
   }
   report.endMoney = s.money;
   report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };

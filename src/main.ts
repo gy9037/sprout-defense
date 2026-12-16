@@ -49,7 +49,7 @@ import {
 import { PRESETS, findPreset } from './core/presets.ts';
 import { emptyReport, type Report } from './core/report.ts';
 import { loadAndSync, register, save, SAVE_KEY, TEST_SAVE_KEY } from './core/save.ts';
-import { advance, syncToReal } from './core/sim.ts';
+import { advance, summarizeRecentCashflow, syncToReal } from './core/sim.ts';
 import {
   idleWorkers,
   productionWorkers,
@@ -587,6 +587,8 @@ function header(s: GameState): string {
     (c) => c.type === 'press' && Boolean(c.autoSellAmmo),
   );
   const wsNetRounded = Math.round(wf.netGoldPerMin * 10) / 10;
+  const recentCash = summarizeRecentCashflow(s);
+  const recentWinSec = Math.round(recentCash.windowMs / 1000);
   const repayMax = Math.min(s.money, s.wageDebt);
   const repayVal = repayInput ?? repayMax;
   const netLoss = Math.max(0, Math.round((prof.wagesPerMin - prof.expectedIncomePerMin) * 10) / 10);
@@ -618,11 +620,14 @@ function header(s: GameState): string {
         <span style="font-size:12px">固定现金流 <b data-k="net">${fmtNet(f.netPerMinute)}</b> 金/分${s.workers > 0 ? ` · ${nextWageSec}s 发薪 ${s.workers}金` : ''}</span>
         <div class="payroll-bar"><div class="payroll-bar-fill" style="width:${s.workers > 0 ? wagePct.toFixed(1) : '0'}%"></div></div>
       </div>
-      <span class="hud-ws-est" data-k="ws-est-gold" title="按分钟结算口径：区分实际现金收支（已开自动卖弹/代加工/资源点金币 − 买料 − 工资）与工坊理论满载预测；缺料停产或未卖弹时不计实际到账">
+      <span class="hud-ws-est" data-k="ws-actual-cash" title="统计范围：近 60 秒滚动窗口内的真实到账收入 − 自动买料支出 − 实付工资（未售弹药库存不计入现金）">
+        近${recentWinSec > 0 ? `${recentWinSec}秒` : '1分'}实收净额 <b class="${recentCash.net > 0 ? 'ok' : recentCash.net < 0 ? 'warn' : ''}">${fmtNet(recentCash.net)} 金</b><small class="muted">（收+${fmtNum(recentCash.income)} / 买−${fmtNum(recentCash.autoBuy)} / 薪−${fmtNum(recentCash.wages)}）</small>
+      </span>
+      <span class="hud-ws-est" data-k="ws-est-gold" title="按当前连通工坊稳态满载推算的预计收益（非已到账实收）；未卖弹或停产时仅作参考">
         ${
           prof.stopReason
-            ? `<b class="warn" data-k="ws-stop-status">${esc(prof.stopReason.replace(/^工坊：/, ''))}</b><small class="muted"> · 实际净现金 ${fmtNet(Math.round(prof.actualCashNetPerMin * 10) / 10)} 金/分（满载预计 +${wsNetRounded}）</small>`
-            : `实际净现金 <b class="${prof.actualCashNetPerMin >= 0 ? 'ok' : 'warn'}" data-k="ws-actual-cash">${fmtNet(Math.round(prof.actualCashNetPerMin * 10) / 10)} 金/分</b><small class="muted"> · 工坊预计 +${wsNetRounded}/分${anyAutoSell ? '（自动卖弹）' : '（未售暂未折现）'}</small>`
+            ? `<b class="warn" data-k="ws-stop-status">${esc(prof.stopReason.replace(/^工坊：/, ''))}</b><small class="muted">（稳态预计 +${wsNetRounded} 金/分）</small>`
+            : `稳态预计 <b class="ok">+${wsNetRounded} 金/分</b><small class="muted">${anyAutoSell ? '（已开自动卖弹）' : '（未售暂未折现）'}</small>`
         }
       </span>
       ${prof.isLoss ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss} 金/分</span>` : ''}
