@@ -262,8 +262,12 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       }
     }
 
-    if (totalRunningPresses === 0 && snap.diagnosis.connectedPressIds.length > 0) {
-      stopReason = '工坊：装料台或加工台无人值守，停产';
+    if (snap.diagnosis.connectedPressIds.length === 0) {
+      stopReason = '工坊：未连通完整流水线，停产';
+    } else if (snap.runningLoaderIds.length === 0) {
+      stopReason = '工坊：装料台无人值守，停产';
+    } else if (totalRunningPresses === 0) {
+      stopReason = '工坊：加工台无人值守，停产';
     } else if (!anyRunnablePress && starvedPressCount > 0 && !stopReason) {
       stopReason = '工坊：缺原料且未开自动买料，停开新批';
     }

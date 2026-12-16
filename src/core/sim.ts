@@ -217,39 +217,7 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
  * 与真实时间对账（打开游戏、刷新、离线返回时调用）。
  * 超过 8 小时的部分不产出也不扣工资。lastRealMs 只前进不回退，重复调用不会重复记账。
  */
-export function syncToReal(
-  s: GameState,
-  nowRealMs: number,
-  options?: { isOffline?: boolean },
-): Report {
-  const startRealMs = s.lastRealMs;
-  const gap = nowRealMs - startRealMs;
-  if (gap <= 0) return emptyReport();
-  const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
-  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, startRealMs) : null;
-  const report = emptyReport();
-  report.rawGapMs = gap;
-  report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
-  report.startMoney = s.money;
-  report.endMoney = s.money;
-  report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
-  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
-
-  // RC3/RC7-fix1 离线亏损冻结保护：离线前处于净亏损/现金流亏损状态则 0 收益 0 扣薪，保持状态不变
-  // RC7-fix3 #22：离线冻结跨过 >= 60 秒真实时间且期间无任何现金流动，清空过期账本避免顶栏继续显示冻结前流水
-  if (prof?.isLoss) {
-    s.lastRealMs = nowRealMs;
-    s.recentCashLedger = [];
-    report.offlineFrozenForLoss = true;
-    if (prof.stopReason) report.stopReasons.push(prof.stopReason);
-    report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
-    return report;
-  }
-
-  // 逐事件推进（advance 内部同步推进 s.lastRealMs 精确处理跨午夜），结束后封顶对齐 nowRealMs 保证幂等
-  advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
-  s.lastRealMs = nowRealMs;
-
+function collectStopReasons(s: GameState, report: Report): void {
   if (!s.workshop.active) {
     for (const line of s.lines) {
       if (!line.active) continue;
@@ -263,8 +231,10 @@ export function syncToReal(
     const snap = getWorkshopStaffSnapshot(s);
     if (snap.diagnosis.connectedPressIds.length === 0) {
       report.stopReasons.push('工坊：未连通完整流水线，停产');
-    } else if (snap.runningLoaderIds.length === 0 || snap.runningPressIds.length === 0) {
-      report.stopReasons.push('工坊：装料台或加工台无人值守，停产');
+    } else if (snap.runningLoaderIds.length === 0) {
+      report.stopReasons.push('工坊：装料台无人值守，停产');
+    } else if (snap.runningPressIds.length === 0) {
+      report.stopReasons.push('工坊：加工台无人值守，停产');
     } else {
       let missingNoAuto = false;
       let missingNoMoney = false;
@@ -285,6 +255,92 @@ export function syncToReal(
       if (missingNoMoney) report.stopReasons.push('工坊：缺原料且金币不足，无法自动买料');
     }
   }
+}
+
+export function syncToReal(
+  s: GameState,
+  nowRealMs: number,
+  options?: { isOffline?: boolean },
+): Report {
+  const startRealMs = s.lastRealMs;
+  const gap = nowRealMs - startRealMs;
+  if (gap <= 0) return emptyReport();
+  const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
+  const report = emptyReport();
+  report.rawGapMs = gap;
+  report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+  report.startMoney = s.money;
+  report.endMoney = s.money;
+  report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+
+  // RC7-fix4 #21/#22：离线防亏采用「真实沙盒试跑」一锤定音（不再仅靠启发式猜测）：
+  // 1) 真实试跑若发生欠薪、遣散或期末余额低于期初，一律触发防亏保护（0 收益 0 扣薪），并清零过期 60 秒实收账本；
+  // 2) 真实试跑不欠薪、不遣散且期末余额 >= 期初（涵盖未领首奖、装料在制品、双台分流、跨午夜等全部组合），
+  //    直接采纳试跑状态，保证离线与在线 100% 一致且零二次模拟开销。
+  if (isOffline && gap >= MINUTE_MS && s.workshop.active) {
+    const prof = evaluateOfflineProfitability(s, startRealMs);
+    const probe = structuredClone(s);
+    const probeRep = emptyReport();
+    probeRep.rawGapMs = gap;
+    probeRep.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+    probeRep.startMoney = probe.money;
+    probeRep.endMoney = probe.money;
+    probeRep.startAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+    probeRep.endAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+    advance(probe, Math.min(gap, OFFLINE_CAP_MS), probeRep);
+    probe.lastRealMs = nowRealMs;
+
+    const netEconomicValueDelta =
+      (probe.money - s.money) +
+      (probe.materials - s.materials) * ECONOMY.materialPrice +
+      ((probe.ammo.pistol1 - s.ammo.pistol1) / RECIPES.pistol1.roundsPerBatch) * 8 +
+      ((probe.ammo.rifle1 - s.ammo.rifle1) / RECIPES.rifle1.roundsPerBatch) * 11;
+
+    const actualLoss =
+      probeRep.debtAdded > 0 ||
+      probeRep.dismissedIdle + probeRep.dismissedProduction > 0 ||
+      (probeRep.autoSpentMoney > 0 && probe.money < s.money) ||
+      (probeRep.wagesDue > 0 && netEconomicValueDelta < 0);
+
+    if (actualLoss) {
+      s.lastRealMs = nowRealMs;
+      s.recentCashLedger = [];
+      report.offlineFrozenForLoss = true;
+      if (prof.stopReason) {
+        report.stopReasons.push(prof.stopReason);
+      } else {
+        collectStopReasons(probe, report);
+        if (report.stopReasons.length === 0) {
+          report.stopReasons.push('工坊：离线期间现金流净亏损或无法覆盖工资，已触发防亏保护');
+        }
+      }
+      report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
+      return report;
+    }
+
+    Object.assign(s, probe);
+    collectStopReasons(s, probeRep);
+    return probeRep;
+  }
+
+  // 兼容旧版非网格产线模式（M1–RC3 单测）
+  if (isOffline && gap >= MINUTE_MS && !s.workshop.active) {
+    const prof = evaluateOfflineProfitability(s, startRealMs);
+    if (prof.isLoss) {
+      s.lastRealMs = nowRealMs;
+      s.recentCashLedger = [];
+      report.offlineFrozenForLoss = true;
+      if (prof.stopReason) report.stopReasons.push(prof.stopReason);
+      report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
+      return report;
+    }
+  }
+
+  // 在线增量推进（advance 内部同步推进 s.lastRealMs 精确处理跨午夜），结束后封顶对齐 nowRealMs 保证幂等
+  advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  s.lastRealMs = nowRealMs;
+  collectStopReasons(s, report);
   return report;
 }
 

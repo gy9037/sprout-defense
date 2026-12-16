@@ -11,7 +11,10 @@ import { evaluateOfflineProfitability } from '../src/core/preview.ts';
 import { deserialize, serialize } from '../src/core/save.ts';
 import { advance, summarizeRecentCashflow, syncToReal } from '../src/core/sim.ts';
 import {
+  adjustMachineStaff,
   diagnoseSplitterCell,
+  getWorkshopStaffSnapshot,
+  removeWorkshopCell,
   placeWorkshopCell,
   setPressAutomation,
   setPressRecipe,
@@ -632,7 +635,7 @@ test('RC7-fix3 #21：断线加工台在制品严禁计入可售量（保护 28 �
   // 1) 断线加工台场景：36 金、0 料、1 雇工、留 96 发，在线 4 秒余 28 金后把 (2,1) 搬至断线 (4,3)，原位放同设置新台
   const s1 = newGame(t0);
   s1.workshop.active = true;
-  s1.flags.firstBatchRewarded = true;
+  s1.flags.firstAmmoTaskPaid = true;
   s1.money = 36;
   s1.materials = 0;
   s1.workers = 1;
@@ -660,7 +663,7 @@ test('RC7-fix3 #21：断线加工台在制品严禁计入可售量（保护 28 �
   // 2) 仅装料台已付费场景：4 金、0 料、1 雇工、开买开卖留 0 发，在线 1 秒余 0 金，10 分钟在线与离线均应为 546 金
   const s2 = newGame(t0);
   s2.workshop.active = true;
-  s2.flags.firstBatchRewarded = true;
+  s2.flags.firstAmmoTaskPaid = true;
   s2.money = 4;
   s2.materials = 0;
   s2.workers = 1;
@@ -679,14 +682,14 @@ test('RC7-fix3 #21：断线加工台在制品严禁计入可售量（保护 28 �
   }
   const rep2 = syncToReal(offline2, t0 + 1_000 + 600_000, { isOffline: true });
   assert.equal(rep2.offlineFrozenForLoss, false, '已有已付费装料台在制且留 0 发可续产盈利，不得误冻');
-  assert.ok(online2.money >= 546, `在线应盈利续产，实际=${online2.money}`);
+  assert.equal(online2.money, 546);
   assert.equal(offline2.money, online2.money, '离线 10 分钟必须与在线 10 分钟完全一致');
   assert.equal(offline2.ammo.pistol1, online2.ammo.pistol1);
 
   // 3) 缺料关买离线 9 小时：冻结且报告同时标记 8 小时上限与具体停工原因
   const s3 = newGame(t0);
   s3.workshop.active = true;
-  s3.flags.firstBatchRewarded = true;
+  s3.flags.firstAmmoTaskPaid = true;
   s3.money = 100;
   s3.materials = 0;
   s3.workers = 1;
@@ -700,7 +703,7 @@ test('RC7-fix3 #22：离线冻结跨过真实时间后清空过期 60 秒实收�
   const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
   const s = newGame(t0);
   s.workshop.active = true;
-  s.flags.firstBatchRewarded = true;
+  s.flags.firstAmmoTaskPaid = true;
   s.money = 100;
   s.materials = 0;
   s.workers = 1;
@@ -762,7 +765,7 @@ test('RC7-fix3 #23：抽调不改动无关断线台与暂时缺员台编制，�
   // 2) 默认两台各设 1 人、队长代工、雇工 1 人 -> 抽调 -> 重载 -> 出征 -> 返航 -> 结束代工 -> 60 秒自动恢复产出
   const s2 = newGame(t0);
   s2.workshop.active = true;
-  s2.flags.firstBatchRewarded = true;
+  s2.flags.firstAmmoTaskPaid = true;
   s2.money = 100;
   s2.materials = 40;
   s2.workers = 1;
@@ -803,4 +806,206 @@ test('RC7-fix3 #23：抽调不改动无关断线台与暂时缺员台编制，�
   assert.equal(act.pullWorkerFromProduction(s3).ok, false);
   assert.equal(s3.workshop.layout['0,1']?.staff, 1);
   assert.equal(s3.workshop.layout['2,1']?.staff, 1);
+});
+
+test('RC7-fix4 #21/#22：双台分流改开关离线不得欠薪遣散（含互换与 0 金 2 料）；单台可卖精确 546 金', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+
+  const buildDualSplitter = (money: number, materials: number, aOn: boolean, bOn: boolean) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = money;
+    s.materials = materials;
+    s.workers = 1;
+    // (0,1) loader -> (1,1) splitter -> (1,0)->(2,0) press A -> (3,0)->(4,0) bin
+    //                                -> (2,1) press B -> (3,1)->(4,1) bin
+    assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+    assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: aOn, autoSellAmmo: aOn, autoSellKeepRounds: 0 }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: bOn, autoSellAmmo: bOn, autoSellKeepRounds: 0 }).ok, true);
+    return s;
+  };
+
+  // 1a) A 先开买卖跑 1s（4 金花完，装料指向 A），再关 A 开 B，离线 10 分钟必须保住 1 人且 0 欠薪
+  const s1 = buildDualSplitter(4, 0, true, false);
+  syncToReal(s1, t0 + 1_000, { isOffline: false });
+  assert.equal(s1.money, 0);
+  assert.equal(setPressAutomation(s1, '2,0', { autoBuyMaterials: false, autoSellAmmo: false, autoSellKeepRounds: 0 }).ok, true);
+  assert.equal(setPressAutomation(s1, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 0 }).ok, true);
+  const rep1 = syncToReal(s1, t0 + 1_000 + 10 * 60_000, { isOffline: true });
+  assert.equal(rep1.offlineFrozenForLoss, true);
+  assert.equal(s1.workers, 1);
+  assert.equal(s1.wageDebt, 0);
+
+  // 1b) 互换：B 先开买卖跑 1s，再关 B 开 A，离线 10 分钟同样保住 1 人且 0 欠薪
+  const s2 = buildDualSplitter(4, 0, false, true);
+  syncToReal(s2, t0 + 1_000, { isOffline: false });
+  assert.equal(s2.money, 0);
+  assert.equal(setPressAutomation(s2, '2,1', { autoBuyMaterials: false, autoSellAmmo: false, autoSellKeepRounds: 0 }).ok, true);
+  assert.equal(setPressAutomation(s2, '2,0', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 0 }).ok, true);
+  const rep2 = syncToReal(s2, t0 + 1_000 + 10 * 60_000, { isOffline: true });
+  assert.equal(rep2.offlineFrozenForLoss, true);
+  assert.equal(s2.workers, 1);
+  assert.equal(s2.wageDebt, 0);
+
+  // 1c) 0 金 2 料，直接 A 关 B 开，跑 1s 后离线 10 分钟，同样保住 1 人且 0 欠薪
+  const s3 = buildDualSplitter(0, 2, false, true);
+  syncToReal(s3, t0 + 1_000, { isOffline: false });
+  const rep3 = syncToReal(s3, t0 + 1_000 + 10 * 60_000, { isOffline: true });
+  assert.equal(rep3.offlineFrozenForLoss, true);
+  assert.equal(s3.workers, 1);
+  assert.equal(s3.wageDebt, 0);
+});
+
+test('RC7-fix4 #21：未领首奖（firstAmmoTaskPaid=false）留 96 发 4 金→0 金在线离线同为 522 金/96 发，且断线/装料无人带精确停工原因', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+
+  // 1) 未领首奖：4 金、0 料、1 雇工、开买卖留 96 发，跑 1s 后余额 0
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.flags.firstAmmoTaskPaid = false;
+  s.money = 4;
+  s.materials = 0;
+  s.workers = 1;
+  assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  syncToReal(s, t0 + 1_000, { isOffline: false });
+  assert.equal(s.money, 0);
+
+  const on = deserialize(serialize(s));
+  const off = deserialize(serialize(s));
+  for (let i = 1; i <= 600; i++) {
+    syncToReal(on, t0 + 1_000 + i * 1_000, { isOffline: false });
+  }
+  const repOff = syncToReal(off, t0 + 1_000 + 600_000, { isOffline: true });
+  assert.equal(repOff.offlineFrozenForLoss, false);
+  assert.equal(on.money, 522);
+  assert.equal(off.money, 522);
+  assert.equal(on.ammo.pistol1, 96);
+  assert.equal(off.ammo.pistol1, 96);
+  assert.equal(off.flags.firstAmmoTaskPaid, true);
+  // 重载再同步不重复发首奖
+  const reloaded = deserialize(serialize(off));
+  syncToReal(reloaded, t0 + 1_000 + 600_000, { isOffline: true });
+  assert.equal(reloaded.money, 522);
+
+  // 2) 移除 (1,1) 断开整线 -> 冻结且明确提示线路不通
+  const disc = newGame(t0);
+  disc.workshop.active = true;
+  disc.flags.firstAmmoTaskPaid = true;
+  disc.money = 100;
+  disc.materials = 0;
+  disc.workers = 1;
+  assert.equal(setPressAutomation(disc, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 24 }).ok, true);
+  assert.equal(removeWorkshopCell(disc, '1,1').ok, true);
+  const repDisc = syncToReal(disc, t0 + 10 * 60_000, { isOffline: true });
+  assert.equal(repDisc.offlineFrozenForLoss, true);
+  assert.equal(disc.money, 100);
+  assert.ok(repDisc.stopReasons.some((r) => r.includes('未连通')), `应提示未连通，实际=${repDisc.stopReasons.join(';')}`);
+
+  // 3) 装料台设为 0、加工台留 1 -> 冻结且明确提示装料台无人
+  const noLoader = newGame(t0);
+  noLoader.workshop.active = true;
+  noLoader.flags.firstAmmoTaskPaid = true;
+  noLoader.money = 100;
+  noLoader.materials = 0;
+  noLoader.workers = 1;
+  assert.equal(setPressAutomation(noLoader, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 24 }).ok, true);
+  assert.equal(setPressStaff(noLoader, '0,1', 0).ok, true);
+  const repNL = syncToReal(noLoader, t0 + 10 * 60_000, { isOffline: true });
+  assert.equal(repNL.offlineFrozenForLoss, true);
+  assert.equal(noLoader.money, 100);
+  assert.ok(repNL.stopReasons.some((r) => r.includes('装料台无人')), `应提示装料台无人，实际=${repNL.stopReasons.join(';')}`);
+});
+
+test('RC7-fix4 #23：抽调后回工坊点装料台「＋」必须准确派驻装料台（1/3）且加工台 0/3，重载保持且结束代工后自动复产', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.flags.firstAmmoTaskPaid = true;
+  s.money = 100;
+  s.materials = 20;
+  s.workers = 1;
+  assert.equal(act.toggleCaptainContract(s, true).ok, true);
+  advance(s, 100);
+  assert.equal(idleWorkers(s), 0);
+
+  // 区域图抽调 1 人 -> 待命 1
+  assert.equal(act.pullWorkerFromProduction(s).ok, true);
+  assert.equal(idleWorkers(s), 1);
+
+  // 回工坊点装料台「+」 -> 必须准确落到装料台 1/3、加工台 0/3
+  const res = adjustMachineStaff(s, '0,1', 1);
+  assert.equal(res.ok, true);
+  assert.ok(res.message?.includes('1/3'), `提示应为 1/3，实际=${res.message}`);
+  const snap1 = getWorkshopStaffSnapshot(s);
+  assert.equal(snap1.loaderStaff['0,1'], 1, '装料台实配必须为 1/3');
+  assert.equal(snap1.pressStaff['2,1'], 0, '加工台实配必须为 0/3');
+
+  // 重载后仍保持装料 1/3、加工 0/3
+  const reloaded = deserialize(serialize(s));
+  const snap2 = getWorkshopStaffSnapshot(reloaded);
+  assert.equal(snap2.loaderStaff['0,1'], 1, '重载后装料台实配仍须为 1/3');
+  assert.equal(snap2.pressStaff['2,1'], 0, '重载后加工台实配仍须为 0/3');
+
+  // 结束队长代工后，两台编制仍在，自动复产
+  assert.equal(act.toggleCaptainContract(reloaded, false).ok, true);
+  const rep60 = advance(reloaded, 60_000);
+  assert.ok(rep60.ammoProduced.pistol1 > 0, '结束代工后 60 秒必须自动复产');
+});
+
+test('RC7-fix4 组合矩阵对抗压测：离线防亏与真实模拟 100% 等价（零漏冻遣散、零误冻盈利）', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  const monies = [0, 4, 28, 100];
+  const mats = [0, 2];
+  const firstPaidOpts = [false, true];
+  const keeps = [0, 96];
+  const modes: Array<[boolean, boolean]> = [
+    [true, true],
+    [true, false],
+    [false, true],
+  ];
+
+  for (const money of monies) {
+    for (const mat of mats) {
+      for (const firstPaid of firstPaidOpts) {
+        for (const keep of keeps) {
+          for (const [autoBuy, autoSell] of modes) {
+            const base = newGame(t0);
+            base.workshop.active = true;
+            base.flags.firstAmmoTaskPaid = firstPaid;
+            base.money = money;
+            base.materials = mat;
+            base.workers = 1;
+            setPressAutomation(base, '2,1', { autoBuyMaterials: autoBuy, autoSellAmmo: autoSell, autoSellKeepRounds: keep });
+            syncToReal(base, t0 + 1_000, { isOffline: false });
+
+            const on = deserialize(serialize(base));
+            const off = deserialize(serialize(base));
+            const onRep = advance(on, 10 * 60_000);
+            const offRep = syncToReal(off, t0 + 1_000 + 10 * 60_000, { isOffline: true });
+
+            if (onRep.debtAdded > 0 || onRep.dismissedIdle + onRep.dismissedProduction > 0) {
+              assert.equal(
+                offRep.offlineFrozenForLoss,
+                true,
+                `欠薪/遣散组合必须冻结: money=${money},mat=${mat},firstPaid=${firstPaid},keep=${keep},buy=${autoBuy},sell=${autoSell}`,
+              );
+              assert.equal(off.workers, base.workers);
+              assert.equal(off.money, base.money);
+            } else if (!offRep.offlineFrozenForLoss) {
+              assert.equal(off.money, on.money);
+              assert.equal(off.ammo.pistol1, on.ammo.pistol1);
+              assert.equal(off.workers, on.workers);
+              assert.equal(off.wageDebt, 0);
+            }
+          }
+        }
+      }
+    }
+  }
 });

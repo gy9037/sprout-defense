@@ -93,6 +93,8 @@ export interface WorkshopGridState {
   autoSellKeepRounds: number;
   /** RC7-fix3 #23：从产线抽调到待命、暂不自动回填工坊的雇佣人数（不修改任何机台编制，出征或手动增员时自动释放） */
   reservedIdleWorkers?: number;
+  /** RC7-fix4 #23：玩家手动点击「+」指定的优先获配机台顺序（确保抽调后手动给装料台加人准确落到目标机台，重载持久） */
+  staffPriority?: string[];
 }
 
 export function cellId(x: number, y: number): string {
@@ -687,15 +689,15 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
 
   let remaining = Math.max(0, availablePersons - reservedIdle);
   let totalStaffAssigned = 0;
+  let coreLoaderBonusUsed = false;
 
-  // 1. 先为加工台分配人力（保证首台加工台优先获得免费核心技师）
-  for (const id of validPresses) {
+  const allocPress = (id: string) => {
     const cell = s.workshop.layout[id];
     const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
     if (desired === 0) {
       pressStaff[id] = 0;
       pausedPressIds.push(id);
-      continue;
+      return;
     }
     const alloc = Math.min(desired, remaining);
     pressStaff[id] = alloc;
@@ -706,19 +708,15 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     } else {
       understaffedPressIds.push(id);
     }
-  }
+  };
 
-  // 2. 为装料台分配人力：
-  // 核心技师在岗时可兼顾首台装料台的基础 1 人槽位（保障新档 0 雇佣工完成 A01 首批）；
-  // 首台装料台升至 2~3 人，或铺设第 2+ 台装料台时，需从剩余人力池调配。
-  let coreLoaderBonusUsed = false;
-  for (const id of diagnosis.connectedLoaderIds) {
+  const allocLoader = (id: string) => {
     const cell = s.workshop.layout[id];
     const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
     if (desired === 0) {
       loaderStaff[id] = 0;
       pausedLoaderIds.push(id);
-      continue;
+      return;
     }
     let alloc = 0;
     if (coreFreeAvailable && !coreLoaderBonusUsed) {
@@ -742,6 +740,35 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     } else {
       understaffedLoaderIds.push(id);
     }
+  };
+
+  // 0. 优先满足玩家手动点击「+」指定的连通机台（确保点谁加人就准确落到谁头上，重载一致）
+  const handledPress = new Set<string>();
+  const handledLoader = new Set<string>();
+  const validPressSet = new Set(validPresses);
+  const connectedLoaderSet = new Set(diagnosis.connectedLoaderIds);
+  if (Array.isArray(s.workshop.staffPriority)) {
+    for (const id of s.workshop.staffPriority) {
+      if (validPressSet.has(id) && !handledPress.has(id)) {
+        handledPress.add(id);
+        allocPress(id);
+      } else if (connectedLoaderSet.has(id) && !handledLoader.has(id)) {
+        handledLoader.add(id);
+        allocLoader(id);
+      }
+    }
+  }
+
+  // 1. 先为其余加工台分配人力（保证首台加工台优先获得免费核心技师）
+  for (const id of validPresses) {
+    if (handledPress.has(id)) continue;
+    allocPress(id);
+  }
+
+  // 2. 为其余装料台分配人力
+  for (const id of diagnosis.connectedLoaderIds) {
+    if (handledLoader.has(id)) continue;
+    allocLoader(id);
   }
 
   const coreInWorkshop = coreFreeAvailable && (totalStaffAssigned > 0 || coreLoaderBonusUsed);
@@ -1623,15 +1650,27 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
   if (releaseReserved > 0 && ws.reservedIdleWorkers) {
     ws.reservedIdleWorkers = Math.max(0, Math.floor(ws.reservedIdleWorkers) - releaseReserved);
   }
+  // 维护玩家手动优先分配顺序：增员置顶，清零移出
+  const prevPrio = Array.isArray(ws.staffPriority) ? ws.staffPriority.filter((x) => x !== id) : [];
+  if (desired > curEffective) {
+    ws.staffPriority = [id, ...prevPrio];
+  } else if (desired === 0) {
+    ws.staffPriority = prevPrio;
+  }
   syncWorkshopStaffToBaseLine(s);
-  const mult = pressSpeedMultiplier(desired);
+  const afterSnap = getWorkshopStaffSnapshot(s);
+  const actualAfter =
+    cell.type === 'loader'
+      ? (afterSnap.loaderStaff[id] ?? desired)
+      : (afterSnap.pressStaff[id] ?? desired);
+  const mult = pressSpeedMultiplier(Math.max(1, actualAfter));
   const name = WORKSHOP_TILE_META[cell.type].name;
   return {
     ok: true,
     message:
-      desired === 0
+      actualAfter === 0
         ? `该${name}已设为 0 人停机待命`
-        : `该${name}已派驻 ${desired}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
+        : `该${name}已派驻 ${actualAfter}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
   };
 }
 
