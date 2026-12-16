@@ -1,10 +1,10 @@
-import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
+import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS, RECIPES, type RecipeId } from './config.ts';
 import { evaluateOfflineProfitability } from './preview.ts';
 import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
+import { getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -79,6 +79,7 @@ function stepResourcePoints(s: GameState, report: Report): void {
       if (rp.yieldMoneyPerMin > 0) {
         s.money += rp.yieldMoneyPerMin;
         report.income += rp.yieldMoneyPerMin;
+        report.resourceMoneyGained += rp.yieldMoneyPerMin;
       }
       const parts: string[] = [];
       if (rp.yieldMaterialsPerMin > 0) parts.push(`+${rp.yieldMaterialsPerMin} 份子弹原料`);
@@ -92,9 +93,77 @@ function stepResourcePoints(s: GameState, report: Report): void {
  * 推进游戏时钟。在线与离线共用。
  * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段/加工台完成中最早者。
  */
+function recordCashLedgerDelta(
+  s: GameState,
+  deltaIncome: number,
+  deltaAutoBuy: number,
+  deltaWages: number,
+): void {
+  if (!Array.isArray(s.recentCashLedger)) s.recentCashLedger = [];
+  if (deltaIncome > 0 || deltaAutoBuy > 0 || deltaWages > 0) {
+    const last = s.recentCashLedger[s.recentCashLedger.length - 1];
+    if (last && last.clockMs === s.clockMs) {
+      last.income += deltaIncome;
+      last.autoBuy += deltaAutoBuy;
+      last.wages += deltaWages;
+    } else {
+      s.recentCashLedger.push({
+        clockMs: s.clockMs,
+        income: deltaIncome,
+        autoBuy: deltaAutoBuy,
+        wages: deltaWages,
+      });
+    }
+  }
+  const cutoff = s.clockMs - MINUTE_MS;
+  while (s.recentCashLedger.length > 0 && (s.recentCashLedger[0]!.clockMs < cutoff || (cutoff > 0 && s.recentCashLedger[0]!.clockMs === cutoff))) {
+    s.recentCashLedger.shift();
+  }
+}
+
+export interface RecentCashSummary {
+  windowMs: number;
+  income: number;
+  autoBuy: number;
+  wages: number;
+  net: number;
+}
+
+/** RC7-fix2 #22：统计近 60 秒滚动窗口内的真实经营现金流水（收入 − 采购 − 实付工资，不含未售库存估值） */
+export function summarizeRecentCashflow(s: GameState, windowMs = MINUTE_MS): RecentCashSummary {
+  const ledger = Array.isArray(s.recentCashLedger) ? s.recentCashLedger : [];
+  const cutoff = s.clockMs - windowMs;
+  let income = 0;
+  let autoBuy = 0;
+  let wages = 0;
+  for (const e of ledger) {
+    if ((e.clockMs > cutoff || (cutoff === 0 && e.clockMs === 0)) && e.clockMs <= s.clockMs) {
+      income += e.income;
+      autoBuy += e.autoBuy;
+      wages += e.wages;
+    }
+  }
+  return {
+    windowMs: Math.min(windowMs, s.clockMs),
+    income,
+    autoBuy,
+    wages,
+    net: income - autoBuy - wages,
+  };
+}
+
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
+  if (report.elapsedMs === 0) {
+    report.startMoney = s.money;
+    report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  }
   let remaining = Math.max(0, Math.floor(ms));
+  const i0 = report.income;
+  const b0 = report.autoSpentMoney;
+  const w0 = report.wagesPaid;
   settle(s, report);
+  recordCashLedgerDelta(s, report.income - i0, report.autoSpentMoney - b0, report.wagesPaid - w0);
+
   while (remaining > 0) {
     const speeds = speedSnapshot(s);
     let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
@@ -108,6 +177,12 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
     }
 
+    const prevInc = report.income;
+    const prevBuy = report.autoSpentMoney;
+    const prevWage = report.wagesPaid;
+
+    // RC7-fix1 #21：按实际事件时刻推进 lastRealMs，确保跨自然日自动卖弹按真实成交日结算阶梯价
+    s.lastRealMs += dt;
     if (s.workshop.active) {
       stepWorkshopGrid(s, dt, report);
     } else {
@@ -126,7 +201,15 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       payWages(s, report);
       settle(s, report);
     }
+    recordCashLedgerDelta(
+      s,
+      report.income - prevInc,
+      report.autoSpentMoney - prevBuy,
+      report.wagesPaid - prevWage,
+    );
   }
+  report.endMoney = s.money;
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
   return report;
 }
 
@@ -139,23 +222,32 @@ export function syncToReal(
   nowRealMs: number,
   options?: { isOffline?: boolean },
 ): Report {
-  const gap = nowRealMs - s.lastRealMs;
+  const startRealMs = s.lastRealMs;
+  const gap = nowRealMs - startRealMs;
   if (gap <= 0) return emptyReport();
   const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
-  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, nowRealMs) : null;
-  s.lastRealMs = nowRealMs;
+  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, startRealMs) : null;
   const report = emptyReport();
   report.rawGapMs = gap;
   report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+  report.startMoney = s.money;
+  report.endMoney = s.money;
+  report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
 
-  // RC3 离线亏损冻结保护：离线前处于净亏损状态（预计收益 < 总工资）则 0 收益 0 扣薪，保持状态不变
+  // RC3/RC7-fix1 离线亏损冻结保护：离线前处于净亏损/现金流亏损状态则 0 收益 0 扣薪，保持状态不变
   if (prof?.isLoss) {
+    s.lastRealMs = nowRealMs;
     report.offlineFrozenForLoss = true;
+    if (prof.stopReason) report.stopReasons.push(prof.stopReason);
     report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
     return report;
   }
 
+  // 逐事件推进（advance 内部同步推进 s.lastRealMs 精确处理跨午夜），结束后封顶对齐 nowRealMs 保证幂等
   advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  s.lastRealMs = nowRealMs;
+
   if (!s.workshop.active) {
     for (const line of s.lines) {
       if (!line.active) continue;
@@ -164,6 +256,31 @@ export function syncToReal(
       if (block === 'no-material') report.stopReasons.push(`${label}：缺料停开新批`);
       else if (block === 'no-staff') report.stopReasons.push(`${label}：无人停工`);
       else if (block === 'no-recipe') report.stopReasons.push(`${label}：未选配方`);
+    }
+  } else {
+    const snap = getWorkshopStaffSnapshot(s);
+    if (snap.diagnosis.connectedPressIds.length === 0) {
+      report.stopReasons.push('工坊：未连通完整流水线，停产');
+    } else if (snap.runningLoaderIds.length === 0 || snap.runningPressIds.length === 0) {
+      report.stopReasons.push('工坊：装料台或加工台无人值守，停产');
+    } else {
+      let missingNoAuto = false;
+      let missingNoMoney = false;
+      for (const pid of snap.runningPressIds) {
+        const pc = s.workshop.layout[pid];
+        if (!pc || pc.type !== 'press') continue;
+        const rec: RecipeId = pc.recipe ?? 'pistol1';
+        if (!s.learned[rec]) continue;
+        const need = RECIPES[rec].materialsPerBatch;
+        const hasWork = Boolean(pc.inProgress) || (pc.inputBuffer ?? 0) > 0;
+        if (!hasWork && s.materials < need) {
+          const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+          if (!allowBuy) missingNoAuto = true;
+          else if (s.money < (need - s.materials) * ECONOMY.materialPrice) missingNoMoney = true;
+        }
+      }
+      if (missingNoAuto) report.stopReasons.push('工坊：缺原料且未开自动买料，停开新批');
+      if (missingNoMoney) report.stopReasons.push('工坊：缺原料且金币不足，无法自动买料');
     }
   }
   return report;
@@ -176,6 +293,7 @@ function stepContract(s: GameState, dt: number, report: Report): void {
     s.contractProgressMs -= ECONOMY.contractMs;
     s.money += ECONOMY.contractPay;
     report.income += ECONOMY.contractPay;
+    report.contractIncome += ECONOMY.contractPay;
     report.contractsCompleted += 1;
   }
 }

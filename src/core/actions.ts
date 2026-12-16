@@ -3,7 +3,7 @@ import { apprenticeLinesAllowed, apprenticeLinesOpen, settleLine } from './produ
 import { sellAmmoBatches } from './market.ts';
 import { emptyReport } from './report.ts';
 import { idleWorkers, makeLine, type GameState, type Line } from './state.ts';
-import { syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
+import { getWorkshopStaffSnapshot, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
 import { findTile } from './world.ts';
 
 export * from './workbench.ts';
@@ -219,6 +219,49 @@ export function toggleCaptainContract(s: GameState, enable: boolean): Result {
 
 /** 从产线上快速抽调 1 名普通队员转为待命（便于区域图出征时就地补人） */
 export function pullWorkerFromProduction(s: GameState): Result {
+  if (s.workshop.active) {
+    syncWorkshopStaffToBaseLine(s);
+    const beforeIdle = idleWorkers(s);
+    const base = s.lines.find((l) => l.id === 'base');
+    if (!base || base.staff <= 0) {
+      return fail('工坊内没有可抽调的雇佣工（免费核心技师不可出征）');
+    }
+    // RC7-fix2 #23：先将所有「空缺/超额编制的机台（staff > 实际分配人数）」收敛到实际在岗人数，
+    // 避免队长代加工或空缺机台在抽调 1 人后把唯一雇工自动重分配到另一台设备导致待命仍为 0
+    const snap = getWorkshopStaffSnapshot(s);
+    for (const [cid, cell] of Object.entries(s.workshop.layout)) {
+      if (cell.type === 'press') {
+        const actual = snap.pressStaff[cid] ?? 0;
+        if ((cell.staff ?? 0) > actual) cell.staff = actual;
+      } else if (cell.type === 'loader') {
+        const actual = snap.loaderStaff[cid] ?? 0;
+        if ((cell.staff ?? 0) > actual) cell.staff = actual;
+      }
+    }
+    // 再从实际在岗机台中抽调 1 人（优先多人在岗机台，避免整台停机；其次加工台→装料台）
+    const candidates = Object.entries(s.workshop.layout)
+      .filter(([, c]) => (c.type === 'press' || c.type === 'loader') && (c.staff ?? 0) > 0)
+      .sort((a, b) => {
+        const sa = a[1].staff ?? 0;
+        const sb = b[1].staff ?? 0;
+        const multiDiff = (sb > 1 ? 1 : 0) - (sa > 1 ? 1 : 0);
+        if (multiDiff !== 0) return multiDiff;
+        if (sb !== sa) return sb - sa;
+        const typeDiff = (b[1].type === 'press' ? 1 : 0) - (a[1].type === 'press' ? 1 : 0);
+        if (typeDiff !== 0) return typeDiff;
+        return a[0].localeCompare(b[0]);
+      });
+    if (candidates.length === 0) {
+      return fail('工坊内没有可抽调的雇佣工（免费核心技师不可出征）');
+    }
+    const [, cell] = candidates[0]!;
+    cell.staff = Math.max(0, (cell.staff ?? 1) - 1);
+    syncWorkshopStaffToBaseLine(s);
+    if (idleWorkers(s) <= beforeIdle) {
+      return fail('工坊内没有可净抽调的雇佣工（免费核心技师不可出征）');
+    }
+    return ok;
+  }
   for (let i = s.lines.length - 1; i >= 0; i--) {
     const line = s.lines[i]!;
     if (line.staff > 0) {

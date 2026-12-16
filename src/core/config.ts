@@ -176,8 +176,11 @@ export const BATTLE = {
     pistol: { range: 5.5, intervalMs: 900, damage: 22 },
     ak47: { range: 7.2, intervalMs: 650, damage: 34 },
   },
+  /** RC7 #24：提升近战变异怪基础血量至 130，并引入静止/移动开火命中率 */
+  hitChanceStationary: 1.0,
+  hitChanceMoving: 0.55,
   mutant: {
-    maxHp: 85,
+    maxHp: 130,
     speed: 2.15,
     range: 1.15,
     intervalMs: 1000,
