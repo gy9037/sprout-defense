@@ -1,5 +1,5 @@
 import { RECIPES, WEAPONS, type RecipeId, type WeaponId } from './config.ts';
-import type { GameState, SquadMemberLoadout } from './state.ts';
+import { idleWorkers, type GameState, type SquadMemberLoadout } from './state.ts';
 
 export const MAG_ROUNDS = 12;
 export const MAX_MAGS = 10;
@@ -127,4 +127,120 @@ export function buildSquadFromPresetCounts(
     }
   }
   return squad;
+}
+
+export interface DispatchShortageItem {
+  kind: 'worker' | 'pistol' | 'ak47' | 'pistol1' | 'rifle1';
+  label: string;
+  have: number;
+  used: number;
+  needNext: number;
+  missing: number;
+}
+
+export interface DispatchAddCheck {
+  canAdd: boolean;
+  currentSelectedWorkers: number;
+  idleCount: number;
+  remainingIdle: number;
+  shortages: DispatchShortageItem[];
+  reasonText: string;
+}
+
+/**
+ * RC7 #23：综合当前所有已选出征方案，精确计算再给 presetId 加 1 人是否可行及全部同时缺失项。
+ * 绝不遗漏多方案共享武器/弹药或待命人力不足的情况。
+ */
+export function evaluateDispatchAddShortage(
+  s: GameState,
+  counts: Record<string, number>,
+  presetId: string,
+): DispatchAddCheck {
+  const preset = s.loadoutPresets.find((p) => p.id === presetId);
+  const idleCount = idleWorkers(s);
+  let usedWorkers = 0;
+  const usedWeapons: Record<WeaponId, number> = { pistol: 0, ak47: 0 };
+  const usedAmmo: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+
+  for (const p of s.loadoutPresets) {
+    const n = Math.max(0, Math.floor(counts[p.id] ?? 0));
+    if (n <= 0) continue;
+    usedWorkers += n;
+    usedWeapons[p.weapon] += n;
+    usedAmmo[WEAPONS[p.weapon].ammoRecipe] += n * p.ammo;
+  }
+
+  if (!preset) {
+    return {
+      canAdd: false,
+      currentSelectedWorkers: usedWorkers,
+      idleCount,
+      remainingIdle: Math.max(0, idleCount - usedWorkers),
+      shortages: [],
+      reasonText: '未找到该装备方案',
+    };
+  }
+
+  const nextWorkers = usedWorkers + 1;
+  const wId = preset.weapon;
+  const aId = WEAPONS[wId].ammoRecipe;
+  const nextWeapon = usedWeapons[wId] + 1;
+  const nextAmmo = usedAmmo[aId] + preset.ammo;
+
+  const weaponStock = wId === 'ak47' ? s.rifles : s.pistols;
+  const ammoStock = s.ammo[aId];
+  const shortages: DispatchShortageItem[] = [];
+  const parts: string[] = [];
+
+  if (nextWorkers > idleCount) {
+    const missing = nextWorkers - idleCount;
+    shortages.push({
+      kind: 'worker',
+      label: '待命雇佣工',
+      have: idleCount,
+      used: usedWorkers,
+      needNext: nextWorkers,
+      missing,
+    });
+    parts.push(`待命人力 ${usedWorkers}/${idleCount} 已分配，再加 1 人还缺 ${missing} 名待命雇佣工`);
+  }
+
+  if (nextWeapon > weaponStock) {
+    const missing = nextWeapon - weaponStock;
+    const wName = WEAPONS[wId].name;
+    shortages.push({
+      kind: wId,
+      label: wName,
+      have: weaponStock,
+      used: usedWeapons[wId],
+      needNext: nextWeapon,
+      missing,
+    });
+    parts.push(`${wName} ${usedWeapons[wId]}/${weaponStock} 把已分配，再加 1 人还缺 ${missing} 把${wName}`);
+  }
+
+  if (nextAmmo > ammoStock) {
+    const missing = nextAmmo - ammoStock;
+    const aName = RECIPES[aId].name;
+    shortages.push({
+      kind: aId,
+      label: aName,
+      have: ammoStock,
+      used: usedAmmo[aId],
+      needNext: nextAmmo,
+      missing,
+    });
+    parts.push(`${aName} ${usedAmmo[aId]}/${ammoStock} 发已分配，再加 1 人还缺 ${missing} 发`);
+  }
+
+  const canAdd = shortages.length === 0;
+  const prefix = usedWorkers > 0 ? `当前 ${usedWorkers} 人可出征 · ` : '';
+  return {
+    canAdd,
+    currentSelectedWorkers: usedWorkers,
+    idleCount,
+    remainingIdle: Math.max(0, idleCount - usedWorkers),
+    shortages,
+    reasonText: canAdd ? '' : `${prefix}${parts.join('；')}`,
+  };
 }

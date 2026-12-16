@@ -64,6 +64,15 @@ export function deserialize(raw: string): GameState {
                   ...c,
                   staff: c.staff === undefined ? 1 : c.staff,
                   inputBuffer: Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(c.inputBuffer ?? 0))),
+                  // RC7 #22：兼容 07733ad 老存档，单台缺省字段一次性继承旧全局自动化配置
+                  autoBuyMaterials:
+                    c.autoBuyMaterials !== undefined ? Boolean(c.autoBuyMaterials) : Boolean(rawWs.autoBuyMaterials),
+                  autoSellAmmo:
+                    c.autoSellAmmo !== undefined ? Boolean(c.autoSellAmmo) : Boolean(rawWs.autoSellAmmo),
+                  autoSellKeepRounds: Math.max(
+                    0,
+                    Math.floor(c.autoSellKeepRounds ?? rawWs.autoSellKeepRounds ?? 24),
+                  ),
                 },
               ];
             }

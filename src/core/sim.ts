@@ -79,6 +79,7 @@ function stepResourcePoints(s: GameState, report: Report): void {
       if (rp.yieldMoneyPerMin > 0) {
         s.money += rp.yieldMoneyPerMin;
         report.income += rp.yieldMoneyPerMin;
+        report.resourceMoneyGained += rp.yieldMoneyPerMin;
       }
       const parts: string[] = [];
       if (rp.yieldMaterialsPerMin > 0) parts.push(`+${rp.yieldMaterialsPerMin} 份子弹原料`);
@@ -93,6 +94,10 @@ function stepResourcePoints(s: GameState, report: Report): void {
  * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段/加工台完成中最早者。
  */
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
+  if (report.elapsedMs === 0) {
+    report.startMoney = s.money;
+    report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  }
   let remaining = Math.max(0, Math.floor(ms));
   settle(s, report);
   while (remaining > 0) {
@@ -127,6 +132,8 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       settle(s, report);
     }
   }
+  report.endMoney = s.money;
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
   return report;
 }
 
@@ -147,6 +154,10 @@ export function syncToReal(
   const report = emptyReport();
   report.rawGapMs = gap;
   report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+  report.startMoney = s.money;
+  report.endMoney = s.money;
+  report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
 
   // RC3 离线亏损冻结保护：离线前处于净亏损状态（预计收益 < 总工资）则 0 收益 0 扣薪，保持状态不变
   if (prof?.isLoss) {
@@ -176,6 +187,7 @@ function stepContract(s: GameState, dt: number, report: Report): void {
     s.contractProgressMs -= ECONOMY.contractMs;
     s.money += ECONOMY.contractPay;
     report.income += ECONOMY.contractPay;
+    report.contractIncome += ECONOMY.contractPay;
     report.contractsCompleted += 1;
   }
 }

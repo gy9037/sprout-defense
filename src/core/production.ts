@@ -157,6 +157,7 @@ export function resolveLine(s: GameState, line: Line, report: Report): void {
           if (sold.ok) {
             report.income += sold.revenue;
             report.autoSoldBatches[b.recipe] += sold.batchesSold;
+            report.autoSoldRounds[b.recipe] += sold.batchesSold * RECIPES[b.recipe].roundsPerBatch;
             report.autoSoldIncome += sold.revenue;
           }
         }
@@ -182,6 +183,7 @@ function completeBatch(s: GameState, recipe: RecipeId, report: Report): void {
     s.flags.firstAmmoTaskPaid = true;
     s.money += ECONOMY.firstAmmoTaskReward;
     report.income += ECONOMY.firstAmmoTaskReward;
+    report.taskRewardIncome += ECONOMY.firstAmmoTaskReward;
     report.events.push('首次制弹任务完成：+40 金');
   }
 }
