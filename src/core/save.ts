@@ -4,7 +4,7 @@ import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
 import { localDayKey } from './market.ts';
-import { createDefaultWorkshopGrid } from './workshopGrid.ts';
+import { PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, createDefaultWorkshopGrid } from './workshopGrid.ts';
 import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
@@ -41,17 +41,39 @@ export function deserialize(raw: string): GameState {
 
   const defaultWs = createDefaultWorkshopGrid(false);
   const workshop = data.workshop
-    ? {
-        ...defaultWs,
-        ...data.workshop,
-        layout: Object.fromEntries(
-          Object.entries(data.workshop.layout ?? defaultWs.layout).map(([k, c]) => [
-            k,
-            c.type === 'press' && c.staff === undefined ? { ...c, staff: 1 } : c,
-          ]),
-        ),
-        history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
-      }
+    ? (() => {
+        const rawLayout = data.workshop.layout ?? defaultWs.layout;
+        const hasLoader = Object.values(rawLayout).some((c) => c && c.type === 'loader');
+        // 仅当 schemaVersion !== 2 且布局中无 loader（RC4/RC5 老存档）时迁为默认两工序布局；
+        // PR #14 预览档（缺 schemaVersion 但已有 loader）与 schemaVersion === 2 存档（即使清空全部 loader）均严格保留原布局。
+        const needsSchemaV2Migration =
+          data.workshop.schemaVersion !== WORKSHOP_SCHEMA_VERSION && !hasLoader;
+        const srcLayout = needsSchemaV2Migration ? defaultWs.layout : rawLayout;
+        return {
+          ...defaultWs,
+          ...data.workshop,
+          schemaVersion: WORKSHOP_SCHEMA_VERSION,
+          layout: Object.fromEntries(
+            Object.entries(srcLayout).map(([k, c]) => {
+              if (c.type === 'press') {
+                return [
+                  k,
+                  {
+                    ...c,
+                    staff: c.staff === undefined ? 1 : c.staff,
+                    inputBuffer: Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(c.inputBuffer ?? 0))),
+                  },
+                ];
+              }
+              if (c.type === 'loader') {
+                return [k, c.staff === undefined ? { ...c, staff: 1 } : c];
+              }
+              return [k, c];
+            }),
+          ),
+          history: Array.isArray(data.workshop.history) ? data.workshop.history : [],
+        };
+      })()
     : defaultWs;
 
   return {

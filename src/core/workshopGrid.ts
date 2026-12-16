@@ -10,20 +10,29 @@ import { speedFactor } from './production.ts';
 import type { Report } from './report.ts';
 import type { GameState } from './state.ts';
 
-export type WorkshopTileType = 'belt' | 'splitter' | 'source' | 'press' | 'bin';
+export type WorkshopTileType = 'belt' | 'splitter' | 'source' | 'loader' | 'press' | 'bin';
 /** 0: 东 →, 1: 南 ↓, 2: 西 ←, 3: 北 ↑ */
 export type Dir = 0 | 1 | 2 | 3;
 
 export const DIR_ARROWS: readonly string[] = ['→', '↓', '←', '↑'];
 export const DIR_NAMES: readonly string[] = ['东', '南', '西', '北'];
 export const PRESS_MAX_STAFF = 3;
-/** 单台加工台 0/1/2/3 人运转速度倍率（0 人停机待命，1 人 1.0×，2 人 1.6×，3 人 2.2×） */
+/** 单台装料台/加工台 0/1/2/3 人运转速度倍率（0 人停机待命，1 人 1.0×，2 人 1.6×，3 人 2.2×） */
 export const PRESS_STAFF_MULTIPLIERS: readonly number[] = [0, 1.0, 1.6, 2.2];
+/** 装料台基础耗时（3 秒/批） */
+export const LOADER_BASE_MS = 3000;
+/** RC6 工坊存档架构版本（2 = 含装料台两工序，用于精准区分 RC4/RC5 老存档与玩家主动拆除装料台） */
+export const WORKSHOP_SCHEMA_VERSION = 2;
+/** 单台加工台待加工半成品药筒缓冲上限（严格 ≤ 2 批） */
+export const PRESS_BUFFER_CAP = 2;
+/** 兼容别名 */
+export const SEMI_BUFFER_CAP_PER_PRESS = PRESS_BUFFER_CAP;
 
 export function pressSpeedMultiplier(staff: number): number {
   const n = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(staff)));
   return PRESS_STAFF_MULTIPLIERS[n] ?? 0;
 }
+
 export const DIR_DELTAS: readonly [number, number][] = [
   [1, 0],
   [0, 1],
@@ -38,7 +47,8 @@ export const WORKSHOP_TILE_META: Record<
   belt: { name: '输送带', detail: '沿箭头送至相邻一格', cap: 40 },
   splitter: { name: '分流器', detail: '1 进最多 3 出，自动均衡分流（支持 1:2 / 1:3）', cap: 6 },
   source: { name: '原料架', detail: '向箭头方向持续供料（同仓共用）', cap: 4 },
-  press: { name: '加工台', detail: '接料后按所选配方加工并向箭头出料（可派驻 1~3 人加速）', cap: 8 },
+  loader: { name: '装料台', detail: '3s/批装配药筒，须接在原料架与加工台之间（可派驻 1~3 人加速）', cap: 6 },
+  press: { name: '加工台', detail: '接半成品按所选配方压制成品弹药（可派驻 1~3 人加速）', cap: 8 },
   bin: { name: '收货箱', detail: '接收输送带送来的全部成品入仓（同仓共用）', cap: 4 },
 };
 
@@ -47,16 +57,26 @@ export interface WorkshopCell {
   dir: Dir;
   /** 仅 press 使用：单台独立配方（未解锁步枪弹前仅可选 pistol1） */
   recipe?: RecipeId;
-  /** 仅 press 运行态使用：是否已领料正在加工本批 */
+  /** 仅 press 使用：本台独立半成品输入缓冲（0..PRESS_BUFFER_CAP，严格按连通可达性隔离） */
+  inputBuffer?: number;
+  /** 仅 loader / press 运行态使用：是否正在推进本批 */
   inProgress?: boolean;
-  /** 仅 press 使用：目标派驻人数（0~3；0=停机待命，1=1.0×，2=1.6×，3=2.2×） */
+  /** 仅 loader / press 运行态使用：当前在制批次锁定的配方（搬移或存档重载时完整保留） */
+  inProgressRecipe?: RecipeId;
+  /** 仅 loader 使用：本次在制批次预留的目标加工台格 ID（防止多装料台超额启批） */
+  targetPressId?: string;
+  /** 仅 loader 使用：已装完但因下游全满而挂起待交货的半成品配方（不吞料、不超塞） */
+  pendingDeliveryRecipe?: RecipeId | null;
+  /** 仅 loader / press 使用：目标派驻人数（0~3；0=停机待命，1=1.0×，2=1.6×，3=2.2×） */
   staff?: number;
-  /** 仅 press 运行态使用：本批已推进毫秒数 */
+  /** 仅 loader / press 运行态使用：本批已推进毫秒数 */
   progressMs?: number;
 }
 
 export interface WorkshopGridState {
-  /** 是否由 RC4 网格工坊驱动生产（为保持旧单测零回归，newGame 默认 false，玩家端与 RC4 激活为 true） */
+  /** 工坊布局架构版本（2 = RC6 两工序，显式标识以防止误迁移玩家手铺布局） */
+  schemaVersion: number;
+  /** 是否由网格工坊驱动生产（为保持旧单测零回归，newGame 默认 false，玩家端与 RC4+ 激活为 true） */
   active: boolean;
   cols: number;
   rows: number;
@@ -97,16 +117,23 @@ export function gridCapForLevel(level: number): { cols: number; rows: number; la
   return WORKSHOP_GRID_BY_LEVEL[idx]!;
 }
 
-/** 创建默认 6×4 入门已连通工坊布局（A2 原料架 → B2 输送带 → C2 加工台(手枪弹) → D2 输送带 → E2 收货箱） */
+/**
+ * 创建默认 6×4 两工序入门连通工坊布局：
+ * (0,3) 原料架↑ → (0,2) 输送带↑ → (0,1) 装料台→ → (1,1) 输送带→ → (2,1) 加工台(手枪弹)→ → (3,1) 输送带→ → (4,1) 收货箱
+ * 上方第 0 行留空，玩家可直接在 (1,1) 替换为分流器快速扩建 1 装料 : 2 加工平衡线。
+ */
 export function createDefaultWorkshopGrid(active = false): WorkshopGridState {
   return {
+    schemaVersion: WORKSHOP_SCHEMA_VERSION,
     active,
     cols: 6,
     rows: 4,
     layout: {
-      '0,1': { type: 'source', dir: 0 },
+      '0,3': { type: 'source', dir: 3 },
+      '0,2': { type: 'belt', dir: 3 },
+      '0,1': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
       '1,1': { type: 'belt', dir: 0 },
-      '2,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inProgress: false, progressMs: 0 },
+      '2,1': { type: 'press', dir: 0, recipe: 'pistol1', inputBuffer: 0, staff: 1, inProgress: false, progressMs: 0 },
       '3,1': { type: 'belt', dir: 0 },
       '4,1': { type: 'bin', dir: 0 },
     },
@@ -146,24 +173,43 @@ export function outgoingDirs(ws: WorkshopGridState, id: string): Dir[] {
     ((cell.dir + 1) % 4) as Dir,
     ((cell.dir + 3) % 4) as Dir,
   ];
-  // 若背向以外有有效下游则按顺序输出；确保不回流到背向输入口
   return candidates.filter((d) => {
     if (d === backDir) return false;
     const nxt = nextCellId(id, d);
     if (!inBounds(ws, nxt)) return false;
     const target = ws.layout[nxt];
     if (!target || target.type === 'source') return false;
-    // 防止紧邻反向输送带直接互顶死循环
     if (target.type === 'belt' && target.dir === ((d + 2) % 4)) return false;
     return true;
   });
 }
 
+export type BalanceStatus = 'balanced' | 'jammed' | 'starved' | 'idle';
+
+export interface SubnetworkBalance {
+  loaderIds: string[];
+  pressIds: string[];
+  /** 装料端名义总供给（批/分） */
+  loaderRatePerMin: number;
+  /** 加工端名义总消耗（批/分） */
+  pressDemandPerMin: number;
+  /** 装料端受下游节流后的实际运转比例（0..1） */
+  loaderRatio: number;
+  /** 加工端受上游半成品限制后的实际运转比例（0..1） */
+  pressRatio: number;
+  status: BalanceStatus;
+  hint: string;
+}
+
 export interface WorkshopDiagnosis {
-  /** 已完整接通（原料架→带/分流器→加工台→带/分流器→收货箱）的加工台坐标列表 */
+  /** 已接通完整链路（原料架→装料台→加工台→收货箱）的装料台坐标列表 */
+  connectedLoaderIds: string[];
+  /** 已接通完整链路（原料架→装料台→加工台→收货箱）的加工台坐标列表 */
   connectedPressIds: string[];
-  /** 每个已连通加工台的一条完整展示路径（用于包裹沿带移动动效） */
+  /** 每个已连通加工台的一条完整展示路径（原料架→…→装料台→…→加工台→…→收货箱） */
   pressPaths: Record<string, string[]>;
+  /** 装料台 → 可达加工台映射（用于计算各连通子网的真实配比与瓶颈） */
+  loaderToPresses: Record<string, string[]>;
   /** 参与已连通流路的所有格子（用于显示绿色接缝接头） */
   connectedCells: Set<string>;
   /** 各分流器的有效分流出口数（例如 2 表示 1:2 分流） */
@@ -175,19 +221,30 @@ export interface WorkshopDiagnosis {
   hint: string;
 }
 
+function sortCellIds(ids: Iterable<string>): string[] {
+  return [...ids].sort((a, b) => {
+    const [ax, ay] = parseCellId(a);
+    const [bx, by] = parseCellId(b);
+    return ay - by || ax - bx;
+  });
+}
+
 /**
- * 实时流路诊断（支持普通单线、分流器 1:2 / 1:3 并行支路与多线合流入箱）：
- * - 每段 source→press 与 press→bin 均须经过至少 1 格输送带或分流器。
+ * 实时两工序流路诊断（支持分流器 1:2 / 1:3 与多线合流）：
+ * 原料架(source) → [带/分流] → 装料台(loader) → [带/分流] → 加工台(press) → [带/分流] → 收货箱(bin)
  */
 export function diagnoseWorkshopGrid(ws: WorkshopGridState): WorkshopDiagnosis {
-  const sources = Object.entries(ws.layout)
-    .filter(([, c]) => c.type === 'source')
-    .map(([id]) => id)
-    .sort();
+  const sources = sortCellIds(
+    Object.entries(ws.layout)
+      .filter(([, c]) => c.type === 'source')
+      .map(([id]) => id),
+  );
 
   const empty: WorkshopDiagnosis = {
+    connectedLoaderIds: [],
     connectedPressIds: [],
     pressPaths: {},
+    loaderToPresses: {},
     connectedCells: new Set<string>(),
     splitterBranches: {},
     gap: null,
@@ -201,10 +258,7 @@ export function diagnoseWorkshopGrid(ws: WorkshopGridState): WorkshopDiagnosis {
     return empty;
   }
 
-  // 1. 从所有原料架出发，BFS 寻找经过至少 1 格 belt/splitter 后可达的 press
-  const pressUpstreamPath = new Map<string, string[]>();
   const splitterBranches: Record<string, number> = {};
-
   for (const [id, cell] of Object.entries(ws.layout)) {
     if (cell.type === 'splitter') {
       splitterBranches[id] = outgoingDirs(ws, id).length;
@@ -217,65 +271,89 @@ export function diagnoseWorkshopGrid(ws: WorkshopGridState): WorkshopDiagnosis {
     passedConveyor: boolean;
   }
 
-  const queue: QueueNode[] = sources.map((id) => ({ id, path: [id], passedConveyor: false }));
-  const visitedUp = new Set<string>(sources.map((s) => `${s}|0`));
+  // 1. source → (≥1 belt/splitter) → loader
+  const loaderUpPath = new Map<string, string[]>();
+  const q1: QueueNode[] = sources.map((id) => ({ id, path: [id], passedConveyor: false }));
+  const seen1 = new Set<string>(sources.map((s) => `${s}|0`));
 
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
-    const cell = ws.layout[cur.id];
-    if (!cell) continue;
-    const dirs = outgoingDirs(ws, cur.id);
-    for (const d of dirs) {
+  while (q1.length > 0) {
+    const cur = q1.shift()!;
+    for (const d of outgoingDirs(ws, cur.id)) {
       const nxt = nextCellId(cur.id, d);
-      if (!inBounds(ws, nxt)) continue;
-      if (cur.path.includes(nxt)) continue;
+      if (!inBounds(ws, nxt) || cur.path.includes(nxt)) continue;
       const target = ws.layout[nxt];
       if (!target) continue;
       if (target.type === 'belt' || target.type === 'splitter') {
         const key = `${nxt}|1`;
-        if (!visitedUp.has(key)) {
-          visitedUp.add(key);
-          queue.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
+        if (!seen1.has(key)) {
+          seen1.add(key);
+          q1.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
         }
-      } else if (target.type === 'press' && cur.passedConveyor) {
-        if (!pressUpstreamPath.has(nxt)) {
-          pressUpstreamPath.set(nxt, [...cur.path, nxt]);
+      } else if (target.type === 'loader' && cur.passedConveyor) {
+        if (!loaderUpPath.has(nxt)) {
+          loaderUpPath.set(nxt, [...cur.path, nxt]);
         }
       }
     }
   }
 
-  // 2. 对每个已接通上料的加工台，BFS 寻找经至少 1 格 belt/splitter 可达的 bin
-  const connectedPressIds: string[] = [];
-  const pressPaths: Record<string, string[]> = {};
-  const connectedCells = new Set<string>();
+  // 2. each reached loader → (≥1 belt/splitter) → press
+  const pressMidPath = new Map<string, string[]>();
+  const loaderToCandidatePresses = new Map<string, Set<string>>();
 
-  const candidatePresses = [...pressUpstreamPath.keys()].sort((a, b) => {
-    const [ax, ay] = parseCellId(a);
-    const [bx, by] = parseCellId(b);
-    return ay - by || ax - bx;
-  });
+  for (const lid of sortCellIds(loaderUpPath.keys())) {
+    const up = loaderUpPath.get(lid)!;
+    const q2: QueueNode[] = [{ id: lid, path: [lid], passedConveyor: false }];
+    const seen2 = new Set<string>([`${lid}|0`]);
+    const reached = new Set<string>();
 
-  for (const pid of candidatePresses) {
-    const upPath = pressUpstreamPath.get(pid)!;
-    const dq: QueueNode[] = [{ id: pid, path: [pid], passedConveyor: false }];
-    const visitedDown = new Set<string>([`${pid}|0`]);
-    let foundDown: string[] | null = null;
-
-    while (dq.length > 0) {
-      const cur = dq.shift()!;
-      const dirs = outgoingDirs(ws, cur.id);
-      for (const d of dirs) {
+    while (q2.length > 0) {
+      const cur = q2.shift()!;
+      for (const d of outgoingDirs(ws, cur.id)) {
         const nxt = nextCellId(cur.id, d);
-        if (!inBounds(ws, nxt)) continue;
-        if (cur.path.includes(nxt)) continue;
+        if (!inBounds(ws, nxt) || cur.path.includes(nxt)) continue;
         const target = ws.layout[nxt];
         if (!target) continue;
         if (target.type === 'belt' || target.type === 'splitter') {
           const key = `${nxt}|1`;
-          if (!visitedDown.has(key)) {
-            visitedDown.add(key);
-            dq.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
+          if (!seen2.has(key)) {
+            seen2.add(key);
+            q2.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
+          }
+        } else if (target.type === 'press' && cur.passedConveyor) {
+          reached.add(nxt);
+          if (!pressMidPath.has(nxt)) {
+            pressMidPath.set(nxt, [...up, ...cur.path.slice(1), nxt]);
+          }
+        }
+      }
+    }
+    if (reached.size > 0) loaderToCandidatePresses.set(lid, reached);
+  }
+
+  // 3. each reached press → (≥1 belt/splitter) → bin
+  const connectedPressIds: string[] = [];
+  const pressPaths: Record<string, string[]> = {};
+  const connectedCells = new Set<string>();
+
+  for (const pid of sortCellIds(pressMidPath.keys())) {
+    const mid = pressMidPath.get(pid)!;
+    const q3: QueueNode[] = [{ id: pid, path: [pid], passedConveyor: false }];
+    const seen3 = new Set<string>([`${pid}|0`]);
+    let foundDown: string[] | null = null;
+
+    while (q3.length > 0) {
+      const cur = q3.shift()!;
+      for (const d of outgoingDirs(ws, cur.id)) {
+        const nxt = nextCellId(cur.id, d);
+        if (!inBounds(ws, nxt) || cur.path.includes(nxt)) continue;
+        const target = ws.layout[nxt];
+        if (!target) continue;
+        if (target.type === 'belt' || target.type === 'splitter') {
+          const key = `${nxt}|1`;
+          if (!seen3.has(key)) {
+            seen3.add(key);
+            q3.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
           }
         } else if (target.type === 'bin' && cur.passedConveyor) {
           foundDown = [...cur.path, nxt];
@@ -287,36 +365,52 @@ export function diagnoseWorkshopGrid(ws: WorkshopGridState): WorkshopDiagnosis {
 
     if (foundDown) {
       connectedPressIds.push(pid);
-      const fullPath = [...upPath, ...foundDown.slice(1)];
+      const fullPath = [...mid, ...foundDown.slice(1)];
       pressPaths[pid] = fullPath;
       for (const c of fullPath) connectedCells.add(c);
     }
   }
 
-  if (connectedPressIds.length > 0) {
+  const connectedPressSet = new Set(connectedPressIds);
+  const loaderToPresses: Record<string, string[]> = {};
+  const connectedLoaderIds: string[] = [];
+  for (const [lid, pSet] of loaderToCandidatePresses.entries()) {
+    const validPresses = sortCellIds([...pSet].filter((pid) => connectedPressSet.has(pid)));
+    if (validPresses.length > 0) {
+      connectedLoaderIds.push(lid);
+      loaderToPresses[lid] = validPresses;
+      // 确保所有参与有效链路的装料台上行路径也点亮
+      for (const c of loaderUpPath.get(lid) ?? []) connectedCells.add(c);
+    }
+  }
+
+  if (connectedPressIds.length > 0 && connectedLoaderIds.length > 0) {
     const activeSplitters = Object.entries(splitterBranches).filter(
       ([id, cnt]) => connectedCells.has(id) && cnt >= 2,
     );
     const splitNote = activeSplitters.length
-      ? `（含分流器 1:${Math.max(...activeSplitters.map(([, c]) => c))} 平衡分流）`
+      ? `（含分流器 1:${Math.max(...activeSplitters.map(([, c]) => c))} 分流）`
       : '';
     return {
+      connectedLoaderIds: sortCellIds(connectedLoaderIds),
       connectedPressIds,
       pressPaths,
+      loaderToPresses,
       connectedCells,
       splitterBranches,
       gap: null,
       expected: null,
       ok: true,
-      hint: `已连通 ${connectedPressIds.length} 台加工台${splitNote}，通料且有人力时自动持续运转。`,
+      hint: `已连通 ${connectedLoaderIds.length} 台装料台 → ${connectedPressIds.length} 台加工台${splitNote}，通料且有人力时自动持续运转。`,
     };
   }
 
-  // 3. 未连通时：从首个原料架顺流追踪首个断口用于斜纹金框引导
   const trace = traceFirstGap(ws, sources[0]!);
   return {
+    connectedLoaderIds: [],
     connectedPressIds: [],
     pressPaths: {},
+    loaderToPresses: {},
     connectedCells: new Set<string>(trace.path),
     splitterBranches,
     gap: trace.gap,
@@ -332,7 +426,7 @@ function traceFirstGap(
 ): { path: string[]; gap: string | null; expected: WorkshopTileType | null; hint: string } {
   const path = [root];
   const seen = new Set<string>(path);
-  let expected: 'press' | 'bin' = 'press';
+  let expected: 'loader' | 'press' | 'bin' = 'loader';
   let conveyorCount = 0;
 
   while (true) {
@@ -340,13 +434,13 @@ function traceFirstGap(
     const from = ws.layout[at]!;
     const dir = from.dir;
     const nxt = nextCellId(at, dir);
-    const label = `${cellCode(at)} ${WORKSHOP_TILE_META[from.type].name}向${DIR_NAMES[dir]}`;
+    const label = `${WORKSHOP_TILE_META[from.type].name}向${DIR_NAMES[dir]}`;
 
     if (!inBounds(ws, nxt)) {
-      return { path, gap: null, expected: null, hint: `${label}，出口朝向舱壁；可选中该格按 R 转向。` };
+      return { path, gap: null, expected: null, hint: `${label}，出口朝向舱壁；右键该格可顺时针转向。` };
     }
     if (seen.has(nxt)) {
-      return { path, gap: null, expected: null, hint: `${label}，回流至 ${cellCode(nxt)} 形成环线；请旋转出料口。` };
+      return { path, gap: null, expected: null, hint: `${label}，回流形成环线；请右键旋转出料口。` };
     }
     const target = ws.layout[nxt];
     if (!target) {
@@ -354,7 +448,7 @@ function traceFirstGap(
         path,
         gap: nxt,
         expected: 'belt',
-        hint: `${label}，${cellCode(nxt)} 尚未铺带。请铺设输送带接至${WORKSHOP_TILE_META[expected].name}。`,
+        hint: `${label}前方空位尚未铺带。请铺设输送带接至${WORKSHOP_TILE_META[expected].name}。`,
       };
     }
     if (target.type === 'belt' || target.type === 'splitter') {
@@ -368,7 +462,7 @@ function traceFirstGap(
         path,
         gap: null,
         expected: 'belt',
-        hint: `${cellCode(at)} 与 ${cellCode(nxt)} 直接相邻；设备间须经过至少一格手铺输送带或分流器。`,
+        hint: `${WORKSHOP_TILE_META[from.type].name}与${WORKSHOP_TILE_META[target.type].name}直接相邻；设备间须经过至少一格输送带或分流器。`,
       };
     }
     if (target.type !== expected) {
@@ -376,15 +470,15 @@ function traceFirstGap(
         path,
         gap: null,
         expected,
-        hint: `物资在 ${cellCode(nxt)} 遇到${WORKSHOP_TILE_META[target.type].name}；本段需接入${WORKSHOP_TILE_META[expected].name}。`,
+        hint: `本段须先接入${WORKSHOP_TILE_META[expected].name}（当前遇到${WORKSHOP_TILE_META[target.type].name}）。`,
       };
     }
     seen.add(nxt);
     path.push(nxt);
     if (expected === 'bin') {
-      return { path, gap: null, expected: null, hint: '流水线已接通。' };
+      return { path, gap: null, expected: null, hint: '两工序流水线已接通。' };
     }
-    expected = 'bin';
+    expected = expected === 'loader' ? 'press' : 'bin';
     conveyorCount = 0;
   }
 }
@@ -399,37 +493,50 @@ export function workshopAvailablePersons(s: GameState): number {
 export interface WorkshopStaffSnapshot {
   diagnosis: WorkshopDiagnosis;
   availablePersons: number;
+  /** 每台已连通装料台实际分到的在岗人数（0..3） */
+  loaderStaff: Record<string, number>;
   /** 每台已连通加工台实际分到的在岗人数（0..3） */
   pressStaff: Record<string, number>;
-  /** 实际在岗总人数（所有运转加工台人数之和） */
+  /** 实际消耗可用人力池的总人数（首台装料台的基础 1 人由免费核心技师兼顾，不重复扣减） */
   totalStaffAssigned: number;
-  /** 工坊当前剩余可增派的待命总人数（含未上岗的核心技师与未出征雇佣工） */
+  /** 工坊当前剩余可增派的待命总人数 */
   idlePersons: number;
+  runningLoaderIds: string[];
+  understaffedLoaderIds: string[];
+  pausedLoaderIds: string[];
   runningPressIds: string[];
   understaffedPressIds: string[];
   pausedPressIds: string[];
   /** 核心技师是否在工坊值守 */
   coreInWorkshop: boolean;
-  /** 占用的雇佣工人数（总在岗人数扣除免费核心技师） */
+  /** 占用的雇佣工人数（总消耗人力扣除免费核心技师） */
   hiredUsedInWorkshop: number;
 }
 
 export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   const diagnosis = diagnoseWorkshopGrid(s.workshop);
   const availablePersons = workshopAvailablePersons(s);
-  const validConnected = diagnosis.connectedPressIds.filter((id) => {
+  const coreFreeAvailable = s.captain.kind !== 'contract';
+
+  const validPresses = diagnosis.connectedPressIds.filter((id) => {
     const recipe = s.workshop.layout[id]?.recipe ?? 'pistol1';
     return s.learned[recipe];
   });
 
+  const loaderStaff: Record<string, number> = {};
   const pressStaff: Record<string, number> = {};
+  const runningLoaderIds: string[] = [];
+  const understaffedLoaderIds: string[] = [];
+  const pausedLoaderIds: string[] = [];
   const runningPressIds: string[] = [];
   const understaffedPressIds: string[] = [];
   const pausedPressIds: string[] = [];
+
   let remaining = availablePersons;
   let totalStaffAssigned = 0;
 
-  for (const id of validConnected) {
+  // 1. 先为加工台分配人力（保证首台加工台优先获得免费核心技师）
+  for (const id of validPresses) {
     const cell = s.workshop.layout[id];
     const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
     if (desired === 0) {
@@ -448,15 +555,56 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     }
   }
 
-  const coreInWorkshop = s.captain.kind !== 'contract' && totalStaffAssigned > 0;
-  const hiredUsedInWorkshop = Math.max(0, totalStaffAssigned - (coreInWorkshop ? 1 : 0));
+  // 2. 为装料台分配人力：
+  // 核心技师在岗时可兼顾首台装料台的基础 1 人槽位（保障新档 0 雇佣工完成 A01 首批）；
+  // 首台装料台升至 2~3 人，或铺设第 2+ 台装料台时，需从剩余人力池调配。
+  let coreLoaderBonusUsed = false;
+  for (const id of diagnosis.connectedLoaderIds) {
+    const cell = s.workshop.layout[id];
+    const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
+    if (desired === 0) {
+      loaderStaff[id] = 0;
+      pausedLoaderIds.push(id);
+      continue;
+    }
+    let alloc = 0;
+    if (coreFreeAvailable && !coreLoaderBonusUsed) {
+      coreLoaderBonusUsed = true;
+      alloc = 1;
+      const extraDesired = desired - 1;
+      if (extraDesired > 0) {
+        const extraAlloc = Math.min(extraDesired, remaining);
+        alloc += extraAlloc;
+        remaining -= extraAlloc;
+        totalStaffAssigned += extraAlloc;
+      }
+    } else {
+      alloc = Math.min(desired, remaining);
+      remaining -= alloc;
+      totalStaffAssigned += alloc;
+    }
+    loaderStaff[id] = alloc;
+    if (alloc > 0) {
+      runningLoaderIds.push(id);
+    } else {
+      understaffedLoaderIds.push(id);
+    }
+  }
+
+  const coreInWorkshop = coreFreeAvailable && (totalStaffAssigned > 0 || coreLoaderBonusUsed);
+  const hiredUsedInWorkshop = Math.max(0, totalStaffAssigned - (coreFreeAvailable && totalStaffAssigned > 0 ? 1 : 0));
   const idlePersons = Math.max(0, availablePersons - totalStaffAssigned);
+
   return {
     diagnosis,
     availablePersons,
+    loaderStaff,
     pressStaff,
     totalStaffAssigned,
     idlePersons,
+    runningLoaderIds,
+    understaffedLoaderIds,
+    pausedLoaderIds,
     runningPressIds,
     understaffedPressIds,
     pausedPressIds,
@@ -471,7 +619,6 @@ export function syncWorkshopStaffToBaseLine(s: GameState): void {
   const snap = getWorkshopStaffSnapshot(s);
   const baseLine = s.lines.find((l) => l.id === 'base');
   if (!baseLine) return;
-  // 清零其他旧线 staff 并把工坊占用雇佣工记在 baseLine.staff
   for (const l of s.lines) {
     if (l.id !== 'base') l.staff = 0;
   }
@@ -481,21 +628,271 @@ export function syncWorkshopStaffToBaseLine(s: GameState): void {
   }
 }
 
+export function loaderTargetMs(staffCount = 1): number {
+  const mult = pressSpeedMultiplier(Math.max(1, staffCount));
+  return Math.max(500, Math.round(LOADER_BASE_MS / mult));
+}
+
 export function pressTargetMs(s: GameState, recipe: RecipeId, staffCount = 1): number {
   const baseMs = RECIPES[recipe].pressMs;
   const mult = pressSpeedMultiplier(Math.max(1, staffCount));
   return Math.max(500, Math.round((baseMs * 100) / (speedFactor(s, recipe) * mult)));
 }
 
-/** 下一次工坊加工台完工的剩余毫秒数（供 advance 事件驱动步进） */
+export interface WorkshopBalanceReport {
+  subnetworks: SubnetworkBalance[];
+  /** 每个连通装料台所属子网的平衡状态与节流比例 */
+  loaderBalance: Record<string, SubnetworkBalance>;
+  /** 每个连通加工台所属子网的平衡状态与节流比例 */
+  pressBalance: Record<string, SubnetworkBalance>;
+  /** 全局总装料速率（批/分） */
+  totalLoaderRatePerMin: number;
+  /** 全局总加工需求（批/分） */
+  totalPressDemandPerMin: number;
+  /** 全局实际瓶颈吞吐（批/分） */
+  effectiveBatchesPerMin: number;
+  overallStatus: BalanceStatus;
+  overallHint: string;
+}
+
+/** 按连通子网计算「装料端供给速率 vs 加工端消耗速率」与真实堵料/缺半成品节流系数 */
+export function evaluateWorkshopBalance(s: GameState, snap?: WorkshopStaffSnapshot): WorkshopBalanceReport {
+  const st = snap ?? getWorkshopStaffSnapshot(s);
+  const diag = st.diagnosis;
+  const loaderBalance: Record<string, SubnetworkBalance> = {};
+  const pressBalance: Record<string, SubnetworkBalance> = {};
+  const subnetworks: SubnetworkBalance[] = [];
+
+  // 构建装料台 ↔ 加工台无向邻接以划分独立连通子网
+  const pressToLoaders = new Map<string, string[]>();
+  for (const [lid, pids] of Object.entries(diag.loaderToPresses)) {
+    for (const pid of pids) {
+      const arr = pressToLoaders.get(pid) ?? [];
+      arr.push(lid);
+      pressToLoaders.set(pid, arr);
+    }
+  }
+
+  const visitedL = new Set<string>();
+  const visitedP = new Set<string>();
+
+  for (const startL of diag.connectedLoaderIds) {
+    if (visitedL.has(startL)) continue;
+    const compL: string[] = [];
+    const compP: string[] = [];
+    const q: Array<{ kind: 'L' | 'P'; id: string }> = [{ kind: 'L', id: startL }];
+    visitedL.add(startL);
+
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      if (cur.kind === 'L') {
+        compL.push(cur.id);
+        for (const pid of diag.loaderToPresses[cur.id] ?? []) {
+          if (!visitedP.has(pid)) {
+            visitedP.add(pid);
+            q.push({ kind: 'P', id: pid });
+          }
+        }
+      } else {
+        compP.push(cur.id);
+        for (const lid of pressToLoaders.get(cur.id) ?? []) {
+          if (!visitedL.has(lid)) {
+            visitedL.add(lid);
+            q.push({ kind: 'L', id: lid });
+          }
+        }
+      }
+    }
+
+    let loaderRatePerMin = 0;
+    for (const lid of compL) {
+      const eff = st.loaderStaff[lid] ?? 0;
+      if (eff > 0) loaderRatePerMin += MINUTE_MS / loaderTargetMs(eff);
+    }
+
+    let pressDemandPerMin = 0;
+    for (const pid of compP) {
+      const eff = st.pressStaff[pid] ?? 0;
+      const cell = s.workshop.layout[pid];
+      const recipe: RecipeId = cell?.recipe ?? 'pistol1';
+      if (eff > 0 && s.learned[recipe]) {
+        pressDemandPerMin += MINUTE_MS / pressTargetMs(s, recipe, eff);
+      }
+    }
+
+    const loaderRatio = loaderRatePerMin > 0 ? Math.min(1, pressDemandPerMin / loaderRatePerMin) : 0;
+    const pressRatio = pressDemandPerMin > 0 ? Math.min(1, loaderRatePerMin / pressDemandPerMin) : 0;
+
+    let status: BalanceStatus = 'idle';
+    let hint = '机台未派人或暂未运转';
+    if (loaderRatePerMin > 0 && pressDemandPerMin > 0) {
+      const lTxt = Math.round(loaderRatePerMin * 10) / 10;
+      const pTxt = Math.round(pressDemandPerMin * 10) / 10;
+      if (loaderRatePerMin > pressDemandPerMin * 1.12) {
+        status = 'jammed';
+        hint = `堵料：装料 ${lTxt} > 加工 ${pTxt} 批/分）：接分流器加 1 台加工台，或给加工台 +人`;
+      } else if (pressDemandPerMin > loaderRatePerMin * 1.12) {
+        status = 'starved';
+        hint = `装料不足（装料 ${lTxt} < 加工 ${pTxt} 批/分）：给装料台 +人，或加 1 台装料台`;
+      } else {
+        status = 'balanced';
+        hint = `配比平衡 · 满载运转（装料 ${lTxt} ≈ 加工 ${pTxt} 批/分）`;
+      }
+    } else if (loaderRatePerMin === 0 && pressDemandPerMin > 0) {
+      status = 'starved';
+      hint = '装料台停机或无人，下游加工台缺半成品';
+    } else if (loaderRatePerMin > 0 && pressDemandPerMin === 0) {
+      status = 'jammed';
+      hint = '下游加工台停机或无人，装料台堵料等待';
+    }
+
+    const sub: SubnetworkBalance = {
+      loaderIds: sortCellIds(compL),
+      pressIds: sortCellIds(compP),
+      loaderRatePerMin,
+      pressDemandPerMin,
+      loaderRatio,
+      pressRatio,
+      status,
+      hint,
+    };
+    subnetworks.push(sub);
+    for (const lid of sub.loaderIds) loaderBalance[lid] = sub;
+    for (const pid of sub.pressIds) pressBalance[pid] = sub;
+  }
+
+  const totalLoaderRatePerMin = subnetworks.reduce((a, b) => a + b.loaderRatePerMin, 0);
+  const totalPressDemandPerMin = subnetworks.reduce((a, b) => a + b.pressDemandPerMin, 0);
+  const effectiveBatchesPerMin = subnetworks.reduce(
+    (a, b) => a + Math.min(b.loaderRatePerMin, b.pressDemandPerMin),
+    0,
+  );
+
+  let overallStatus: BalanceStatus = 'idle';
+  let overallHint = diag.ok ? '机台未派人运转' : diag.hint;
+  if (subnetworks.length > 0) {
+    const jammed = subnetworks.find((n) => n.status === 'jammed');
+    const starved = subnetworks.find((n) => n.status === 'starved');
+    const balanced = subnetworks.find((n) => n.status === 'balanced');
+    if (jammed) {
+      overallStatus = 'jammed';
+      overallHint = jammed.hint;
+    } else if (starved) {
+      overallStatus = 'starved';
+      overallHint = starved.hint;
+    } else if (balanced) {
+      overallStatus = 'balanced';
+      overallHint = balanced.hint;
+    }
+  }
+
+  return {
+    subnetworks,
+    loaderBalance,
+    pressBalance,
+    totalLoaderRatePerMin,
+    totalPressDemandPerMin,
+    effectiveBatchesPerMin,
+    overallStatus,
+    overallHint,
+  };
+}
+
+/** 计算某台加工台当前已占用的缓冲与在途预留总数（物理库存 + 指向本台的在途/待交货装料批数） */
+function effectivePressReservedLoad(
+  s: GameState,
+  pid: string,
+  snap: WorkshopStaffSnapshot,
+): number {
+  const press = s.workshop.layout[pid];
+  if (!press || press.type !== 'press') return PRESS_BUFFER_CAP;
+  const pressRecipe: RecipeId = press.recipe ?? 'pistol1';
+  let load = Math.max(0, Math.floor(press.inputBuffer ?? 0));
+  for (const [lid, cell] of Object.entries(s.workshop.layout)) {
+    if (cell.type !== 'loader') continue;
+    if (cell.inProgress) {
+      if (cell.targetPressId === pid) {
+        load += 1;
+      } else if (
+        !cell.targetPressId &&
+        cell.inProgressRecipe === pressRecipe &&
+        (snap.diagnosis.loaderToPresses[lid] ?? []).includes(pid)
+      ) {
+        load += 1;
+      }
+    } else if (cell.pendingDeliveryRecipe) {
+      if (cell.targetPressId === pid) {
+        load += 1;
+      } else if (
+        !cell.targetPressId &&
+        cell.pendingDeliveryRecipe === pressRecipe &&
+        (snap.diagnosis.loaderToPresses[lid] ?? []).includes(pid)
+      ) {
+        load += 1;
+      }
+    }
+  }
+  return load;
+}
+
+/** 尝试把装料台完工的 1 批半成品交付给沿输送带可达且配方匹配、缓冲未满的下游加工台 */
+function tryDeliverFromLoader(
+  s: GameState,
+  lid: string,
+  recipe: RecipeId,
+  preferredPressId: string | undefined,
+  snap: WorkshopStaffSnapshot,
+): boolean {
+  const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
+  const candidates = reachable.filter((pid) => {
+    const pc = s.workshop.layout[pid];
+    return (
+      pc &&
+      pc.type === 'press' &&
+      (pc.recipe ?? 'pistol1') === recipe &&
+      Math.max(0, Math.floor(pc.inputBuffer ?? 0)) < PRESS_BUFFER_CAP
+    );
+  });
+  if (candidates.length === 0) return false;
+
+  let chosenId: string | undefined =
+    preferredPressId && candidates.includes(preferredPressId) ? preferredPressId : undefined;
+  if (!chosenId) {
+    candidates.sort((a, b) => {
+      const pa = s.workshop.layout[a]!;
+      const pb = s.workshop.layout[b]!;
+      const idleA = !pa.inProgress && (pa.inputBuffer ?? 0) === 0 ? 0 : 1;
+      const idleB = !pb.inProgress && (pb.inputBuffer ?? 0) === 0 ? 0 : 1;
+      if (idleA !== idleB) return idleA - idleB;
+      const bufA = Math.max(0, Math.floor(pa.inputBuffer ?? 0));
+      const bufB = Math.max(0, Math.floor(pb.inputBuffer ?? 0));
+      if (bufA !== bufB) return bufA - bufB;
+      return a.localeCompare(b);
+    });
+    chosenId = candidates[0];
+  }
+  if (!chosenId) return false;
+  const target = s.workshop.layout[chosenId]!;
+  target.inputBuffer = Math.min(PRESS_BUFFER_CAP, Math.max(0, Math.floor(target.inputBuffer ?? 0)) + 1);
+  return true;
+}
+
+/** 下一次工坊装料台或加工台完工的剩余毫秒数（供 advance 事件驱动步进，保证切片完全一致） */
 export function nextWorkshopEventMs(s: GameState): number {
   if (!s.workshop.active) return Infinity;
   const snap = getWorkshopStaffSnapshot(s);
   let next = Infinity;
+  for (const lid of snap.runningLoaderIds) {
+    const cell = s.workshop.layout[lid];
+    if (!cell || !cell.inProgress) continue;
+    const target = loaderTargetMs(snap.loaderStaff[lid] ?? 1);
+    const rem = Math.max(1, target - (cell.progressMs ?? 0));
+    if (rem < next) next = rem;
+  }
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
     if (!cell || !cell.inProgress) continue;
-    const recipe = cell.recipe ?? 'pistol1';
+    const recipe = cell.inProgressRecipe ?? cell.recipe ?? 'pistol1';
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     const rem = Math.max(1, target - (cell.progressMs ?? 0));
     if (rem < next) next = rem;
@@ -503,8 +900,7 @@ export function nextWorkshopEventMs(s: GameState): number {
   return next;
 }
 
-function tryStartPressBatch(s: GameState, cell: WorkshopCell, report: Report): boolean {
-  const recipe: RecipeId = cell.recipe ?? 'pistol1';
+function tryConsumeMaterialsForRecipe(s: GameState, recipe: RecipeId, report: Report): boolean {
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
   if (s.materials < need && s.workshop.autoBuyMaterials) {
@@ -520,37 +916,142 @@ function tryStartPressBatch(s: GameState, cell: WorkshopCell, report: Report): b
   if (s.materials < need) return false;
   s.materials -= need;
   report.materialsUsed += need;
+  return true;
+}
+
+/** 装料台仅针对沿输送带可达、且「物理库存 + 在途预留 < 2」的下游加工台领原料开批 */
+function tryStartLoaderBatch(
+  s: GameState,
+  lid: string,
+  cell: WorkshopCell,
+  snap: WorkshopStaffSnapshot,
+  report: Report,
+): boolean {
+  if (cell.inProgress || cell.pendingDeliveryRecipe) return false;
+  const runningPressSet = new Set(snap.runningPressIds);
+  const reachablePresses = (snap.diagnosis.loaderToPresses[lid] ?? []).filter((pid) => {
+    if (!runningPressSet.has(pid)) return false;
+    const pc = s.workshop.layout[pid];
+    if (!pc || pc.type !== 'press') return false;
+    const rec: RecipeId = pc.recipe ?? 'pistol1';
+    if (!s.learned[rec]) return false;
+    return effectivePressReservedLoad(s, pid, snap) < PRESS_BUFFER_CAP;
+  });
+  if (reachablePresses.length === 0) return false;
+
+  reachablePresses.sort((a, b) => {
+    const pa = s.workshop.layout[a]!;
+    const pb = s.workshop.layout[b]!;
+    const loadA = effectivePressReservedLoad(s, a, snap);
+    const loadB = effectivePressReservedLoad(s, b, snap);
+    const idleA = !pa.inProgress && loadA === 0 ? 0 : 1;
+    const idleB = !pb.inProgress && loadB === 0 ? 0 : 1;
+    if (idleA !== idleB) return idleA - idleB;
+    if (loadA !== loadB) return loadA - loadB;
+    return a.localeCompare(b);
+  });
+
+  for (const pid of reachablePresses) {
+    const pc = s.workshop.layout[pid]!;
+    const rec: RecipeId = pc.recipe ?? 'pistol1';
+    if (!tryConsumeMaterialsForRecipe(s, rec, report)) continue;
+    cell.inProgress = true;
+    cell.progressMs = 0;
+    cell.inProgressRecipe = rec;
+    cell.targetPressId = pid;
+    cell.pendingDeliveryRecipe = null;
+    return true;
+  }
+  return false;
+}
+
+/** 加工台仅从自身 inputBuffer 领取 1 批半成品正式开工（严格隔离，绝不跨线串料） */
+function tryStartPressBatch(s: GameState, cell: WorkshopCell): boolean {
+  const recipe: RecipeId = cell.recipe ?? 'pistol1';
+  if (!s.learned[recipe]) return false;
+  const buf = Math.max(0, Math.floor(cell.inputBuffer ?? 0));
+  if (buf <= 0) return false;
+  cell.inputBuffer = buf - 1;
   cell.inProgress = true;
+  cell.inProgressRecipe = recipe;
   cell.progressMs = 0;
   return true;
 }
 
-/** 尝试为所有空闲但已连通且有人力的加工台领料开批 */
+/** 尝试将所有挂起待交货的装料台半成品送入可达下游空位 */
+function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot): void {
+  const loaderIds = Object.keys(s.workshop.layout)
+    .filter((id) => s.workshop.layout[id]?.type === 'loader')
+    .sort();
+  for (const lid of loaderIds) {
+    const cell = s.workshop.layout[lid]!;
+    if (!cell.pendingDeliveryRecipe) continue;
+    if (tryDeliverFromLoader(s, lid, cell.pendingDeliveryRecipe, cell.targetPressId, snap)) {
+      cell.pendingDeliveryRecipe = null;
+      cell.targetPressId = undefined;
+    }
+  }
+}
+
+/** 尝试为所有空闲加工台领半成品开批，并为所有空闲装料台按在途预留上限领原料开批 */
 export function settleWorkshopGrid(s: GameState, report: Report): void {
   if (!s.workshop.active) return;
   syncWorkshopStaffToBaseLine(s);
   const snap = getWorkshopStaffSnapshot(s);
+
+  flushPendingLoaderDeliveries(s, snap);
+
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
     if (!cell || cell.inProgress) continue;
-    tryStartPressBatch(s, cell, report);
+    tryStartPressBatch(s, cell);
+  }
+
+  flushPendingLoaderDeliveries(s, snap);
+
+  for (const lid of snap.runningLoaderIds) {
+    const cell = s.workshop.layout[lid];
+    if (!cell || cell.inProgress || cell.pendingDeliveryRecipe) continue;
+    tryStartLoaderBatch(s, lid, cell, snap, report);
   }
 }
 
-/** 推进网格工坊加工台进度、结算成品与自动卖弹 */
+/** 推进网格工坊装料台与加工台真实进度、按连通可达性投递半成品、结算成品与自动卖弹 */
 export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void {
   if (!s.workshop.active || dt <= 0) return;
   const snap = getWorkshopStaffSnapshot(s);
+
+  for (const lid of snap.runningLoaderIds) {
+    const cell = s.workshop.layout[lid];
+    if (!cell || !cell.inProgress) continue;
+    const target = loaderTargetMs(snap.loaderStaff[lid] ?? 1);
+    cell.progressMs = (cell.progressMs ?? 0) + dt;
+    if (cell.progressMs >= target) {
+      const rec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
+      const pref = cell.targetPressId;
+      cell.inProgress = false;
+      cell.progressMs = 0;
+      cell.inProgressRecipe = undefined;
+      if (tryDeliverFromLoader(s, lid, rec, pref, snap)) {
+        cell.pendingDeliveryRecipe = null;
+        cell.targetPressId = undefined;
+      } else {
+        cell.pendingDeliveryRecipe = rec;
+      }
+    }
+  }
+
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
     if (!cell || !cell.inProgress) continue;
-    const recipe: RecipeId = cell.recipe ?? 'pistol1';
+    const recipe: RecipeId = cell.inProgressRecipe ?? cell.recipe ?? 'pistol1';
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
       const r = RECIPES[recipe];
       cell.inProgress = false;
       cell.progressMs = 0;
+      cell.inProgressRecipe = undefined;
       s.ammo[recipe] += r.roundsPerBatch;
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
@@ -581,14 +1082,19 @@ export interface WorkshopForecast {
   roundsPerMin: Record<RecipeId, number>;
   materialsPerMin: number;
   netGoldPerMin: number;
+  connectedLoaderCount: number;
+  runningLoaderCount: number;
   connectedPressCount: number;
   runningPressCount: number;
   understaffedPressCount: number;
+  effectiveBatchesPerMin: number;
+  balanceStatus: BalanceStatus;
 }
 
-/** 稳态每分钟工坊产量与净产金预览（联动离线盈利/防亏冻结判定） */
+/** 稳态每分钟工坊产量与净产金预览（按真实两工序瓶颈节流，联动离线盈利/防亏冻结判定） */
 export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): WorkshopForecast {
   const snap = getWorkshopStaffSnapshot(s);
+  const bal = evaluateWorkshopBalance(s, snap);
   const roundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
   let materialsPerMin = 0;
   let netGoldPerMin = 0;
@@ -598,9 +1104,11 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     if (!cell) continue;
     const recipe: RecipeId = cell.recipe ?? 'pistol1';
     if (!s.learned[recipe]) continue;
+    const ratio = bal.pressBalance[id]?.pressRatio ?? 0;
+    if (ratio <= 0) continue;
     const r = RECIPES[recipe];
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
-    const batchesPerMin = MINUTE_MS / target;
+    const batchesPerMin = (MINUTE_MS / target) * ratio;
     roundsPerMin[recipe] += batchesPerMin * r.roundsPerBatch;
     materialsPerMin += batchesPerMin * r.materialsPerBatch;
     const unitPrice = getAmmoSellTierInfo(s, recipe, nowRealMs).unitPrice;
@@ -612,9 +1120,13 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     roundsPerMin,
     materialsPerMin,
     netGoldPerMin,
+    connectedLoaderCount: snap.diagnosis.connectedLoaderIds.length,
+    runningLoaderCount: snap.runningLoaderIds.length,
     connectedPressCount: snap.diagnosis.connectedPressIds.length,
     runningPressCount: snap.runningPressIds.length,
     understaffedPressCount: snap.understaffedPressIds.length,
+    effectiveBatchesPerMin: bal.effectiveBatchesPerMin,
+    balanceStatus: bal.overallStatus,
   };
 }
 
@@ -633,18 +1145,17 @@ export function placeWorkshopCell(
   if (!inBounds(ws, id)) return { ok: false, reason: '超出当前舱室边界' };
   const existing = ws.layout[id];
 
-  // 同格已有输送带且当前工具为输送带（非搬移）→ 原地改向
   if (!movingFrom && type === 'belt' && existing?.type === 'belt') {
-    if (existing.dir === dir) return { ok: true, message: `${cellCode(id)} 已是同向输送带` };
+    if (existing.dir === dir) return { ok: true, message: '该格已是同向输送带' };
     pushWorkshopHistory(ws);
     existing.dir = dir;
     ws.active = true;
     syncWorkshopStaffToBaseLine(s);
-    return { ok: true, message: `${cellCode(id)} 输送带已转向${DIR_NAMES[dir]}` };
+    return { ok: true, message: `输送带已转向${DIR_NAMES[dir]}` };
   }
 
   if (existing && id !== movingFrom) {
-    return { ok: false, reason: `${cellCode(id)} 已有${WORKSHOP_TILE_META[existing.type].name}` };
+    return { ok: false, reason: `该仓位已有${WORKSHOP_TILE_META[existing.type].name}` };
   }
   if (!movingFrom && remainingQuota(ws, type) <= 0) {
     return { ok: false, reason: `${WORKSHOP_TILE_META[type].name}已全部装入舱内` };
@@ -654,31 +1165,55 @@ export function placeWorkshopCell(
   let prevRecipe: RecipeId = 'pistol1';
   let prevStaff: number | undefined;
   let prevInProgress = false;
+  let prevInProgressRecipe: RecipeId | undefined;
+  let prevPendingDeliveryRecipe: RecipeId | null | undefined;
+  let prevTargetPressId: string | undefined;
+  let prevInputBuffer = 0;
   let prevProgressMs = 0;
   if (movingFrom && ws.layout[movingFrom]) {
     const src = ws.layout[movingFrom]!;
     prevRecipe = src.recipe ?? 'pistol1';
     prevStaff = src.staff;
     prevInProgress = Boolean(src.inProgress);
+    prevInProgressRecipe = src.inProgressRecipe;
+    prevPendingDeliveryRecipe = src.pendingDeliveryRecipe;
+    prevTargetPressId = src.targetPressId;
+    prevInputBuffer = Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(src.inputBuffer ?? 0)));
     prevProgressMs = src.progressMs ?? 0;
     delete ws.layout[movingFrom];
   }
   const initialStaff =
     prevStaff !== undefined ? Math.max(0, Math.min(PRESS_MAX_STAFF, prevStaff)) : 1;
-  ws.layout[id] =
-    type === 'press'
-      ? {
-          type: 'press',
-          dir,
-          recipe: s.learned[prevRecipe] ? prevRecipe : 'pistol1',
-          staff: initialStaff,
-          inProgress: prevInProgress,
-          progressMs: prevProgressMs,
-        }
-      : { type, dir };
+
+  if (type === 'press') {
+    ws.layout[id] = {
+      type: 'press',
+      dir,
+      recipe: s.learned[prevRecipe] ? prevRecipe : 'pistol1',
+      inputBuffer: prevInputBuffer,
+      staff: initialStaff,
+      inProgress: prevInProgress,
+      ...(prevInProgressRecipe ? { inProgressRecipe: prevInProgressRecipe } : {}),
+      progressMs: prevProgressMs,
+    };
+  } else if (type === 'loader') {
+    ws.layout[id] = {
+      type: 'loader',
+      dir,
+      staff: initialStaff,
+      inProgress: prevInProgress,
+      ...(prevInProgressRecipe ? { inProgressRecipe: prevInProgressRecipe } : {}),
+      ...(prevPendingDeliveryRecipe ? { pendingDeliveryRecipe: prevPendingDeliveryRecipe } : {}),
+      ...(prevTargetPressId ? { targetPressId: prevTargetPressId } : {}),
+      progressMs: prevProgressMs,
+    };
+  } else {
+    ws.layout[id] = { type, dir };
+  }
+
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
-  return { ok: true, message: `${WORKSHOP_TILE_META[type].name}已放置在 ${cellCode(id)}` };
+  return { ok: true, message: `${WORKSHOP_TILE_META[type].name}已部署` };
 }
 
 export function rotateWorkshopCell(s: GameState, id: string, dir?: Dir): WorkshopOpResult {
@@ -687,12 +1222,12 @@ export function rotateWorkshopCell(s: GameState, id: string, dir?: Dir): Worksho
   if (!cell) return { ok: false, reason: '未选中设备' };
   if (cell.type === 'bin') return { ok: false, reason: '收货箱四向收货，无需转向' };
   const nextDir = (dir !== undefined ? dir : ((cell.dir + 1) % 4)) as Dir;
-  if (cell.dir === nextDir) return { ok: true, message: `${cellCode(id)} 已朝向${DIR_NAMES[nextDir]}` };
+  if (cell.dir === nextDir) return { ok: true, message: `已朝向${DIR_NAMES[nextDir]}` };
   pushWorkshopHistory(ws);
   cell.dir = nextDir;
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
-  return { ok: true, message: `${cellCode(id)} 出料口已转向${DIR_NAMES[nextDir]}` };
+  return { ok: true, message: `${WORKSHOP_TILE_META[cell.type].name}出料口已转向${DIR_NAMES[nextDir]}` };
 }
 
 export function removeWorkshopCell(s: GameState, id: string): WorkshopOpResult {
@@ -703,7 +1238,7 @@ export function removeWorkshopCell(s: GameState, id: string): WorkshopOpResult {
   delete ws.layout[id];
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
-  return { ok: true, message: `${cellCode(id)} ${WORKSHOP_TILE_META[cell.type].name}已收回` };
+  return { ok: true, message: `${WORKSHOP_TILE_META[cell.type].name}已收回` };
 }
 
 export function undoWorkshopLayout(s: GameState): WorkshopOpResult {
@@ -724,10 +1259,12 @@ export function setPressRecipe(s: GameState, id: string, recipe: RecipeId): Work
   if (cell.recipe === recipe) return { ok: true, message: `当前已选 ${RECIPES[recipe].name}` };
   pushWorkshopHistory(ws);
   cell.recipe = recipe;
+  cell.inputBuffer = 0;
   cell.inProgress = false;
+  cell.inProgressRecipe = undefined;
   cell.progressMs = 0;
   ws.active = true;
-  return { ok: true, message: `${cellCode(id)} 加工台已切换为「${RECIPES[recipe].name}」` };
+  return { ok: true, message: `加工台已切换为「${RECIPES[recipe].name}」` };
 }
 
 export function expandWorkshopGrid(s: GameState): WorkshopOpResult {
@@ -759,19 +1296,36 @@ export function setWorkshopAutomation(
   return { ok: true, message: '工坊自动化配置已更新' };
 }
 
-
-/** 调整单台加工台在岗人数（0~3 人，严格受当前工坊可用总人力约束） */
-export function setPressStaff(s: GameState, id: string, target: number): WorkshopOpResult {
+/** 调整单台装料台或加工台在岗人数（0~3 人，严格受当前工坊可用总人力约束） */
+export function setMachineStaff(s: GameState, id: string, target: number): WorkshopOpResult {
   const ws = s.workshop;
   const cell = ws.layout[id];
-  if (!cell || cell.type !== 'press') return { ok: false, reason: '请选择加工台' };
+  if (!cell || (cell.type !== 'press' && cell.type !== 'loader')) {
+    return { ok: false, reason: '请选择装料台或加工台' };
+  }
   const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(target)));
   const snap = getWorkshopStaffSnapshot(s);
-  const curEffective = snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
+  const curEffective =
+    cell.type === 'loader'
+      ? (snap.loaderStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1))))
+      : (snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1))));
+
+  // 检查是否属于核心技师免费兼顾的首台装料台 0→1（不消耗额外人力池）
+  const isFirstConnectedLoader =
+    cell.type === 'loader' &&
+    s.captain.kind !== 'contract' &&
+    snap.diagnosis.connectedLoaderIds[0] === id;
+
   if (desired > curEffective) {
-    const needExtra = desired - curEffective;
-    if (snap.idlePersons < needExtra) {
-      return { ok: false, reason: `待命人力不足：当前仅剩 ${snap.idlePersons} 名空闲人力（可先招募雇佣工或从其他台调出）` };
+    let needExtra = desired - curEffective;
+    if (isFirstConnectedLoader && curEffective === 0 && desired >= 1) {
+      needExtra -= 1;
+    }
+    if (needExtra > 0 && snap.idlePersons < needExtra) {
+      return {
+        ok: false,
+        reason: `待命人力不足：当前仅剩 ${snap.idlePersons} 名空闲人力（可先招募雇佣工或从其他机台调出）`,
+      };
     }
   }
   pushWorkshopHistory(ws);
@@ -779,22 +1333,31 @@ export function setPressStaff(s: GameState, id: string, target: number): Worksho
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
   const mult = pressSpeedMultiplier(desired);
+  const name = WORKSHOP_TILE_META[cell.type].name;
   return {
     ok: true,
     message:
       desired === 0
-        ? '该加工台已设为 0 人停机待命'
-        : `该加工台已派驻 ${desired}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
+        ? `该${name}已设为 0 人停机待命`
+        : `该${name}已派驻 ${desired}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
   };
 }
 
-export function adjustPressStaff(s: GameState, id: string, delta: number): WorkshopOpResult {
+export function adjustMachineStaff(s: GameState, id: string, delta: number): WorkshopOpResult {
   const cell = s.workshop.layout[id];
-  if (!cell || cell.type !== 'press') return { ok: false, reason: '请选择加工台' };
+  if (!cell || (cell.type !== 'press' && cell.type !== 'loader')) {
+    return { ok: false, reason: '请选择装料台或加工台' };
+  }
   const snap = getWorkshopStaffSnapshot(s);
-  const base = snap.pressStaff[id] !== undefined ? snap.pressStaff[id]! : Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
+  const eff = cell.type === 'loader' ? snap.loaderStaff[id] : snap.pressStaff[id];
+  const base = eff !== undefined ? eff : Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1)));
   const next = base + Math.trunc(delta);
-  if (next < 0) return { ok: false, reason: '该加工台当前已为 0 人' };
-  if (next > PRESS_MAX_STAFF) return { ok: false, reason: `单台加工台最多派驻 ${PRESS_MAX_STAFF} 人` };
-  return setPressStaff(s, id, next);
+  if (next < 0) return { ok: false, reason: `该${WORKSHOP_TILE_META[cell.type].name}当前已为 0 人` };
+  if (next > PRESS_MAX_STAFF) {
+    return { ok: false, reason: `单台${WORKSHOP_TILE_META[cell.type].name}最多派驻 ${PRESS_MAX_STAFF} 人` };
+  }
+  return setMachineStaff(s, id, next);
 }
+
+export const setPressStaff = setMachineStaff;
+export const adjustPressStaff = adjustMachineStaff;
