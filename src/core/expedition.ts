@@ -1,3 +1,4 @@
+import { syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
 import {
   clearControlGroups,
   createSalvageYardBattle,
@@ -220,6 +221,10 @@ export function dispatchExpedition(
   s.ammo.pistol1 -= sum.ammoNeeded.pistol1;
   s.ammo.rifle1 -= sum.ammoNeeded.rifle1;
   s.deployed += sum.workers;
+  if (s.workshop.reservedIdleWorkers) {
+    s.workshop.reservedIdleWorkers = Math.max(0, Math.floor(s.workshop.reservedIdleWorkers) - sum.workers);
+  }
+  if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
 
   if (tile.kind === 'resource_point') {
     const rp = tile.resourcePoint!;
