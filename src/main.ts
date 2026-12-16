@@ -1907,11 +1907,20 @@ function offlineView(r: Report): string {
   const min = (r.elapsedMs / 60_000).toFixed(1);
   const rawHrs = (r.rawGapMs / 3_600_000).toFixed(1);
   if (r.offlineFrozenForLoss) {
+    const frozenReasonHtml =
+      r.stopReasons.length > 0
+        ? `<div class="off-alerts" data-k="offline-frozen-reason">停工 / 锁定原因：${esc(r.stopReasons.join('；'))}</div>`
+        : '';
+    const frozenCapHtml = r.cappedByOfflineLimit
+      ? `<div class="off-alerts" data-k="offline-frozen-cap">实际离开 ${rawHrs} 小时，已超出 8 小时离线结算上限（本档因防亏保护锁定为 0 收益 / 0 扣薪）。</div>`
+      : '';
     return `<div class="modal"><div data-k="offline-bill" class="off-modal">
       <h3>离线结算已锁定（防亏保护）</h3>
       <div class="hint" data-k="offline-frozen-msg">离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）。</div>
+      ${frozenReasonHtml}
+      ${frozenCapHtml}
       <table>
-        <tr><td>实际离开时长</td><td class="num">${rawHrs} 小时</td></tr>
+        <tr><td>实际离开时长</td><td class="num">${rawHrs} 小时${r.cappedByOfflineLimit ? '（超 8 小时上限）' : ''}</td></tr>
         <tr><td>离线收益 / 扣薪</td><td class="num">+0 金 / 0 金</td></tr>
       </table>
       <div class="row" style="margin-top:12px"><button data-act="close-offline" class="btn-primary">确认并继续经营</button></div>

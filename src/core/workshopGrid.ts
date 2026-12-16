@@ -91,6 +91,8 @@ export interface WorkshopGridState {
   autoBuyMaterials: boolean;
   autoSellAmmo: boolean;
   autoSellKeepRounds: number;
+  /** RC7-fix3 #23：从产线抽调到待命、暂不自动回填工坊的雇佣人数（不修改任何机台编制，出征或手动增员时自动释放） */
+  reservedIdleWorkers?: number;
 }
 
 export function cellId(x: number, y: number): string {
@@ -666,6 +668,8 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   const diagnosis = diagnoseWorkshopGrid(s.workshop);
   const availablePersons = workshopAvailablePersons(s);
   const coreFreeAvailable = s.captain.kind !== 'contract';
+  const nonDeployedHired = Math.max(0, s.workers - s.deployed);
+  const reservedIdle = Math.max(0, Math.min(nonDeployedHired, Math.floor(s.workshop.reservedIdleWorkers ?? 0)));
 
   const validPresses = diagnosis.connectedPressIds.filter((id) => {
     const recipe = s.workshop.layout[id]?.recipe ?? 'pistol1';
@@ -681,7 +685,7 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   const understaffedPressIds: string[] = [];
   const pausedPressIds: string[] = [];
 
-  let remaining = availablePersons;
+  let remaining = Math.max(0, availablePersons - reservedIdle);
   let totalStaffAssigned = 0;
 
   // 1. 先为加工台分配人力（保证首台加工台优先获得免费核心技师）
@@ -1599,6 +1603,7 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
     s.captain.kind !== 'contract' &&
     snap.diagnosis.connectedLoaderIds[0] === id;
 
+  let releaseReserved = 0;
   if (desired > curEffective) {
     let needExtra = desired - curEffective;
     if (isFirstConnectedLoader && curEffective === 0 && desired >= 1) {
@@ -1610,10 +1615,14 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
         reason: `待命人力不足：当前仅剩 ${snap.idlePersons} 名空闲人力（可先招募雇佣工或从其他机台调出）`,
       };
     }
+    if (needExtra > 0) releaseReserved = needExtra;
   }
   pushWorkshopHistory(ws);
   cell.staff = desired;
   ws.active = true;
+  if (releaseReserved > 0 && ws.reservedIdleWorkers) {
+    ws.reservedIdleWorkers = Math.max(0, Math.floor(ws.reservedIdleWorkers) - releaseReserved);
+  }
   syncWorkshopStaffToBaseLine(s);
   const mult = pressSpeedMultiplier(desired);
   const name = WORKSHOP_TILE_META[cell.type].name;

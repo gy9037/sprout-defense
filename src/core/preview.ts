@@ -164,11 +164,29 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
 
       const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
       const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+
+      // RC7-fix3 #21：仅统计「已连通且在岗运转」机台的同配方已付费在制品（装料中、待投递、加工台缓冲、加工中），
+      // 既避免断线机台在制品被误算为可售量导致扣薪遣散，也避免仅有装料台已付费在制且余额为 0 时被误判缺资金冻结
+      let wipBatches = 0;
+      for (const lid of snap.runningLoaderIds) {
+        const lc = s.workshop.layout[lid];
+        if (!lc || lc.type !== 'loader') continue;
+        if (lc.inProgress && (lc.inProgressRecipe ?? 'pistol1') === rec) wipBatches += 1;
+        if (lc.pendingDeliveryRecipe === rec) wipBatches += 1;
+      }
+      for (const rid of snap.runningPressIds) {
+        const rc = s.workshop.layout[rid];
+        if (!rc || rc.type !== 'press') continue;
+        const cRec: RecipeId = rc.recipe ?? 'pistol1';
+        if (rc.inProgress && (rc.inProgressRecipe ?? cRec) === rec) wipBatches += 1;
+        if (cRec === rec) wipBatches += Math.max(0, Math.floor(rc.inputBuffer ?? 0));
+      }
+      const wipRounds = wipBatches * r.roundsPerBatch;
+
       const hasLocalSupply =
         s.materials >= r.materialsPerBatch ||
         resourceMatPerMin > 0 ||
-        Boolean(pc.inProgress) ||
-        (pc.inputBuffer ?? 0) > 0;
+        wipBatches > 0;
 
       if (!allowBuy && !hasLocalSupply) {
         starvedPressCount += 1;
@@ -184,20 +202,6 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       const unitPrice = getAmmoSellTierInfo(s, rec, nowRealMs).unitPrice;
       const matCostPerBatch = r.materialsPerBatch * ECONOMY.materialPrice;
       const netPerBatch = Math.max(0, unitPrice - matCostPerBatch);
-
-      // RC7-fix2 #21：统计同配方已付费在制品（装料中、待投递、加工台缓冲、加工中），避免生产中途离线误判资金不足
-      let wipBatches = 0;
-      for (const c of Object.values(s.workshop.layout)) {
-        if (c.type === 'loader') {
-          if (c.inProgress && (c.inProgressRecipe ?? 'pistol1') === rec) wipBatches += 1;
-          if (c.pendingDeliveryRecipe === rec) wipBatches += 1;
-        } else if (c.type === 'press') {
-          const cRec: RecipeId = c.recipe ?? 'pistol1';
-          if (c.inProgress && (c.inProgressRecipe ?? cRec) === rec) wipBatches += 1;
-          if (cRec === rec) wipBatches += Math.max(0, Math.floor(c.inputBuffer ?? 0));
-        }
-      }
-      const wipRounds = wipBatches * r.roundsPerBatch;
 
       let effectiveKeep = Math.max(0, Math.floor(pc.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24));
       if (allowSell) {

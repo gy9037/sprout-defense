@@ -236,8 +236,10 @@ export function syncToReal(
   report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
 
   // RC3/RC7-fix1 离线亏损冻结保护：离线前处于净亏损/现金流亏损状态则 0 收益 0 扣薪，保持状态不变
+  // RC7-fix3 #22：离线冻结跨过 >= 60 秒真实时间且期间无任何现金流动，清空过期账本避免顶栏继续显示冻结前流水
   if (prof?.isLoss) {
     s.lastRealMs = nowRealMs;
+    s.recentCashLedger = [];
     report.offlineFrozenForLoss = true;
     if (prof.stopReason) report.stopReasons.push(prof.stopReason);
     report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
@@ -315,6 +317,12 @@ export function payWages(s: GameState, report: Report): void {
   let toDismiss = Math.ceil(unpaid / wage);
   const idle = Math.min(toDismiss, idleWorkers(s));
   s.workers -= idle;
+  if (s.workshop.reservedIdleWorkers) {
+    s.workshop.reservedIdleWorkers = Math.max(
+      0,
+      Math.min(Math.max(0, s.workers - s.deployed), Math.floor(s.workshop.reservedIdleWorkers) - idle),
+    );
+  }
   toDismiss -= idle;
   report.dismissedIdle += idle;
 

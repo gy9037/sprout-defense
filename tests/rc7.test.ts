@@ -478,8 +478,8 @@ test('RC7-fix1 #23：新档缺口提示不误报可出征，且工坊产线抽�
   s.workers = 2;
   s.pistols = 1;
   s.ammo.pistol1 = 24;
-  assert.equal(act.setMachineStaff(s, '0,1', 2).ok, true);
-  assert.equal(act.setMachineStaff(s, '2,1', 2).ok, true);
+  assert.equal(setPressStaff(s, '0,1', 2).ok, true);
+  assert.equal(setPressStaff(s, '2,1', 2).ok, true);
   assert.equal(idleWorkers(s), 0);
 
   assert.equal(act.pullWorkerFromProduction(s).ok, true);
@@ -615,8 +615,8 @@ test('RC7-fix2 #23：队长代加工时抽调唯一雇工必须净增 1 名待�
   const s2 = newGame(t0);
   s2.workshop.active = true;
   s2.workers = 2;
-  assert.equal(act.setMachineStaff(s2, '0,1', 2).ok, true);
-  assert.equal(act.setMachineStaff(s2, '2,1', 2).ok, true);
+  assert.equal(setPressStaff(s2, '0,1', 2).ok, true);
+  assert.equal(setPressStaff(s2, '2,1', 2).ok, true);
   assert.equal(idleWorkers(s2), 0);
   assert.equal(act.pullWorkerFromProduction(s2).ok, true);
   assert.equal(idleWorkers(s2), 1);
@@ -624,4 +624,183 @@ test('RC7-fix2 #23：队长代加工时抽调唯一雇工必须净增 1 名待�
   assert.equal(idleWorkers(s2), 2);
   assert.equal(act.pullWorkerFromProduction(s2).ok, false, '仅剩免费队长时不应再抽调');
   assert.equal(idleWorkers(s2), 2);
+});
+
+test('RC7-fix3 #21：断线加工台在制品严禁计入可售量（保护 28 金与雇工），仅装料台已付费 0 金不误冻（546 金）', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+
+  // 1) 断线加工台场景：36 金、0 料、1 雇工、留 96 发，在线 4 秒余 28 金后把 (2,1) 搬至断线 (4,3)，原位放同设置新台
+  const s1 = newGame(t0);
+  s1.workshop.active = true;
+  s1.flags.firstBatchRewarded = true;
+  s1.money = 36;
+  s1.materials = 0;
+  s1.workers = 1;
+  assert.equal(
+    setPressAutomation(s1, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok,
+    true,
+  );
+  syncToReal(s1, t0 + 4_000, { isOffline: false });
+  assert.equal(s1.money, 28);
+  assert.equal(s1.workshop.layout['2,1']?.inProgress, true);
+  // 将加工中的 (2,1) 搬移至断线格 (4,3)，并在 (2,1) 放回同设置空加工台
+  s1.workshop.layout['4,3'] = { ...s1.workshop.layout['2,1']! }; delete s1.workshop.layout['2,1'];
+  assert.equal(placeWorkshopCell(s1, '2,1', 'press', 0).ok, true);
+  assert.equal(
+    setPressAutomation(s1, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok,
+    true,
+  );
+  const rep1 = syncToReal(s1, t0 + 4_000 + 10 * 60_000, { isOffline: true });
+  assert.equal(rep1.offlineFrozenForLoss, true, '断线机台在制品不可售，剩余 28 金无法跨过 96 发保留量，必须防亏冻结');
+  assert.equal(s1.money, 28, '冻结后余额应保持 28 金不被耗尽');
+  assert.equal(s1.workers, 1, '冻结后唯一雇工不得被遣散');
+  assert.equal(s1.wageDebt, 0);
+  assert.ok(rep1.stopReasons.length > 0, '冻结报告必须带明确停工/锁定原因');
+
+  // 2) 仅装料台已付费场景：4 金、0 料、1 雇工、开买开卖留 0 发，在线 1 秒余 0 金，10 分钟在线与离线均应为 546 金
+  const s2 = newGame(t0);
+  s2.workshop.active = true;
+  s2.flags.firstBatchRewarded = true;
+  s2.money = 4;
+  s2.materials = 0;
+  s2.workers = 1;
+  assert.equal(
+    setPressAutomation(s2, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 0 }).ok,
+    true,
+  );
+  syncToReal(s2, t0 + 1_000, { isOffline: false });
+  assert.equal(s2.money, 0);
+  assert.equal(s2.workshop.layout['0,1']?.inProgress, true);
+
+  const online2 = deserialize(serialize(s2));
+  const offline2 = deserialize(serialize(s2));
+  for (let i = 1; i <= 600; i++) {
+    syncToReal(online2, t0 + 1_000 + i * 1_000, { isOffline: false });
+  }
+  const rep2 = syncToReal(offline2, t0 + 1_000 + 600_000, { isOffline: true });
+  assert.equal(rep2.offlineFrozenForLoss, false, '已有已付费装料台在制且留 0 发可续产盈利，不得误冻');
+  assert.ok(online2.money >= 546, `在线应盈利续产，实际=${online2.money}`);
+  assert.equal(offline2.money, online2.money, '离线 10 分钟必须与在线 10 分钟完全一致');
+  assert.equal(offline2.ammo.pistol1, online2.ammo.pistol1);
+
+  // 3) 缺料关买离线 9 小时：冻结且报告同时标记 8 小时上限与具体停工原因
+  const s3 = newGame(t0);
+  s3.workshop.active = true;
+  s3.flags.firstBatchRewarded = true;
+  s3.money = 100;
+  s3.materials = 0;
+  s3.workers = 1;
+  const rep3 = syncToReal(s3, t0 + 9 * 3_600_000, { isOffline: true });
+  assert.equal(rep3.offlineFrozenForLoss, true);
+  assert.equal(rep3.cappedByOfflineLimit, true);
+  assert.ok(rep3.stopReasons.length > 0);
+});
+
+test('RC7-fix3 #22：离线冻结跨过真实时间后清空过期 60 秒实收账本（显示 0 金），复产后正常滚动计数', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.flags.firstBatchRewarded = true;
+  s.money = 100;
+  s.materials = 0;
+  s.workers = 1;
+  assert.equal(
+    setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok,
+    true,
+  );
+  // 在线 120 秒产生正实收流水
+  for (let i = 1; i <= 120; i++) {
+    syncToReal(s, t0 + i * 1_000, { isOffline: false });
+  }
+  const beforeFreeze = summarizeRecentCashflow(s);
+  assert.ok(beforeFreeze.net > 0, `冻结前应有正实收流水，实际=${beforeFreeze.net}`);
+  const moneyBeforeFreeze = s.money;
+
+  // 关停两台机台并离线 10 分钟（触发防亏冻结）
+  assert.equal(setPressStaff(s, '0,1', 0).ok, true);
+  assert.equal(setPressStaff(s, '2,1', 0).ok, true);
+  const repFreeze = syncToReal(s, t0 + 120_000 + 10 * 60_000, { isOffline: true });
+  assert.equal(repFreeze.offlineFrozenForLoss, true);
+  assert.equal(s.money, moneyBeforeFreeze);
+
+  // 再在线 1 秒，余额未变，近 60 秒实收净额必须为 0（不可残留冻结前的 +47 金）
+  syncToReal(s, t0 + 120_000 + 10 * 60_000 + 1_000, { isOffline: false });
+  const afterFreeze = summarizeRecentCashflow(s);
+  assert.equal(afterFreeze.income, 0);
+  assert.equal(afterFreeze.autoBuy, 0);
+  assert.equal(afterFreeze.wages, 0);
+  assert.equal(afterFreeze.net, 0);
+
+  // 恢复两台生产 65 秒，账本应仅统计复产后的近 60 秒流水且稳定滚出旧项
+  assert.equal(setPressStaff(s, '0,1', 1).ok, true);
+  assert.equal(setPressStaff(s, '2,1', 1).ok, true);
+  const tResume = t0 + 120_000 + 10 * 60_000 + 1_000;
+  for (let i = 1; i <= 65; i++) {
+    syncToReal(s, tResume + i * 1_000, { isOffline: false });
+  }
+  const afterResume = summarizeRecentCashflow(s);
+  assert.ok(afterResume.income > 0 && afterResume.net > 0);
+});
+
+test('RC7-fix3 #23：抽调不改动无关断线台与暂时缺员台编制，出征返航并结束代工后自动恢复生产', () => {
+  const t0 = new Date(2026, 11, 16, 12, 0, 0, 0).getTime();
+
+  // 1) 装料 1 人、加工 2 人、雇工 2 人，另在断线格 (4,3) 放编制 1 的加工台；抽调 1 人不得清空 (4,3) 编制
+  const s1 = newGame(t0);
+  s1.workshop.active = true;
+  s1.workers = 2;
+  assert.equal(setPressStaff(s1, '2,1', 2).ok, true);
+  assert.equal(placeWorkshopCell(s1, '4,3', 'press', 0).ok, true);
+  assert.equal(s1.workshop.layout['4,3']?.staff, 1);
+  const idleBefore1 = idleWorkers(s1);
+  assert.equal(act.pullWorkerFromProduction(s1).ok, true);
+  assert.equal(idleWorkers(s1), idleBefore1 + 1);
+  assert.equal(s1.workshop.layout['4,3']?.staff, 1, '无关断线加工台编制不得被清零');
+  assert.equal(s1.workshop.layout['2,1']?.staff, 2, '原机台编制保留');
+  assert.equal(s1.workshop.layout['0,1']?.staff, 1, '原装料台编制保留');
+
+  // 2) 默认两台各设 1 人、队长代工、雇工 1 人 -> 抽调 -> 重载 -> 出征 -> 返航 -> 结束代工 -> 60 秒自动恢复产出
+  const s2 = newGame(t0);
+  s2.workshop.active = true;
+  s2.flags.firstBatchRewarded = true;
+  s2.money = 100;
+  s2.materials = 40;
+  s2.workers = 1;
+  s2.pistols = 1;
+  s2.ammo.pistol1 = 12;
+  assert.equal(act.toggleCaptainContract(s2, true).ok, true);
+  advance(s2, 100);
+  assert.equal(idleWorkers(s2), 0);
+
+  assert.equal(act.pullWorkerFromProduction(s2).ok, true);
+  assert.equal(idleWorkers(s2), 1);
+  assert.equal(s2.workshop.layout['0,1']?.staff, 1, '装料台编制不得被清零');
+  assert.equal(s2.workshop.layout['2,1']?.staff, 1, '加工台编制不得被清零');
+
+  // 保存重载后仍保持待命 1 且可正常出征
+  const r2 = deserialize(serialize(s2));
+  advance(r2, 200);
+  assert.equal(idleWorkers(r2), 1);
+  const disp = dispatchExpedition(r2, MAP_TILE_IDS.tutorialWreck, [{ weapon: 'pistol', ammo: 12 }]);
+  assert.equal(disp.ok, true);
+  assert.equal(r2.deployed, 1);
+
+  // 推进至出征返航完成，再结束队长代加工
+  advance(r2, 20_000);
+  assert.equal(r2.expedition, null);
+  assert.equal(r2.deployed, 0);
+  assert.equal(act.toggleCaptainContract(r2, false).ok, true);
+
+  // 无需手动恢复编制，推进 60 秒应自动恢复生产（产出 > 0 发）
+  const ammoBefore = r2.ammo.pistol1;
+  const rep60 = advance(r2, 60_000);
+  assert.ok(rep60.ammoProduced.pistol1 > 0 && r2.ammo.pistol1 > ammoBefore, '返航并结束代工后 60 秒必须自动恢复生产');
+
+  // 抽调失败时保留原排班不变
+  const s3 = newGame(t0);
+  s3.workshop.active = true;
+  s3.workers = 0;
+  assert.equal(act.pullWorkerFromProduction(s3).ok, false);
+  assert.equal(s3.workshop.layout['0,1']?.staff, 1);
+  assert.equal(s3.workshop.layout['2,1']?.staff, 1);
 });
