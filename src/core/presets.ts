@@ -128,8 +128,17 @@ export const PRESETS: readonly Preset[] = [
     id: 'A07',
     title: 'A07 战场单选、框选、右键指挥与编组',
     guide:
-      '双人就绪（手枪+12、AK-47+12）。在「区域图／备战」选「沿岸回收场」→ 点「一键双人配装」→「正式派遣」进入 2.5D 战场。验证：左键单选/拖框多选、右键地面移动（绕开中央货棚）、右键敌人集火、Ctrl+1/2/3 保存或覆盖编组、单按 1/2/3 仅选中存活成员，战后编组清空。',
-    make: readyForSalvageBattle,
+      '双人就绪（手枪+24、AK-47+36）。在「区域图／备战」选「沿岸回收场」→「正式派遣」进入 2.5D 战场。验证：左键单选/拖框多选、右键地面移动（绕开中央货棚）、右键敌人集火、Ctrl+1/2/3 保存或覆盖编组、单按 1/2/3 仅选中存活成员，战后编组清空。',
+    make: (now) => {
+      const s = readyForSalvageBattle(now);
+      s.ammo.pistol1 = 24;
+      s.ammo.rifle1 = 36;
+      const pp = s.loadoutPresets.find((p) => p.id === 'preset-pistol');
+      if (pp) pp.ammo = 24;
+      const pr = s.loadoutPresets.find((p) => p.id === 'preset-rifle');
+      if (pr) pr.ammo = 36;
+      return s;
+    },
   },
   {
     id: 'A08',

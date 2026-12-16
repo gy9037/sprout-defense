@@ -219,6 +219,33 @@ export function toggleCaptainContract(s: GameState, enable: boolean): Result {
 
 /** 从产线上快速抽调 1 名普通队员转为待命（便于区域图出征时就地补人） */
 export function pullWorkerFromProduction(s: GameState): Result {
+  if (s.workshop.active) {
+    syncWorkshopStaffToBaseLine(s);
+    const base = s.lines.find((l) => l.id === 'base');
+    if (!base || base.staff <= 0) {
+      return fail('工坊内没有可抽调的雇佣工（免费核心技师不可出征）');
+    }
+    // 优先从多人在岗机台（staff > 1）抽调 1 人，避免整台停机；否则按加工台→装料台顺序抽调
+    const candidates = Object.entries(s.workshop.layout)
+      .filter(([, c]) => (c.type === 'press' || c.type === 'loader') && (c.staff ?? 0) > 0)
+      .sort((a, b) => {
+        const sa = a[1].staff ?? 0;
+        const sb = b[1].staff ?? 0;
+        const multiDiff = (sb > 1 ? 1 : 0) - (sa > 1 ? 1 : 0);
+        if (multiDiff !== 0) return multiDiff;
+        if (sb !== sa) return sb - sa;
+        const typeDiff = (b[1].type === 'press' ? 1 : 0) - (a[1].type === 'press' ? 1 : 0);
+        if (typeDiff !== 0) return typeDiff;
+        return a[0].localeCompare(b[0]);
+      });
+    if (candidates.length === 0) {
+      return fail('工坊内没有可抽调的雇佣工（免费核心技师不可出征）');
+    }
+    const [, cell] = candidates[0]!;
+    cell.staff = Math.max(0, (cell.staff ?? 1) - 1);
+    syncWorkshopStaffToBaseLine(s);
+    return ok;
+  }
   for (let i = s.lines.length - 1; i >= 0; i--) {
     const line = s.lines[i]!;
     if (line.staff > 0) {

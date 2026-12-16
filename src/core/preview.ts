@@ -2,7 +2,7 @@ import { ECONOMY, MINUTE_MS, RECIPES, type RecipeId } from './config.ts';
 import { getAmmoSellTierInfo } from './market.ts';
 import { linePersons, speedFactor } from './production.ts';
 import type { GameState, Line } from './state.ts';
-import { evaluateWorkshopForecast } from './workshopGrid.ts';
+import { evaluateWorkshopForecast, getWorkshopStaffSnapshot, loaderTargetMs, pressTargetMs } from './workshopGrid.ts';
 
 /**
  * 预计产量（发/分）。单人顺序生产 = 批量×60÷基础秒数×（1＋档位加成）；
@@ -96,21 +96,136 @@ export interface ProfitabilitySummary {
   contractIncomePerMin: number;
   wagesPerMin: number;
   netGoldPerMin: number;
-  /** 预计收益 < 总工资时为净亏损，离线结算将自动锁定防亏 */
+  /** RC7-fix1 #21/#22：每分钟实际可变现现金净流（仅计自动卖弹实收 + 代加工 + 资源点金币 − 自动买料支出 − 工资） */
+  actualCashNetPerMin: number;
+  /** 未开启自动卖弹时的理论库存估值（不计已到账现金） */
+  unsoldValuePerMin: number;
+  /** 若当前存在缺料停产、只买不卖耗现金、或余额不足跨过保留量，给出明确原因 */
+  stopReason: string | null;
+  /** 预计收益 < 总工资或实际现金流持续净流出时为净亏损，离线结算将自动锁定防亏 */
   isLoss: boolean;
 }
 
 /**
- * RC3/RC4 评估当前稳态每分钟净收益（用于顶栏亏损预警与离线亏损冻结保护）：
- * - 已连通且有人力的网格工坊 / 启用产线的预计每分钟净产金
- * - 已占领资源点的被动产出价值（原料/分 × 2 金 + 金币/分）
- * - 核心技师代加工收入（4 金/分）
- * vs 每分钟总雇佣工资（普通人力 × 1 金/分）。
+ * RC3/RC4/RC7-fix1 评估当前稳态每分钟净收益与现金流健康度（用于顶栏显示与离线防亏冻结保护）：
+ * - 区分「实际现金流」与「未售库存估值」
+ * - 缺料且无自动买料/资源点供料 -> 实际产出 0，触发停产与防亏保护
+ * - 开自动买料但未开自动卖弹 -> 持续消耗现金且无卖弹入账，触发防亏保护
+ * - 开自动买料+自动卖弹但现有金币不足以补齐保留阈值前原料 -> 触发防亏保护
  */
 export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): ProfitabilitySummary {
+  let resourceValuePerMin = 0;
+  let resourceMatPerMin = 0;
+  let resourceGoldPerMin = 0;
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (rp && rp.owner === 'player') {
+      resourceMatPerMin += rp.yieldMaterialsPerMin;
+      resourceGoldPerMin += rp.yieldMoneyPerMin ?? 0;
+      resourceValuePerMin += rp.yieldMaterialsPerMin * ECONOMY.materialPrice + (rp.yieldMoneyPerMin ?? 0);
+    }
+  }
+
   let productionNetGoldPerMin = 0;
+  let realizedWorkshopCashPerMin = 0;
+  let unsoldValuePerMin = 0;
+  let stopReason: string | null = null;
+  let anyAutoBuyWithoutSell = false;
+  let cashStarvedForKeep = false;
+
   if (s.workshop.active) {
-    productionNetGoldPerMin = evaluateWorkshopForecast(s, nowRealMs).netGoldPerMin;
+    const snap = getWorkshopStaffSnapshot(s);
+    const totalLoaderBatchesPerMin = snap.runningLoaderIds.reduce(
+      (sum, lid) => sum + MINUTE_MS / loaderTargetMs(snap.loaderStaff[lid] ?? 1),
+      0,
+    );
+    const totalPressDemand = snap.runningPressIds.reduce((sum, pid) => {
+      const pc = s.workshop.layout[pid];
+      if (!pc || pc.type !== 'press') return sum;
+      const rec: RecipeId = pc.recipe ?? 'pistol1';
+      if (!s.learned[rec]) return sum;
+      return sum + MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1);
+    }, 0);
+    const scale = totalPressDemand > 0 ? Math.min(1, totalLoaderBatchesPerMin / totalPressDemand) : 0;
+
+    let anyRunnablePress = false;
+    let starvedPressCount = 0;
+    let totalRunningPresses = 0;
+
+    for (const pid of snap.runningPressIds) {
+      const pc = s.workshop.layout[pid];
+      if (!pc || pc.type !== 'press') continue;
+      const rec: RecipeId = pc.recipe ?? 'pistol1';
+      if (!s.learned[rec]) continue;
+      totalRunningPresses += 1;
+      const r = RECIPES[rec];
+      const batchesPerMin = (MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1)) * scale;
+      if (batchesPerMin <= 0) continue;
+
+      const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+      const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+      const hasLocalSupply =
+        s.materials >= r.materialsPerBatch ||
+        resourceMatPerMin > 0 ||
+        Boolean(pc.inProgress) ||
+        (pc.inputBuffer ?? 0) > 0;
+
+      if (!allowBuy && !hasLocalSupply) {
+        starvedPressCount += 1;
+        continue;
+      }
+      if (allowBuy && !hasLocalSupply && s.money < (r.materialsPerBatch - s.materials) * ECONOMY.materialPrice) {
+        starvedPressCount += 1;
+        if (!stopReason) stopReason = '工坊：缺原料且金币不足，无法自动买料';
+        continue;
+      }
+
+      anyRunnablePress = true;
+      const unitPrice = getAmmoSellTierInfo(s, rec, nowRealMs).unitPrice;
+      const matCostPerBatch = r.materialsPerBatch * ECONOMY.materialPrice;
+      const netPerBatch = Math.max(0, unitPrice - matCostPerBatch);
+
+      if (allowBuy && !allowSell) {
+        anyAutoBuyWithoutSell = true;
+        realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
+        unsoldValuePerMin += batchesPerMin * unitPrice;
+        if (!stopReason) stopReason = '工坊：已开自动买料但未开自动卖弹，持续消耗现金';
+      } else if (allowBuy && allowSell) {
+        // 检查现有现金是否足以买料跨过保留阈值并产出首笔售弹现金
+        let keep = Math.max(0, Math.floor(pc.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24));
+        for (const other of Object.values(s.workshop.layout)) {
+          if (other.type !== 'press' || (other.recipe ?? 'pistol1') !== rec) continue;
+          const oSell = other.autoSellAmmo !== undefined ? Boolean(other.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+          if (!oSell) continue;
+          keep = Math.max(keep, Math.max(0, Math.floor(other.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24)));
+        }
+        const needRoundsToSell = Math.max(0, keep + r.roundsPerBatch - s.ammo[rec]);
+        const needBatchesToSell = Math.ceil(needRoundsToSell / r.roundsPerBatch);
+        const needMats = Math.max(0, needBatchesToSell * r.materialsPerBatch - s.materials);
+        const cashToFirstSale = needMats * ECONOMY.materialPrice;
+        if (s.money < cashToFirstSale) {
+          cashStarvedForKeep = true;
+          realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
+          if (!stopReason) stopReason = `工坊：余额不足以在保留 ${keep} 发前完成首笔自动卖弹`;
+        } else {
+          productionNetGoldPerMin += batchesPerMin * netPerBatch;
+          realizedWorkshopCashPerMin += batchesPerMin * netPerBatch;
+        }
+      } else if (!allowBuy && allowSell) {
+        productionNetGoldPerMin += batchesPerMin * netPerBatch;
+        realizedWorkshopCashPerMin += batchesPerMin * unitPrice;
+      } else {
+        // 不买料不卖弹，仅消耗已有/资源点原料产出库存估值
+        productionNetGoldPerMin += batchesPerMin * netPerBatch;
+        unsoldValuePerMin += batchesPerMin * netPerBatch;
+      }
+    }
+
+    if (totalRunningPresses === 0 && snap.diagnosis.connectedPressIds.length > 0) {
+      stopReason = '工坊：装料台或加工台无人值守，停产';
+    } else if (!anyRunnablePress && starvedPressCount > 0 && !stopReason) {
+      stopReason = '工坊：缺原料且未开自动买料，停开新批';
+    }
   } else {
     for (const line of s.lines) {
       const persons = linePersons(s, line);
@@ -121,14 +236,15 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       const unitPrice = getAmmoSellTierInfo(s, line.recipe, nowRealMs).unitPrice;
       const netPerBatch = Math.max(0, unitPrice - r.materialsPerBatch * ECONOMY.materialPrice);
       productionNetGoldPerMin += batchesPerMin * netPerBatch;
-    }
-  }
-
-  let resourceValuePerMin = 0;
-  for (const tile of s.world.tiles) {
-    const rp = tile.resourcePoint;
-    if (rp && rp.owner === 'player') {
-      resourceValuePerMin += rp.yieldMaterialsPerMin * ECONOMY.materialPrice + (rp.yieldMoneyPerMin ?? 0);
+      if (line.autoSellAmmo) {
+        realizedWorkshopCashPerMin += batchesPerMin * (line.autoBuyMaterials ? netPerBatch : unitPrice);
+      } else if (line.autoBuyMaterials) {
+        anyAutoBuyWithoutSell = true;
+        realizedWorkshopCashPerMin -= batchesPerMin * r.materialsPerBatch * ECONOMY.materialPrice;
+        unsoldValuePerMin += batchesPerMin * unitPrice;
+      } else {
+        unsoldValuePerMin += batchesPerMin * netPerBatch;
+      }
     }
   }
 
@@ -137,6 +253,14 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   const wagesPerMin = s.workers * ECONOMY.wagePerWorkerPerMinute;
   const expectedIncomePerMin = productionNetGoldPerMin + resourceValuePerMin + contractIncomePerMin;
   const netGoldPerMin = expectedIncomePerMin - wagesPerMin;
+  const actualCashNetPerMin =
+    realizedWorkshopCashPerMin + resourceGoldPerMin + contractIncomePerMin - wagesPerMin;
+
+  const isLoss =
+    (anyAutoBuyWithoutSell && actualCashNetPerMin < 0) ||
+    cashStarvedForKeep ||
+    expectedIncomePerMin < wagesPerMin;
+
   return {
     expectedIncomePerMin,
     productionNetGoldPerMin,
@@ -144,7 +268,10 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     contractIncomePerMin,
     wagesPerMin,
     netGoldPerMin,
-    isLoss: expectedIncomePerMin < wagesPerMin,
+    actualCashNetPerMin,
+    unsoldValuePerMin,
+    stopReason,
+    isLoss,
   };
 }
 
