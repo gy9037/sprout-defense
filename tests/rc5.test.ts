@@ -59,7 +59,7 @@ test('RC5 单台加工台 0~3 人速度倍率（1.0×/1.6×/2.2×）与严格人
   assert.equal(adjustPressStaff(s, '2,1', 1).ok, false);
 
   // 推进 6000ms：预置 2 批半成品测纯加工台 3 人 2.2× 速（2727ms × 2 = 5454ms < 6000ms），应产出 2 批
-  s.workshop.semiFinished.pistol1 = 2;
+  s.workshop.layout['2,1']!.inputBuffer = 2;
   const rep = advance(s, 6000);
   assert.equal(rep.batchesCompleted, 2);
   assert.equal(s.ammo.pistol1, 24);
