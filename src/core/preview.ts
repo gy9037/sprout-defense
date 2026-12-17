@@ -228,7 +228,11 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
         const needBatchesToSell = Math.ceil(needRoundsToSell / r.roundsPerBatch);
         const needMats = Math.max(0, needBatchesToSell * r.materialsPerBatch - s.materials);
         const cashToFirstSale = needMats * ECONOMY.materialPrice;
-        if (s.money < cashToFirstSale) {
+        // RC7-fix6 #22：若尚未领取首批弹药启动任务金（40 金）且首批已开工或资金/原料足以开工，则计入即将到账的首奖资金
+        const firstBatchMatNeed = wipBatches > 0 ? 0 : Math.max(0, r.materialsPerBatch - s.materials);
+        const canEarnFirstReward = !s.flags.firstAmmoTaskPaid && s.money >= firstBatchMatNeed * ECONOMY.materialPrice;
+        const availableCashForFirstSale = s.money + (canEarnFirstReward ? ECONOMY.firstAmmoTaskReward : 0);
+        if (availableCashForFirstSale < cashToFirstSale) {
           cashStarvedForKeep = true;
           realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
           if (!stopReason) stopReason = `工坊：余额不足以在保留 ${effectiveKeep} 发前完成首笔自动卖弹`;

@@ -1192,3 +1192,84 @@ test('RC7-fix5 #22：顶栏离线状态灯与实际结算一致（双台切换�
   assert.equal(finiteHint.status, 'conditional');
   assert.ok(finiteHint.label.includes('按时长判定'));
 });
+
+test('RC7-fix6 #22：步枪弹有限原料（1/2/5/10m 为 100/107/101/100）离线灯显「按时长判定」；零收支显「零收支平账」；未领首奖工坊与离线灯一致无误报', () => {
+  const t0 = new Date(2026, 11, 17, 9, 0, 0, 0).getTime();
+
+  // 1) 步枪弹线：100 金、28 料、2 雇工、首奖已领、关买开卖留 96 发
+  //    离开 1/2/5/10 分钟分别实得 100(冻)/107/101/100(冻)，顶栏必须显示「按时长判定」而非「已锁定防亏」
+  const rifleBase = newGame(t0);
+  rifleBase.workshop.active = true;
+  rifleBase.learned.rifle1 = true;
+  rifleBase.flags.firstAmmoTaskPaid = true;
+  rifleBase.money = 100;
+  rifleBase.materials = 28;
+  rifleBase.workers = 2;
+  rifleBase.workshop.layout['2,1']!.recipe = 'rifle1';
+  setPressAutomation(rifleBase, '2,1', { autoBuyMaterials: false, autoSellAmmo: true, autoSellKeepRounds: 96 });
+
+  const rifleHint = evaluateOfflineLampHint(rifleBase, t0);
+  assert.equal(rifleHint.status, 'conditional', '1m/10m 亏损但 2m/5m 盈利，必须判定为按时长判定');
+  assert.ok(rifleHint.label.includes('按时长判定'));
+
+  const expectedByMin: Array<[number, number, boolean]> = [
+    [1, 100, true],
+    [2, 107, false],
+    [5, 101, false],
+    [10, 100, true],
+  ];
+  for (const [min, expMoney, expFrozen] of expectedByMin) {
+    const s = deserialize(serialize(rifleBase));
+    const rep = syncToReal(s, t0 + min * 60_000, { isOffline: true });
+    assert.equal(rep.offlineFrozenForLoss, expFrozen, `步枪弹离线 ${min}m 冻结判定`);
+    assert.equal(s.money, expMoney, `步枪弹离线 ${min}m 余额应为 ${expMoney}`);
+  }
+
+  // 2) 零收支平账：100 金、0 料、0 雇工、首奖已领、关买开卖留 96 发 -> 顶栏显「零收支平账」，绝不预告正收益
+  const flatState = newGame(t0);
+  flatState.workshop.active = true;
+  flatState.flags.firstAmmoTaskPaid = true;
+  flatState.money = 100;
+  flatState.materials = 0;
+  flatState.workers = 0;
+  setPressAutomation(flatState, '2,1', { autoBuyMaterials: false, autoSellAmmo: true, autoSellKeepRounds: 96 });
+
+  const flatHint = evaluateOfflineLampHint(flatState, t0);
+  assert.equal(flatHint.status, 'flat');
+  assert.ok(flatHint.label.includes('零收支平账'));
+  assert.ok(!flatHint.tooltip.includes('可正收益'));
+  const flatRep = syncToReal(flatState, t0 + 10 * 60_000, { isOffline: true });
+  assert.equal(flatRep.offlineFrozenForLoss, false);
+  assert.equal(flatState.money, 100);
+  assert.equal(flatRep.income, 0);
+  assert.equal(flatRep.wagesPaid, 0);
+
+  // 3) 未领首奖（4 金→0 金、0 料、1 雇工、开买开卖留 96 发）：离线灯与工坊状态均无误报，10m 实得 522 金/96 发且重载不重发首奖
+  const firstS = newGame(t0);
+  firstS.workshop.active = true;
+  firstS.flags.firstAmmoTaskPaid = false;
+  firstS.money = 4;
+  firstS.materials = 0;
+  firstS.workers = 1;
+  setPressAutomation(firstS, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 });
+  syncToReal(firstS, t0 + 1_000, { isOffline: false });
+  assert.equal(firstS.money, 0);
+
+  const firstProf = evaluateOfflineProfitability(firstS, firstS.lastRealMs);
+  const firstHint = evaluateOfflineLampHint(firstS, firstS.lastRealMs);
+  assert.equal(firstHint.status, 'ok');
+  assert.equal(firstProf.stopReason, null, '首奖 40 金足够续产首卖，工坊不得误报无法首卖');
+  assert.equal(firstProf.isLoss, false, '首奖足够续产时不得显示净耗告警');
+
+  const firstRep = syncToReal(firstS, firstS.lastRealMs + 10 * 60_000, { isOffline: true });
+  assert.equal(firstRep.offlineFrozenForLoss, false);
+  assert.equal(firstRep.taskRewardIncome, 40);
+  assert.equal(firstS.money, 522);
+  assert.equal(firstS.ammo.pistol1, 96);
+
+  // 重载不重复领首奖
+  const reloaded = deserialize(serialize(firstS));
+  const reloadRep = syncToReal(reloaded, reloaded.lastRealMs + 60_000, { isOffline: false });
+  assert.equal(reloadRep.taskRewardIncome, 0);
+  assert.equal(reloaded.flags.firstAmmoTaskPaid, true);
+});

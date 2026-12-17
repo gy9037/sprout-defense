@@ -258,7 +258,7 @@ function collectStopReasons(s: GameState, report: Report): void {
 }
 
 export interface OfflineLampHint {
-  status: 'ok' | 'locked' | 'conditional';
+  status: 'ok' | 'flat' | 'locked' | 'conditional';
   label: string;
   tooltip: string;
 }
@@ -303,29 +303,46 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
   probeRep.startAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
   probeRep.endAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
 
-  advance(probe, MINUTE_MS, probeRep);
-  const loss1m = isOfflineProbeLoss(s.money, probe, probeRep);
-  advance(probe, 9 * MINUTE_MS, probeRep);
-  const loss10m = isOfflineProbeLoss(s.money, probe, probeRep);
+  const checkpointsMin = [1, 2, 5, 10] as const;
+  let elapsedMin = 0;
+  const outcomes: Array<'profit' | 'flat' | 'loss'> = [];
+  for (const targetMin of checkpointsMin) {
+    advance(probe, (targetMin - elapsedMin) * MINUTE_MS, probeRep);
+    elapsedMin = targetMin;
+    if (isOfflineProbeLoss(s.money, probe, probeRep)) {
+      outcomes.push('loss');
+    } else if (probe.money > s.money) {
+      outcomes.push('profit');
+    } else {
+      outcomes.push('flat');
+    }
+  }
 
-  if (loss1m && loss10m) {
+  if (outcomes.every((o) => o === 'loss')) {
     return {
       status: 'locked',
       label: '离线挂机：已锁定防亏',
-      tooltip: '按当前状态试算（1～10 分钟）无法覆盖支出，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+      tooltip: '按当前状态试算（1/2/5/10 分钟）均无法覆盖支出，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
     };
   }
-  if (!loss1m && !loss10m) {
+  if (outcomes.every((o) => o === 'profit')) {
     return {
       status: 'ok',
       label: '离线挂机：预计可收益',
-      tooltip: '按当前状态试算（1～10 分钟）可正收益结算；实际按返回时离开时长结算（上限 8 小时），若期间出现净亏损、欠薪或遣散将自动冻结为 0 收益 0 扣薪',
+      tooltip: '按当前状态试算（1/2/5/10 分钟）均可正收益结算；实际按返回时离开时长结算（上限 8 小时），若期间出现净亏损、欠薪或遣散将自动冻结为 0 收益 0 扣薪',
+    };
+  }
+  if (outcomes.every((o) => o === 'flat')) {
+    return {
+      status: 'flat',
+      label: '离线挂机：零收支平账',
+      tooltip: '按当前状态试算（1/2/5/10 分钟）无净现金增减（0 收入或收支相抵），返回时按实际离开时长结算（上限 8 小时），余额预计保持不变',
     };
   }
   return {
     status: 'conditional',
     label: '离线挂机：按时长判定',
-    tooltip: '短时与长时离线试算结果不同（如有限原料耗尽或尚未达成首笔成交）；返回时按实际离开时长判定（上限 8 小时），盈利则结算，亏损则自动冻结为 0 收益 0 扣薪',
+    tooltip: '不同离线时长（1/2/5/10 分钟）试算结果不同；返回时按实际离开时长判定（上限 8 小时），盈利则结算，亏损则自动冻结为 0 收益 0 扣薪',
   };
 }
 
