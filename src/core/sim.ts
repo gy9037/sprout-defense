@@ -420,33 +420,64 @@ export function syncToReal(
       s.lastRealMs = nowRealMs;
       s.recentCashLedger = [];
       report.offlineFrozenForLoss = true;
-      // RC7-fix9 #22：按离开前原始状态 s 与本次实际试算事件 probeRep 判定冻结原因：
-      // 若本次试算已实际成交且无欠薪，严禁采用静态「无法完成首笔自动卖弹」或「欠薪/无人」文案，直接给出预计净亏保护说明。
+      // RC7-fix10 #22：按离开前原始状态 s 与本次实际试算事件 probeRep 判定冻结原因：
+      // 1) 若本次试算已实际成交，按欠薪/预计净亏提示，严禁回退静态「无法完成首笔自动卖弹」或「欠薪/无人」；
+      // 2) 若本次试算尚未成交且无欠薪/遣散，而静态原因为「首卖余额不足」，则基于试算终态 probe 续跑 10 分钟核实：
+      //    若续跑能无欠薪完成首卖，说明只是尚在加工未到成交时点，提示尚在加工与预计净亏，严禁误报资金不足。
       collectStopReasons(s, report);
       if (report.stopReasons.length === 0) {
         const probeDebtOrDismiss =
           probeRep.debtAdded > 0 || probeRep.dismissedIdle + probeRep.dismissedProduction > 0;
+        const estLoss = Math.max(0, s.money - probe.money);
         if (probeRep.autoSoldIncome > 0) {
           if (probeDebtOrDismiss) {
             report.stopReasons.push('工坊：离线期间预计无法支付工资，已触发防亏保护');
           } else {
-            const estLoss = Math.max(0, s.money - probe.money);
             report.stopReasons.push(
               estLoss > 0
                 ? `工坊：本次离线试算预计净亏 ${estLoss} 金，已触发防亏保护`
                 : '工坊：离线期间现金流净亏损，已触发防亏保护',
             );
           }
-        } else if (prof.stopReason) {
-          report.stopReasons.push(prof.stopReason);
         } else if (probeDebtOrDismiss) {
-          report.stopReasons.push(
-            probeRep.autoSpentMoney > 0
-              ? '工坊：首卖前资金不足，离线期间预计欠薪触发防亏保护'
-              : '工坊：离线期间预计无法支付工资，已触发防亏保护',
-          );
+          if (prof.stopReason) {
+            report.stopReasons.push(prof.stopReason);
+          } else {
+            report.stopReasons.push(
+              probeRep.autoSpentMoney > 0
+                ? '工坊：首卖前资金不足，离线期间预计欠薪触发防亏保护'
+                : '工坊：离线期间预计无法支付工资，已触发防亏保护',
+            );
+          }
         } else {
-          report.stopReasons.push('工坊：离线期间现金流净亏损或无法覆盖工资，已触发防亏保护');
+          let staticReason = prof.stopReason;
+          let waitingFirstSale = false;
+          if (staticReason && staticReason.includes('完成首笔自动卖弹')) {
+            const cont = structuredClone(probe);
+            const contRep = emptyReport();
+            advance(cont, 10 * MINUTE_MS, contRep);
+            const contDebtOrDismiss =
+              contRep.debtAdded > 0 || contRep.dismissedIdle + contRep.dismissedProduction > 0;
+            if (contRep.autoSoldIncome > 0 && !contDebtOrDismiss) {
+              staticReason = null;
+              waitingFirstSale = true;
+            }
+          }
+          if (staticReason) {
+            report.stopReasons.push(staticReason);
+          } else if (waitingFirstSale) {
+            report.stopReasons.push(
+              estLoss > 0
+                ? `工坊：首卖尚在加工中，本次离线试算预计净亏 ${estLoss} 金，已触发防亏保护`
+                : '工坊：首卖尚在加工中，已触发防亏保护',
+            );
+          } else {
+            report.stopReasons.push(
+              estLoss > 0
+                ? `工坊：本次离线试算预计净亏 ${estLoss} 金，已触发防亏保护`
+                : '工坊：离线期间现金流净亏损或无法覆盖工资，已触发防亏保护',
+            );
+          }
         }
       }
       report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
