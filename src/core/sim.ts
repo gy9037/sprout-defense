@@ -257,6 +257,78 @@ function collectStopReasons(s: GameState, report: Report): void {
   }
 }
 
+export interface OfflineLampHint {
+  status: 'ok' | 'locked' | 'conditional';
+  label: string;
+  tooltip: string;
+}
+
+/**
+ * 离线真实试跑亏损判据（与 syncToReal 及顶栏离线提示共用单一真源）：
+ * 仅以真实现金余额与欠薪/遣散为准，严禁将未售出库存按固定价折算抵扣工资，也不因阶梯降价误判真实盈利。
+ */
+export function isOfflineProbeLoss(startMoney: number, probe: GameState, probeRep: Report): boolean {
+  return (
+    probeRep.debtAdded > 0 ||
+    probeRep.dismissedIdle + probeRep.dismissedProduction > 0 ||
+    probe.money < startMoney
+  );
+}
+
+/**
+ * RC7-fix5 #22：顶栏离线状态灯提示（使用与离线结算同源的 1 分钟与 10 分钟真实试跑，避免时长未知时承诺确定结果）
+ */
+export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs): OfflineLampHint {
+  if (!s.workshop.active) {
+    const prof = evaluateOfflineProfitability(s, nowRealMs);
+    if (prof.isLoss) {
+      return {
+        status: 'locked',
+        label: '离线挂机：已锁定防亏',
+        tooltip: '当前预计收益低于工资，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+      };
+    }
+    return {
+      status: 'ok',
+      label: '离线挂机：预计可收益',
+      tooltip: '当前稳态预计可正收益；实际按返回时离开时长结算（上限 8 小时），若期间亏损将自动冻结为 0 收益 0 扣薪',
+    };
+  }
+
+  const probe = structuredClone(s);
+  probe.lastRealMs = nowRealMs;
+  const probeRep = emptyReport();
+  probeRep.startMoney = probe.money;
+  probeRep.endMoney = probe.money;
+  probeRep.startAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+  probeRep.endAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+
+  advance(probe, MINUTE_MS, probeRep);
+  const loss1m = isOfflineProbeLoss(s.money, probe, probeRep);
+  advance(probe, 9 * MINUTE_MS, probeRep);
+  const loss10m = isOfflineProbeLoss(s.money, probe, probeRep);
+
+  if (loss1m && loss10m) {
+    return {
+      status: 'locked',
+      label: '离线挂机：已锁定防亏',
+      tooltip: '按当前状态试算（1～10 分钟）无法覆盖支出，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+    };
+  }
+  if (!loss1m && !loss10m) {
+    return {
+      status: 'ok',
+      label: '离线挂机：预计可收益',
+      tooltip: '按当前状态试算（1～10 分钟）可正收益结算；实际按返回时离开时长结算（上限 8 小时），若期间出现净亏损、欠薪或遣散将自动冻结为 0 收益 0 扣薪',
+    };
+  }
+  return {
+    status: 'conditional',
+    label: '离线挂机：按时长判定',
+    tooltip: '短时与长时离线试算结果不同（如有限原料耗尽或尚未达成首笔成交）；返回时按实际离开时长判定（上限 8 小时），盈利则结算，亏损则自动冻结为 0 收益 0 扣薪',
+  };
+}
+
 export function syncToReal(
   s: GameState,
   nowRealMs: number,
@@ -291,17 +363,7 @@ export function syncToReal(
     advance(probe, Math.min(gap, OFFLINE_CAP_MS), probeRep);
     probe.lastRealMs = nowRealMs;
 
-    const netEconomicValueDelta =
-      (probe.money - s.money) +
-      (probe.materials - s.materials) * ECONOMY.materialPrice +
-      ((probe.ammo.pistol1 - s.ammo.pistol1) / RECIPES.pistol1.roundsPerBatch) * 8 +
-      ((probe.ammo.rifle1 - s.ammo.rifle1) / RECIPES.rifle1.roundsPerBatch) * 11;
-
-    const actualLoss =
-      probeRep.debtAdded > 0 ||
-      probeRep.dismissedIdle + probeRep.dismissedProduction > 0 ||
-      (probeRep.autoSpentMoney > 0 && probe.money < s.money) ||
-      (probeRep.wagesDue > 0 && netEconomicValueDelta < 0);
+    const actualLoss = isOfflineProbeLoss(s.money, probe, probeRep);
 
     if (actualLoss) {
       s.lastRealMs = nowRealMs;

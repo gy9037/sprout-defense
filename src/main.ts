@@ -49,7 +49,7 @@ import {
 import { PRESETS, findPreset } from './core/presets.ts';
 import { emptyReport, type Report } from './core/report.ts';
 import { loadAndSync, register, save, SAVE_KEY, TEST_SAVE_KEY } from './core/save.ts';
-import { advance, summarizeRecentCashflow, syncToReal } from './core/sim.ts';
+import { advance, evaluateOfflineLampHint, summarizeRecentCashflow, syncToReal } from './core/sim.ts';
 import {
   idleWorkers,
   productionWorkers,
@@ -561,7 +561,9 @@ function testBanner(): string {
 /** 顶栏：资产速览 + 常驻人力与薪资条 + 欠薪内联还款条（RC2 取消独立招募页） */
 function header(s: GameState): string {
   const f = forecast(s);
-  const prof = evaluateOfflineProfitability(s, Date.now());
+  const nowMs = Date.now();
+  const prof = evaluateOfflineProfitability(s, nowMs);
+  const offlineHint = evaluateOfflineLampHint(s, nowMs);
   const wf = evaluateWorkshopForecast(s);
   const wageElapsedMs = s.clockMs % MINUTE_MS;
   const wagePct = Math.min(100, (wageElapsedMs / MINUTE_MS) * 100);
@@ -602,8 +604,8 @@ function header(s: GameState): string {
       <span class="hud-pill">手枪 <b data-k="pistols">${s.pistols}</b></span>
       ${s.rifles > 0 || s.workbench.deployed ? `<span class="hud-pill">${renderIcon('ak47', 'AK-47', 16)} <b data-k="rifles">${s.rifles}</b></span>` : ''}
       <span class="hud-pill">基地 <b>机械师 ${LEVEL_ROMAN[s.mechanicLevel]}</b></span>
-      <span class="offline-lamp ${prof.isLoss ? 'locked' : 'ok'}" data-k="offline-lamp" title="${prof.isLoss ? '当前预计收益低于工资，离线将自动冻结（0 收益 0 扣薪）' : '当前稳态盈利，离线正常结算（上限 8 小时）'}">
-        <span class="dot"></span>${prof.isLoss ? '离线挂机：已锁定防亏' : '离线挂机：可收益'}
+      <span class="offline-lamp ${offlineHint.status}" data-k="offline-lamp" title="${esc(offlineHint.tooltip)}">
+        <span class="dot"></span>${esc(offlineHint.label)}
       </span>
       ${yardOwned ? `<span class="ok" data-k="yard-yield">回收场 +3料/分（${nextYieldSec}s）</span>` : ''}
       ${s.activeBattle ? `<span class="ok">交战中：${esc(s.activeBattle.targetName)}</span>` : s.expedition ? `<span class="ok">出征中：${esc(s.expedition.targetName)}</span>` : ''}
@@ -1916,7 +1918,7 @@ function offlineView(r: Report): string {
       : '';
     return `<div class="modal"><div data-k="offline-bill" class="off-modal">
       <h3>离线结算已锁定（防亏保护）</h3>
-      <div class="hint" data-k="offline-frozen-msg">离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）。</div>
+      <div class="hint" data-k="offline-frozen-msg">本次离线期间预计净亏损或无法覆盖支出，已自动触发防亏保护（0 收益、0 扣薪）。</div>
       ${frozenReasonHtml}
       ${frozenCapHtml}
       <table>

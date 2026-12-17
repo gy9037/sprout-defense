@@ -321,6 +321,14 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
   background: #e07a5f;
   box-shadow: 0 0 6px #e07a5f;
 }
+.offline-lamp.conditional {
+  border-color: #8a6d37;
+  color: #f3d79c;
+}
+.offline-lamp.conditional .dot {
+  background: #e0b35f;
+  box-shadow: 0 0 6px #e0b35f;
+}
 .loss-warn {
   color: #f28b74;
   font-weight: 600;
