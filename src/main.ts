@@ -1922,7 +1922,7 @@ function offlineView(r: Report): string {
       ${frozenReasonHtml}
       ${frozenCapHtml}
       <table>
-        <tr><td>实际离开时长</td><td class="num">${rawHrs} 小时${r.cappedByOfflineLimit ? '（超 8 小时上限）' : ''}</td></tr>
+        <tr><td>实际离开时长</td><td class="num">${fmtDurationCompact(r.rawGapMs)}${r.cappedByOfflineLimit ? '（超 8 小时上限）' : ''}</td></tr>
         <tr><td>离线收益 / 扣薪</td><td class="num">+0 金 / 0 金</td></tr>
       </table>
       <div class="row" style="margin-top:12px"><button data-act="close-offline" class="btn-primary">确认并继续经营</button></div>

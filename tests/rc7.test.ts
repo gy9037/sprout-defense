@@ -1428,3 +1428,53 @@ test('RC7-fix8 #22：360s/2人 与 480s/3人 代工首卖前欠薪风险必须�
     assert.equal(rel.workers, 3);
   }
 });
+
+test('RC7-fix9 #22：420s/2人 开工 12~17 秒存档离开 2 分钟已成交净亏时须提示净亏保护（严禁报无法首卖/欠薪/无人），10 分钟正常结算 411 金', () => {
+  const t0 = new Date(2026, 11, 17, 10, 45, 0, 0).getTime();
+  const base = newGame(t0);
+  base.workshop.active = true;
+  assert.equal(act.toggleCaptainContract(base, true).ok, true);
+  advance(base, 420_000);
+  assert.equal(act.buyRecipe(base, 'rifle1').ok, true);
+  base.workshop.layout['2,1']!.recipe = 'rifle1';
+  assert.equal(setPressAutomation(base, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  assert.equal(act.recruit(base).ok, true);
+  assert.equal(act.recruit(base).ok, true);
+
+  for (const sec of [12, 13, 14, 15, 16, 17]) {
+    const snap = deserialize(serialize(base));
+    advance(snap, sec * 1_000);
+    assert.equal(snap.flags.firstAmmoTaskPaid, true);
+    const startMoney = snap.money;
+    if (sec === 12) {
+      assert.equal(startMoney, 34);
+      assert.equal(snap.ammo.rifle1, 12);
+    }
+
+    // 离开 2 分钟：试算已成交但净亏 -> 防亏冻结保住原余额与 2 人，提示净亏保护，严禁报无法首卖/欠薪/无人
+    const off2 = deserialize(serialize(snap));
+    const rep2 = syncToReal(off2, off2.lastRealMs + 2 * 60_000, { isOffline: true });
+    assert.equal(rep2.offlineFrozenForLoss, true, `sec=${sec} 离开 2m 应触发防亏保护`);
+    assert.equal(off2.money, startMoney, `sec=${sec} 冻结必须保住原余额`);
+    assert.equal(off2.workers, 2);
+    assert.equal(rep2.income, 0);
+    assert.equal(rep2.wagesPaid, 0);
+    const reasonText = rep2.stopReasons.join('；');
+    assert.ok(reasonText.includes('净亏'), `sec=${sec} 须提示净亏保护，实际=${reasonText}`);
+    assert.ok(!reasonText.includes('首笔自动卖弹') && !reasonText.includes('首卖'), `sec=${sec} 已成交不得报无法首卖，实际=${reasonText}`);
+    assert.ok(!reasonText.includes('欠薪') && !reasonText.includes('无人'), `sec=${sec} 无欠薪无人不得误报，实际=${reasonText}`);
+    const rel2 = deserialize(serialize(off2));
+    assert.equal(rel2.money, startMoney);
+    assert.equal(rel2.workers, 2);
+
+    // 离开 10 分钟：正常盈利结算（sec=12 精确 411 金），重载不重奖
+    const off10 = deserialize(serialize(snap));
+    const rep10 = syncToReal(off10, off10.lastRealMs + 10 * 60_000, { isOffline: true });
+    assert.equal(rep10.offlineFrozenForLoss, false, `sec=${sec} 离开 10m 应正常结算`);
+    if (sec === 12) assert.equal(off10.money, 411);
+    assert.ok(off10.money > startMoney);
+    const rel10 = deserialize(serialize(off10));
+    const afterRel = syncToReal(rel10, rel10.lastRealMs + 60_000, { isOffline: false });
+    assert.equal(afterRel.taskRewardIncome, 0);
+  }
+});
