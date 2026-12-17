@@ -30,6 +30,7 @@ class SalvageYardScene extends Phaser.Scene {
   private unitSprites = new Map<string, Phaser.GameObjects.Image>();
   private unitLabels = new Map<string, Phaser.GameObjects.Text>();
   private enemySprites = new Map<string, Phaser.GameObjects.Image>();
+  private missPopTexts = new Map<number, Phaser.GameObjects.Text>();
   private nestLabel!: Phaser.GameObjects.Text;
   private phaseBanner!: Phaser.GameObjects.Text;
   private dragStart: { x: number; y: number } | null = null;
@@ -369,10 +370,41 @@ class SalvageYardScene extends Phaser.Scene {
       this.overlayGfx.fillRect(px - 18, py - 48, 36 * hpRatio, 5);
     }
 
-    // 弹道反馈
+    // 弹道反馈（命中亮金、未命中偏灰虚化）
     for (const sh of b.shots) {
-      this.overlayGfx.lineStyle(2, sh.weapon === 'ak47' ? 0xf4d35e : 0xffe8a3, 0.9);
+      const color = sh.hit ? (sh.weapon === 'ak47' ? 0xf4d35e : 0xffe8a3) : 0x9aa096;
+      const alpha = sh.hit ? 0.9 : 0.45;
+      this.overlayGfx.lineStyle(sh.hit ? 2 : 1.5, color, alpha);
       this.overlayGfx.lineBetween(sh.fromX * TILE_PX, sh.fromY * TILE_PX - 24, sh.toX * TILE_PX, sh.toY * TILE_PX - 20);
+    }
+
+    // 未命中轻量飘字反馈
+    const activeMissIds = new Set<number>();
+    for (const mp of b.missPops ?? []) {
+      activeMissIds.add(mp.id);
+      let txt = this.missPopTexts.get(mp.id);
+      const progress = 1 - Math.max(0, mp.ttlMs) / Math.max(1, mp.maxTtlMs);
+      const px = mp.x * TILE_PX;
+      const py = mp.y * TILE_PX - 56 - progress * 18;
+      if (!txt) {
+        txt = this.add
+          .text(px, py, '未命中', {
+            fontSize: '11px',
+            color: '#f2c094',
+            backgroundColor: 'rgba(20,22,19,0.72)',
+            padding: { x: 3, y: 1 },
+          })
+          .setOrigin(0.5)
+          .setDepth(1050);
+        this.missPopTexts.set(mp.id, txt);
+      }
+      txt.setPosition(px, py).setAlpha(Math.max(0.15, 1 - progress * 0.85));
+    }
+    for (const [id, txt] of this.missPopTexts.entries()) {
+      if (!activeMissIds.has(id)) {
+        txt.destroy();
+        this.missPopTexts.delete(id);
+      }
     }
 
     // 左键拖框多选矩形
