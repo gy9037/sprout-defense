@@ -321,6 +321,22 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
   background: #e07a5f;
   box-shadow: 0 0 6px #e07a5f;
 }
+.offline-lamp.conditional {
+  border-color: #8a6d37;
+  color: #f3d79c;
+}
+.offline-lamp.conditional .dot {
+  background: #e0b35f;
+  box-shadow: 0 0 6px #e0b35f;
+}
+.offline-lamp.flat {
+  border-color: #4f5d6b;
+  color: #b8c7d4;
+}
+.offline-lamp.flat .dot {
+  background: #8ea4b8;
+  box-shadow: 0 0 6px #8ea4b8;
+}
 .loss-warn {
   color: #f28b74;
   font-weight: 600;
@@ -1306,4 +1322,310 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
   text-align: center;
   font-size: 12px;
   color: #d7e6dc;
+}
+
+
+/* ---------- RC7：顶栏代工切换与估算、分流器图解、单台自动化、极简备战、出征缺口提示、重构离线账单 ---------- */
+.top-contract-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #596d64;
+  background: rgba(25, 36, 38, 0.78);
+  color: #dbe6d9;
+  cursor: pointer;
+}
+.top-contract-toggle input { margin: 0; accent-color: var(--accent); }
+.hud-ws-est {
+  border-color: rgba(246, 193, 106, 0.45);
+  background: rgba(54, 46, 26, 0.55);
+}
+
+/* 分流器 1 进 3 出图解与接通诊断 */
+.ws-split-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-split-diagram {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  width: 138px;
+  padding: 4px;
+  background: rgba(14, 21, 23, 0.85);
+  border: 1px solid #4e615c;
+  border-radius: 6px;
+}
+.ws-sd-cell {
+  display: grid;
+  place-items: center;
+  min-height: 28px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #8f9e98;
+  background: rgba(30, 42, 44, 0.55);
+}
+.ws-sd-cell.empty { background: transparent; }
+.ws-sd-cell.center {
+  background: rgba(74, 58, 28, 0.85);
+  border: 1px solid #e2ad67;
+  color: #ffe2a8;
+  font-size: 13px;
+}
+.ws-sd-cell.in {
+  background: rgba(58, 86, 102, 0.75);
+  border: 1px solid #82b8d6;
+  color: #d6effc;
+}
+.ws-sd-cell.out {
+  background: rgba(54, 48, 36, 0.65);
+  border: 1px dashed #8a7f63;
+  color: #d2c8a8;
+}
+.ws-sd-cell.out.ok {
+  background: rgba(34, 72, 54, 0.85);
+  border: 1px solid #74c99b;
+  color: #c2ffe0;
+}
+.ws-sd-cell.out.rev {
+  background: rgba(88, 36, 30, 0.85);
+  border: 1px solid #eb866f;
+  color: #ffd0c4;
+}
+.ws-split-diag {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+/* 右侧单台自动化控制卡片 */
+.ws-qs-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  background: rgba(20, 30, 32, 0.78);
+  border: 1px solid #4d5f59;
+  border-radius: 6px;
+}
+.ws-qs-card + .ws-qs-card { margin-top: 6px; }
+.ws-qs-auto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 5px;
+  border-top: 1px dashed rgba(236, 233, 215, 0.14);
+  font-size: 12px;
+  color: #d5dfd2;
+}
+.ws-qs-auto label,
+.ws-press-auto label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.ws-press-auto {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Issue #25 极简备战卡片 */
+.loadout-card.compact {
+  padding: 12px 14px;
+}
+.loadout-summary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.loadout-stock-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.loadout-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.loadout-edit-drawer {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(236, 233, 215, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Issue #23 区域图出征加人缺口提示 */
+.preset-pick-block {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #4a5b56;
+  background: rgba(20, 30, 32, 0.72);
+  margin-bottom: 8px;
+}
+.pick-shortage-line {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(74, 34, 28, 0.52);
+  border: 1px solid rgba(235, 134, 111, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+.pick-shortage-text {
+  color: #ffd0c4;
+  line-height: 1.45;
+}
+.pick-shortage-acts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pick-shortage-acts button {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+/* Issue #21 重构离线账单 */
+.off-modal {
+  max-width: 680px;
+  width: min(94vw, 680px);
+}
+.off-hero {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+@media (max-width: 560px) {
+  .off-hero { grid-template-columns: 1fr; }
+}
+.off-hero-card {
+  padding: 9px 11px;
+  border-radius: 6px;
+  border: 1px solid #4f615b;
+  background: rgba(20, 30, 32, 0.82);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.off-hero-card span { font-size: 11.5px; color: var(--muted); }
+.off-hero-card b { font-size: 15px; line-height: 1.3; }
+.off-hero-card.pos { border-color: rgba(144, 190, 164, 0.6); }
+.off-hero-card.neg { border-color: rgba(235, 134, 111, 0.65); }
+.off-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.off-alert-item {
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  border: 1px solid rgba(246, 193, 106, 0.55);
+  background: rgba(74, 54, 22, 0.45);
+  color: #ffe3ab;
+}
+.off-alert-item.warn {
+  border-color: rgba(235, 134, 111, 0.65);
+  background: rgba(82, 32, 26, 0.5);
+  color: #ffd0c4;
+}
+.off-ledger-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+@media (max-width: 560px) {
+  .off-ledger-grid { grid-template-columns: 1fr; }
+}
+.off-ledger-col {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #4a5b56;
+  background: rgba(18, 27, 29, 0.78);
+}
+.off-ledger-col h4 {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.off-ledger-col ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+}
+.off-ledger-col li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.off-ammo-sec {
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid #4a5b56;
+  background: rgba(18, 27, 29, 0.72);
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+.off-ammo-sec ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.off-ammo-sec li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.off-more {
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px dashed #4a5b56;
+  background: rgba(18, 26, 28, 0.55);
+  font-size: 12px;
+}
+.off-more summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+}
+.off-more ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
