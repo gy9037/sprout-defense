@@ -1561,3 +1561,78 @@ test('RC7-fix10 #22：420s/2人 开工 12~19 秒存档离开 60~67 秒尚在加�
     assert.ok(!reason.includes('余额不足') && !reason.includes('资金不足') && !reason.includes('无法完成首笔自动卖弹'), `sec=${sec} 离开 60s 不得误报首卖资金不足，实际=${reason}`);
   }
 });
+
+test('RC7-fix11 #22：607s/4人 开工 12 秒档首卖(83s)早于欠薪(101s)时工坊与 60/82s 弹窗严禁误报无法首卖，82s 关代工买料 1 秒成交 11 金', () => {
+  const t0 = new Date(2026, 11, 17, 11, 35, 0, 0).getTime();
+  const base = newGame(t0);
+  base.workshop.active = true;
+  assert.equal(act.toggleCaptainContract(base, true).ok, true);
+  advance(base, 607_000);
+  assert.equal(act.buyRecipe(base, 'rifle1').ok, true);
+  base.workshop.layout['2,1']!.recipe = 'rifle1';
+  assert.equal(setPressAutomation(base, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  for (let i = 0; i < 4; i++) assert.equal(act.recruit(base).ok, true);
+  advance(base, 12_000);
+
+  assert.equal(base.money, 34);
+  assert.equal(base.ammo.rifle1, 12);
+  assert.equal(base.workers, 4);
+  assert.equal(base.flags.firstAmmoTaskPaid, true);
+
+  // 1) 工坊预估可提示后续工资风险，严禁误报无法首卖
+  const hint = evaluateOfflineLampHint(base, base.lastRealMs);
+  assert.equal(hint.workshopIsLoss, true);
+  assert.ok(hint.workshopStopReason && hint.workshopStopReason.includes('工资'), `工坊应提示后续工资风险，实际=${hint.workshopStopReason}`);
+  assert.ok(!hint.workshopStopReason.includes('完成首笔自动卖弹') && !hint.workshopStopReason.includes('首卖'), `工坊不得误报无法首卖，实际=${hint.workshopStopReason}`);
+
+  // 2) 离开 60 / 82 秒：首卖尚在加工，预计净亏 30 / 34 金，严禁断言无法首卖
+  for (const [sec, expectedLoss] of [[60, 30], [82, 34]] as const) {
+    const off = deserialize(serialize(base));
+    const rep = syncToReal(off, off.lastRealMs + sec * 1_000, { isOffline: true });
+    assert.equal(rep.offlineFrozenForLoss, true);
+    assert.equal(off.money, 34);
+    assert.equal(off.workers, 4);
+    assert.equal(rep.income, 0);
+    assert.equal(rep.wagesPaid, 0);
+    const reason = rep.stopReasons.join('；');
+    assert.ok(reason.includes('尚在加工') && reason.includes(`预计净亏 ${expectedLoss} 金`), `离开 ${sec}s 须提示尚在加工与净亏 ${expectedLoss} 金，实际=${reason}`);
+    assert.ok(!reason.includes('余额不足') && !reason.includes('资金不足') && !reason.includes('无法完成首笔自动卖弹'), `离开 ${sec}s 不得误报无法首卖，实际=${reason}`);
+    const rel = deserialize(serialize(off));
+    assert.equal(rel.money, 34);
+    assert.equal(rel.workers, 4);
+  }
+
+  // 3) 离开 83 / 94 / 100 秒：已成交但净亏 29 / 24 / 30 金；101 秒首次欠薪提示工资风险
+  for (const [sec, expectedLoss] of [[83, 29], [94, 24], [100, 30]] as const) {
+    const off = deserialize(serialize(base));
+    const rep = syncToReal(off, off.lastRealMs + sec * 1_000, { isOffline: true });
+    assert.equal(rep.offlineFrozenForLoss, true);
+    assert.equal(off.money, 34);
+    assert.equal(off.workers, 4);
+    const reason = rep.stopReasons.join('；');
+    assert.ok(reason.includes(`预计净亏 ${expectedLoss} 金`), `离开 ${sec}s 须提示预计净亏 ${expectedLoss} 金，实际=${reason}`);
+    assert.ok(!reason.includes('无法完成首笔自动卖弹'), `离开 ${sec}s 不得误报无法首卖，实际=${reason}`);
+  }
+  {
+    const off101 = deserialize(serialize(base));
+    const rep101 = syncToReal(off101, off101.lastRealMs + 101_000, { isOffline: true });
+    assert.equal(rep101.offlineFrozenForLoss, true);
+    assert.equal(off101.money, 34);
+    assert.equal(off101.workers, 4);
+    const reason = rep101.stopReasons.join('；');
+    assert.ok(reason.includes('工资'), `离开 101s 须提示工资风险，实际=${reason}`);
+    assert.ok(!reason.includes('无法完成首笔自动卖弹'), `离开 101s 不得误报无法首卖，实际=${reason}`);
+  }
+
+  // 4) 第 82 秒试算副本关闭代工与自动买料，再过 1 秒即可首卖 11 金
+  const probe82 = deserialize(serialize(base));
+  advance(probe82, 82_000);
+  assert.equal(probe82.money, 0);
+  assert.equal(act.toggleCaptainContract(probe82, false).ok, true);
+  assert.equal(setPressAutomation(probe82, '2,1', { autoBuyMaterials: false, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  const rep1 = advance(probe82, 1_000);
+  assert.equal(rep1.autoSoldIncome, 11);
+  assert.equal(rep1.contractIncome, 0);
+  assert.equal(rep1.autoSpentMoney, 0);
+  assert.equal(probe82.money, 11);
+});

@@ -162,6 +162,9 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
   const b0 = report.autoSpentMoney;
   const w0 = report.wagesPaid;
   settle(s, report);
+  if (report.firstAutoSaleElapsedMs === null && report.autoSoldIncome > 0) {
+    report.firstAutoSaleElapsedMs = report.elapsedMs;
+  }
   recordCashLedgerDelta(s, report.income - i0, report.autoSpentMoney - b0, report.wagesPaid - w0);
 
   while (remaining > 0) {
@@ -197,9 +200,21 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
     report.elapsedMs += dt;
     stepResourcePoints(s, report);
     settle(s, report);
+    if (report.firstAutoSaleElapsedMs === null && report.autoSoldIncome > 0) {
+      report.firstAutoSaleElapsedMs = report.elapsedMs;
+    }
     if (s.clockMs % MINUTE_MS === 0) {
       payWages(s, report);
+      if (
+        report.firstDebtOrDismissElapsedMs === null &&
+        (report.debtAdded > 0 || report.dismissedIdle + report.dismissedProduction > 0)
+      ) {
+        report.firstDebtOrDismissElapsedMs = report.elapsedMs;
+      }
       settle(s, report);
+      if (report.firstAutoSaleElapsedMs === null && report.autoSoldIncome > 0) {
+        report.firstAutoSaleElapsedMs = report.elapsedMs;
+      }
     }
     recordCashLedgerDelta(
       s,
@@ -325,20 +340,29 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
     }
   }
 
-  // RC7-fix8 #22：用真实 10 分钟试跑结果校正工坊首卖/发薪资金预警，杜绝时序导致的首卖前欠薪漏报与可首卖误报
+  // RC7-fix11 #22：按真实 10 分钟试跑中「首笔成交」与「首次欠薪/遣散」的先后顺序校正工坊预警：
+  // 只要首笔自动卖弹早于（或同刻于）首次欠薪发生，严禁断言无法首卖；若首卖后仍欠薪，改为提示后续工资风险。
   const probeHasDebtOrDismissal =
     probeRep.debtAdded > 0 || probeRep.dismissedIdle + probeRep.dismissedProduction > 0;
-  const probeReachedSaleCleanly = probeRep.autoSoldIncome > 0 && !probeHasDebtOrDismissal;
+  const probeFirstSaleBeforeDebt =
+    probeRep.firstAutoSaleElapsedMs !== null &&
+    (probeRep.firstDebtOrDismissElapsedMs === null ||
+      probeRep.firstAutoSaleElapsedMs <= probeRep.firstDebtOrDismissElapsedMs);
 
   let workshopStopReason = prof.stopReason;
   let workshopIsLoss = prof.isLoss;
 
-  if (workshopStopReason && workshopStopReason.includes('完成首笔自动卖弹') && probeReachedSaleCleanly) {
-    workshopStopReason = null;
-    workshopIsLoss = false;
+  if (workshopStopReason && workshopStopReason.includes('完成首笔自动卖弹') && probeFirstSaleBeforeDebt) {
+    if (probeHasDebtOrDismissal) {
+      workshopStopReason = '工坊：当前现金流预计无法支付工资';
+      workshopIsLoss = true;
+    } else {
+      workshopStopReason = null;
+      workshopIsLoss = false;
+    }
   } else if (!workshopStopReason && probeHasDebtOrDismissal) {
     workshopStopReason =
-      probeRep.autoSoldIncome === 0 && probeRep.autoSpentMoney > 0
+      !probeFirstSaleBeforeDebt && probeRep.autoSpentMoney > 0
         ? '工坊：首卖前资金不足，发薪时预计欠薪'
         : '工坊：当前现金流预计无法支付工资';
     workshopIsLoss = true;
@@ -456,9 +480,11 @@ export function syncToReal(
             const cont = structuredClone(probe);
             const contRep = emptyReport();
             advance(cont, 10 * MINUTE_MS, contRep);
-            const contDebtOrDismiss =
-              contRep.debtAdded > 0 || contRep.dismissedIdle + contRep.dismissedProduction > 0;
-            if (contRep.autoSoldIncome > 0 && !contDebtOrDismiss) {
+            const contFirstSaleBeforeDebt =
+              contRep.firstAutoSaleElapsedMs !== null &&
+              (contRep.firstDebtOrDismissElapsedMs === null ||
+                contRep.firstAutoSaleElapsedMs <= contRep.firstDebtOrDismissElapsedMs);
+            if (contFirstSaleBeforeDebt) {
               staticReason = null;
               waitingFirstSale = true;
             }

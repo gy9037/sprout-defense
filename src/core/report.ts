@@ -21,6 +21,9 @@ export interface Report {
   autoSoldBatches: Record<RecipeId, number>;
   autoSoldRounds: Record<RecipeId, number>;
   autoSoldIncome: number;
+  /** RC7-fix11 #22：试算推进中首笔自动卖弹与首次欠薪/遣散的先后时刻（ms），用于精确区分首卖前欠薪与首卖后欠薪 */
+  firstAutoSaleElapsedMs: number | null;
+  firstDebtOrDismissElapsedMs: number | null;
   /** RC7 #21：分项收入明细（autoSoldIncome + contractIncome + resourceMoneyGained + taskRewardIncome === income） */
   contractIncome: number;
   resourceMoneyGained: number;
@@ -60,6 +63,8 @@ export function emptyReport(): Report {
     autoSoldBatches: { pistol1: 0, rifle1: 0 },
     autoSoldRounds: { pistol1: 0, rifle1: 0 },
     autoSoldIncome: 0,
+    firstAutoSaleElapsedMs: null,
+    firstDebtOrDismissElapsedMs: null,
     contractIncome: 0,
     resourceMoneyGained: 0,
     taskRewardIncome: 0,
