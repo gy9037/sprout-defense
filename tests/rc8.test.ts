@@ -5,6 +5,7 @@ import { quoteAmmoSale } from '../src/core/market.ts';
 import { MAP_TILE_IDS } from '../src/core/config.ts';
 import { newGame } from '../src/core/state.ts';
 import { findTile, patchWorldResourcePoints } from '../src/core/world.ts';
+import { deserialize, serialize } from '../src/core/save.ts';
 import { evaluateWorkshopBalance } from '../src/core/workshopGrid.ts';
 
 test('RC8：近海漂浮残骸沉浸命名、堵料提示标点闭合与黑市批量阶梯卖弹精确对账', () => {
@@ -63,4 +64,21 @@ test('RC8-fix1：清仓留24与自动卖弹并发绝不多卖、旧档残骸地�
   wreck.name = '教学残骸';
   patchWorldResourcePoints(s.world);
   assert.equal(wreck.name, '近海漂浮残骸');
+});
+
+test('RC8-fix2：旧档出征途中教学残骸地名反序列化统一为近海漂浮残骸', () => {
+  const s = newGame(new Date(2026, 11, 17, 20, 0, 0, 0).getTime());
+  const wreck = findTile(s.world, MAP_TILE_IDS.tutorialWreck)!;
+  wreck.name = '教学残骸';
+  s.expedition = {
+    targetTileId: MAP_TILE_IDS.tutorialWreck,
+    targetName: '教学残骸',
+    squad: [{ weapon: 'pistol', ammo: 12 }],
+    startedAtClockMs: 0,
+    durationMs: 10_000,
+    elapsedMs: 3_000,
+  };
+  const restored = deserialize(serialize(s));
+  assert.equal(findTile(restored.world, MAP_TILE_IDS.tutorialWreck)?.name, '近海漂浮残骸');
+  assert.equal(restored.expedition?.targetName, '近海漂浮残骸');
 });

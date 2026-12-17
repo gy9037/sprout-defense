@@ -551,17 +551,42 @@ function mainlineGuideBar(s: GameState): string {
   const yardOwned = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint?.owner === 'player';
   const lighthouseOwned = findTile(s.world, MAP_TILE_IDS.lighthouseOutpost)?.resourcePoint?.owner === 'player';
 
+  const wsCap = gridCapForLevel(s.mechanicLevel);
+  const needsExpand = s.workshop.cols < wsCap.cols || s.workshop.rows < wsCap.rows;
   let stepIdx = 5;
-  let text = '主线已全部达成：可继续挑战 10 守军据点「油轮残骸」';
-  let ctaHtml = '';
+  let text = needsExpand
+    ? '主线已全部达成：可继续扩建至更高舱段并挑战「油轮残骸」'
+    : '主线已全部达成：可继续挑战 10 守军据点「油轮残骸」';
+  let ctaHtml = needsExpand && tab !== 'production' ? '<button data-tab="production" class="btn-subtle">去工坊扩舱</button>' : '';
   let doneAll = true;
 
-  if (!s.flags.firstAmmoTaskPaid) {
-    stepIdx = 1;
+  // RC8-fix2：按最高已达成里程碑倒序判定，保证战后减员、关闭自动买料或攻占灯塔升 Ⅳ 级扩舱均绝不倒退进度
+  if (lighthouseOwned) {
+    stepIdx = 5;
+    doneAll = true;
+  } else if (yardOwned) {
+    stepIdx = 5;
     doneAll = false;
-    text = `生产首批弹药，完工即领 +${ECONOMY.firstAmmoTaskReward} 金启动资金`;
-    ctaHtml = tab === 'production' ? '' : '<button data-tab="production" class="btn-primary">去工坊查看</button>';
-  } else if (s.workers === 0 || !anyAutoBuy) {
+    text = needsExpand
+      ? '可扩建工坊舱段，并挑战 8 守军据点「灯塔哨所」'
+      : '备齐弹夹并挑战 8 守军据点「灯塔哨所」';
+    ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
+  } else if (s.workbench.firstRifleRepaired) {
+    stepIdx = 4;
+    doneAll = false;
+    text = '备齐弹夹并攻占「沿岸回收场」，解锁每分钟 +3 份原料自动补给';
+    ctaHtml = '<button data-act="go-salvage" class="btn-primary">去攻占回收场</button>';
+  } else if (s.world.tutorialWreckClaimed) {
+    stepIdx = 4;
+    doneAll = false;
+    text = '前往回收整备台完成研究、部署并修复首把 AK-47';
+    ctaHtml = '<button data-act="go-workbench" class="btn-primary">去整备台</button>';
+  } else if (s.flags.firstAmmoTaskPaid && s.workers > 0 && anyAutoBuy) {
+    stepIdx = 3;
+    doneAll = false;
+    text = '派遣 1 名队员探索「近海漂浮残骸」（无战斗，必得整备台图纸）';
+    ctaHtml = '<button data-act="go-wreck" class="btn-primary">前往残骸</button>';
+  } else if (s.flags.firstAmmoTaskPaid) {
     stepIdx = 2;
     doneAll = false;
     text = !anyAutoBuy && s.workers === 0
@@ -575,40 +600,11 @@ function mainlineGuideBar(s: GameState): string {
         : tab !== 'production'
           ? '<button data-tab="production" class="btn-primary">去工坊配置</button>'
           : '';
-  } else if (!s.world.tutorialWreckClaimed) {
-    stepIdx = 3;
-    doneAll = false;
-    text = '派遣 1 名队员探索「近海漂浮残骸」（无战斗，必得整备台图纸）';
-    ctaHtml = '<button data-act="go-wreck" class="btn-primary">前往残骸</button>';
-  } else if (!s.workbench.firstRifleRepaired) {
-    stepIdx = 4;
-    doneAll = false;
-    text = '前往回收整备台完成研究、部署并修复首把 AK-47';
-    ctaHtml = '<button data-act="go-workbench" class="btn-primary">去整备台</button>';
-  } else if (!yardOwned) {
-    stepIdx = 4;
-    doneAll = false;
-    text = '备齐弹夹并攻占「沿岸回收场」，解锁每分钟 +3 份原料自动补给';
-    ctaHtml = '<button data-act="go-salvage" class="btn-primary">去攻占回收场</button>';
   } else {
-    const wsCap = gridCapForLevel(s.mechanicLevel);
-    const needsExpand = s.workshop.cols < wsCap.cols || s.workshop.rows < wsCap.rows;
-    if (needsExpand && !lighthouseOwned) {
-      stepIdx = 5;
-      doneAll = false;
-      text = '可扩建工坊舱段，并挑战 8 守军据点「灯塔哨所」';
-      ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
-    } else if (!needsExpand && !lighthouseOwned) {
-      stepIdx = 5;
-      doneAll = false;
-      text = '备齐弹夹并挑战 8 守军据点「灯塔哨所」';
-      ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
-    } else if (needsExpand && lighthouseOwned) {
-      stepIdx = 5;
-      doneAll = false;
-      text = '已攻占灯塔哨所！点击工坊右侧舱门扩建高阶工坊舱段';
-      ctaHtml = tab === 'production' ? '' : '<button data-tab="production" class="btn-primary">去工坊扩舱</button>';
-    }
+    stepIdx = 1;
+    doneAll = false;
+    text = `生产首批弹药，完工即领 +${ECONOMY.firstAmmoTaskReward} 金启动资金`;
+    ctaHtml = tab === 'production' ? '' : '<button data-tab="production" class="btn-primary">去工坊查看</button>';
   }
 
   if (goalBarCollapsed) {

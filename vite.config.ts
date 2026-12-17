@@ -11,9 +11,9 @@ function buildId(): string {
   try {
     const hash = execSync(`git log -1 --format=%h -- ${SOURCE}`, { encoding: 'utf8' }).trim();
     const dirty = execSync(`git status --porcelain -- ${SOURCE}`, { encoding: 'utf8' }).trim();
-    return `${version}-rc7 · ${hash}${dirty ? '+dirty' : ''}`;
+    return `${version}-rc8 · ${hash}${dirty ? '+dirty' : ''}`;
   } catch {
-    return `${version}-rc7`;
+    return `${version}-rc8`;
   }
 }
 

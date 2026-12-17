@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/末世方舟-首测RC7.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-首测RC8.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -92,7 +92,7 @@ try {
   // ---------- 1. 4 页签合并仓库 + 工坊去编号 + 直觉键鼠交互（空位弹菜单/右键转向/拖动换位/右键取消） ----------
   await check('RC6-01-两工序堵料配比与快捷派人', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /版本 0\.1\.0-rc7/);
+    assert.match(await text(), /版本 0\.1\.0-rc8/);
 
     // 顶栏严格为 4 个页签（工坊与仓库 / 黑市／整备台 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
