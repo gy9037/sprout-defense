@@ -552,7 +552,7 @@ function mainlineGuideBar(s: GameState): string {
   const lighthouseOwned = findTile(s.world, MAP_TILE_IDS.lighthouseOutpost)?.resourcePoint?.owner === 'player';
 
   let stepIdx = 5;
-  let text = '首测主线已全部达成：可继续扩建工坊并挑战油轮残骸';
+  let text = '主线已全部达成：可继续挑战 10 守军据点「油轮残骸」';
   let ctaHtml = '';
   let doneAll = true;
 
@@ -590,11 +590,25 @@ function mainlineGuideBar(s: GameState): string {
     doneAll = false;
     text = '备齐弹夹并攻占「沿岸回收场」，解锁每分钟 +3 份原料自动补给';
     ctaHtml = '<button data-act="go-salvage" class="btn-primary">去攻占回收场</button>';
-  } else if (s.mechanicLevel < 3 || !lighthouseOwned) {
-    stepIdx = 5;
-    doneAll = false;
-    text = '扩建高阶工坊舱段并挑战 8 守军据点「灯塔哨所」';
-    ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
+  } else {
+    const wsCap = gridCapForLevel(s.mechanicLevel);
+    const needsExpand = s.workshop.cols < wsCap.cols || s.workshop.rows < wsCap.rows;
+    if (needsExpand && !lighthouseOwned) {
+      stepIdx = 5;
+      doneAll = false;
+      text = '可扩建工坊舱段，并挑战 8 守军据点「灯塔哨所」';
+      ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
+    } else if (!needsExpand && !lighthouseOwned) {
+      stepIdx = 5;
+      doneAll = false;
+      text = '备齐弹夹并挑战 8 守军据点「灯塔哨所」';
+      ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
+    } else if (needsExpand && lighthouseOwned) {
+      stepIdx = 5;
+      doneAll = false;
+      text = '已攻占灯塔哨所！点击工坊右侧舱门扩建高阶工坊舱段';
+      ctaHtml = tab === 'production' ? '' : '<button data-tab="production" class="btn-primary">去工坊扩舱</button>';
+    }
   }
 
   if (goalBarCollapsed) {
@@ -1170,7 +1184,7 @@ function productionView(s: GameState): string {
               </div>
               ${
                 ws.cols < 12 || ws.rows < 5
-                  ? `<button class="ws-door" data-ws-act="expand" title="${canExpand ? `开启扩展舱至 ${capNow.cols}×${capNow.rows}` : `机械师达 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${doorLabel}</button>`
+                  ? `<button class="ws-door" data-ws-act="expand" title="${canExpand ? `开启扩展舱至 ${capNow.cols}×${capNow.rows}` : `${s.mechanicLevel === 1 ? '部署回收整备台' : s.mechanicLevel === 2 ? '攻占沿岸回收场' : '攻占灯塔哨所或油轮残骸'}晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${doorLabel}</button>`
                   : ''
               }
             </div>
@@ -1457,7 +1471,7 @@ function marketView(s: GameState): string {
           <button data-act="buy-ammo" data-recipe="pistol1" ${s.money < RECIPES.pistol1.buyBatchPrice ? 'disabled' : ''}>买 1 批（10 金）</button>
           <button data-act="sell-ammo" data-recipe="pistol1" ${s.ammo.pistol1 < 12 ? 'disabled' : ''}>卖 1 批（+${pTier.unitPrice} 金）</button>
           <button data-act="sell-ammo" data-recipe="pistol1" data-batches="5" ${s.ammo.pistol1 < 60 ? 'disabled' : ''}>卖 5 批（+${q5.totalRevenue} 金）</button>
-          <button data-act="sell-ammo" data-recipe="pistol1" data-batches="${Math.max(1, clearB)}" ${clearB < 1 ? 'disabled' : ''} title="售出超出 24 发保留量的全部整批弹药">清仓留24（+${qClear.totalRevenue} 金）</button>`;
+          <button data-act="sell-ammo" data-recipe="pistol1" data-keep="24" ${clearB < 1 ? 'disabled' : ''} title="售出超出 24 发保留量的全部整批弹药">清仓留24（+${qClear.totalRevenue} 金）</button>`;
       })(),
     },
     {
@@ -1476,7 +1490,7 @@ function marketView(s: GameState): string {
           <button data-act="buy-ammo" data-recipe="rifle1" ${s.money < RECIPES.rifle1.buyBatchPrice ? 'disabled' : ''}>买 1 批（14 金）</button>
           <button data-act="sell-ammo" data-recipe="rifle1" ${s.ammo.rifle1 < 12 ? 'disabled' : ''}>卖 1 批（+${rTier.unitPrice} 金）</button>
           <button data-act="sell-ammo" data-recipe="rifle1" data-batches="5" ${s.ammo.rifle1 < 60 ? 'disabled' : ''}>卖 5 批（+${q5.totalRevenue} 金）</button>
-          <button data-act="sell-ammo" data-recipe="rifle1" data-batches="${Math.max(1, clearB)}" ${clearB < 1 ? 'disabled' : ''} title="售出超出 24 发保留量的全部整批弹药">清仓留24（+${qClear.totalRevenue} 金）</button>`;
+          <button data-act="sell-ammo" data-recipe="rifle1" data-keep="24" ${clearB < 1 ? 'disabled' : ''} title="售出超出 24 发保留量的全部整批弹药">清仓留24（+${qClear.totalRevenue} 金）</button>`;
       })(),
     },
     {
@@ -2616,7 +2630,8 @@ function onClick(b: HTMLButtonElement): void {
         } else {
           const nextLv = Math.min(4, s.mechanicLevel + 1);
           const nextCap = gridCapForLevel(nextLv);
-          wsNotice = `当前机械师 ${LEVEL_ROMAN[s.mechanicLevel]} 级：攻占沿岸据点晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩舱至 ${nextCap.cols}×${nextCap.rows}`;
+          const how = s.mechanicLevel === 1 ? '部署回收整备台' : s.mechanicLevel === 2 ? '攻占沿岸回收场' : '攻占灯塔哨所或油轮残骸';
+          wsNotice = `当前机械师 ${LEVEL_ROMAN[s.mechanicLevel]} 级：${how}晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩舱至 ${nextCap.cols}×${nextCap.rows}`;
           return { ok: false, reason: wsNotice };
         }
         return res;
@@ -2761,6 +2776,10 @@ function onClick(b: HTMLButtonElement): void {
     case 'buy-ammo':
       return run((s) => act.buyAmmoBatch(s, recipe));
     case 'sell-ammo': {
+      if (d.keep !== undefined) {
+        const keep = Math.max(0, Number(d.keep));
+        return run((s) => act.sellAmmoKeepRounds(s, recipe, keep));
+      }
       const batches = Math.max(1, Number(d.batches) || 1);
       return run((s) => act.sellAmmoBatch(s, recipe, batches));
     }

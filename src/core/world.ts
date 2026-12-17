@@ -150,6 +150,9 @@ export function createInitialWorld(): WorldState {
 /** 老存档迁移补齐 RC4 新增高阶占领点（不影响已占领的沿岸回收场及其他节点） */
 export function patchWorldResourcePoints(world: WorldState): void {
   for (const tile of world.tiles) {
+    if (tile.id === MAP_TILE_IDS.tutorialWreck || tile.kind === 'tutorial_wreck') {
+      tile.name = '近海漂浮残骸';
+    }
     const spec = RESOURCE_POINT_SPECS[tile.id];
     if (!spec) continue;
     if (tile.kind !== 'resource_point' || !tile.resourcePoint) {

@@ -335,7 +335,7 @@ class SalvageYardScene extends Phaser.Scene {
 
       const ammoNow = u.activeWeapon === u.primaryWeapon ? u.ammo : u.backupPistolAmmo;
       const wTag = u.activeWeapon === 'ak47' ? 'AK' : '手枪';
-      const isMoving = b.phase === 'active' && u.moveTarget !== null;
+      const isMoving = b.phase === 'active' && (u.isMoving || u.moveTarget !== null);
       const lowAmmo = ammoNow <= 6;
       const moveTag = isMoving ? ' 移55%' : '';
       const ammoTag = ammoNow === 0 ? ' 空弹' : lowAmmo ? ' 弹紧' : '';
