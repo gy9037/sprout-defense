@@ -134,6 +134,15 @@ export interface GameState {
     dayKey: string;
     batchesSold: Record<RecipeId, number>;
   };
+  /** RC7-fix2 #22：近 60 秒实际现金流水账本（仅记录真实到账收入、自动买料与实付工资，不含未售库存） */
+  recentCashLedger: CashLedgerEntry[];
+}
+
+export interface CashLedgerEntry {
+  clockMs: number;
+  income: number;
+  autoBuy: number;
+  wages: number;
 }
 
 export function newGame(nowRealMs: number): GameState {
@@ -178,6 +187,7 @@ export function newGame(nowRealMs: number): GameState {
       dayKey: localDayKey(nowRealMs),
       batchesSold: { pistol1: 0, rifle1: 0 },
     },
+    recentCashLedger: [],
   };
 }
 

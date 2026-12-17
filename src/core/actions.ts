@@ -219,6 +219,28 @@ export function toggleCaptainContract(s: GameState, enable: boolean): Result {
 
 /** 从产线上快速抽调 1 名普通队员转为待命（便于区域图出征时就地补人） */
 export function pullWorkerFromProduction(s: GameState): Result {
+  if (s.workshop.active) {
+    syncWorkshopStaffToBaseLine(s);
+    const beforeIdle = idleWorkers(s);
+    const base = s.lines.find((l) => l.id === 'base');
+    if (!base || base.staff <= 0) {
+      return fail('工坊内没有可抽调的雇佣工（免费核心技师不可出征）');
+    }
+    // RC7-fix3 #23：通过工坊预留待命配额（reservedIdleWorkers）抽调 1 名雇佣工至待命，
+    // 严格保证净增 1 名待命且不改动任何机台（含断线机台与暂时缺员机台）的编制；
+    // 队员出征或玩家手动在工坊增员时自动释放预留，返航/结束代工后原排班自动恢复生产。
+    const nonDeployed = Math.max(0, s.workers - s.deployed);
+    const nextReserved = Math.max(
+      Math.floor(s.workshop.reservedIdleWorkers ?? 0),
+      Math.min(nonDeployed, beforeIdle + 1),
+    );
+    s.workshop.reservedIdleWorkers = nextReserved;
+    syncWorkshopStaffToBaseLine(s);
+    if (idleWorkers(s) <= beforeIdle) {
+      return fail('工坊内没有可净抽调的雇佣工（免费核心技师不可出征）');
+    }
+    return ok;
+  }
   for (let i = s.lines.length - 1; i >= 0; i--) {
     const line = s.lines[i]!;
     if (line.staff > 0) {
@@ -237,6 +259,12 @@ export function dismissIdleWorker(s: GameState, count = 1): Result {
   const idle = idleWorkers(s);
   if (idle < n) return fail(`当前无闲置雇佣工可遣散（待命 ${idle} 人）`);
   s.workers -= n;
+  if (s.workshop.reservedIdleWorkers) {
+    s.workshop.reservedIdleWorkers = Math.max(
+      0,
+      Math.min(Math.max(0, s.workers - s.deployed), Math.floor(s.workshop.reservedIdleWorkers) - n),
+    );
+  }
   if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
   return ok;
 }
