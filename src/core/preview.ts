@@ -126,6 +126,12 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     }
   }
 
+
+  const contractIncomePerMin =
+    s.captain.kind === 'contract' ? (MINUTE_MS / ECONOMY.contractMs) * ECONOMY.contractPay : 0;
+  const wagesPerMin = s.workers * ECONOMY.wagePerWorkerPerMinute;
+  const fixedCashNetPerMin = contractIncomePerMin + resourceGoldPerMin - wagesPerMin;
+
   let productionNetGoldPerMin = 0;
   let realizedWorkshopCashPerMin = 0;
   let unsoldValuePerMin = 0;
@@ -232,7 +238,9 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
         const firstBatchMatNeed = wipBatches > 0 ? 0 : Math.max(0, r.materialsPerBatch - s.materials);
         const canEarnFirstReward = !s.flags.firstAmmoTaskPaid && s.money >= firstBatchMatNeed * ECONOMY.materialPrice;
         const availableCashForFirstSale = s.money + (canEarnFirstReward ? ECONOMY.firstAmmoTaskReward : 0);
-        if (availableCashForFirstSale < cashToFirstSale) {
+        // RC7-fix7 #22：若固定净现金流（队长代工 + 资源点金币 − 工资）> 0，则成交前持续入账可补齐首卖原料缺口
+        const canFundFirstSale = availableCashForFirstSale >= cashToFirstSale || fixedCashNetPerMin > 0;
+        if (!canFundFirstSale) {
           cashStarvedForKeep = true;
           realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
           if (!stopReason) stopReason = `工坊：余额不足以在保留 ${effectiveKeep} 发前完成首笔自动卖弹`;
@@ -297,9 +305,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     }
   }
 
-  const contractIncomePerMin =
-    s.captain.kind === 'contract' ? (MINUTE_MS / ECONOMY.contractMs) * ECONOMY.contractPay : 0;
-  const wagesPerMin = s.workers * ECONOMY.wagePerWorkerPerMinute;
+
   const expectedIncomePerMin = productionNetGoldPerMin + resourceValuePerMin + contractIncomePerMin;
   const netGoldPerMin = expectedIncomePerMin - wagesPerMin;
   const actualCashNetPerMin =

@@ -632,7 +632,7 @@ function header(s: GameState): string {
             : `稳态预计 <b class="ok">+${wsNetRounded} 金/分</b><small class="muted">${anyAutoSell ? '（已开自动卖弹）' : '（未售暂未折现）'}</small>`
         }
       </span>
-      ${prof.isLoss ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss} 金/分</span>` : ''}
+      ${prof.isLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss} 金/分</span>` : ''}
       <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
       <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名未分配产线且未出征的闲置雇佣工">遣散闲置</button>
       ${recBlock ? `<span class="muted" data-k="recruit-block">${esc(recBlock)}</span>` : ''}

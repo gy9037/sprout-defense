@@ -1273,3 +1273,84 @@ test('RC7-fix6 #22：步枪弹有限原料（1/2/5/10m 为 100/107/101/100）离
   assert.equal(reloadRep.taskRewardIncome, 0);
   assert.equal(reloaded.flags.firstAmmoTaskPaid, true);
 });
+
+test('RC7-fix7 #22：新档队长代工开关成对对照（开代工第 76s 首卖/2m=20 金/10m=406 金且无误报；关代工保留风险提示且 10m 防亏冻结）', () => {
+  const t0 = new Date(2026, 11, 17, 10, 0, 0, 0).getTime();
+  const base = newGame(t0);
+  base.workshop.active = true;
+  assert.equal(act.toggleCaptainContract(base, true).ok, true);
+  advance(base, 420_000);
+  assert.equal(base.money, 28);
+  assert.equal(base.materials, 2);
+
+  assert.equal(act.buyRecipe(base, 'rifle1').ok, true);
+  base.workshop.layout['2,1']!.recipe = 'rifle1';
+  assert.equal(setPressAutomation(base, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+  assert.equal(act.recruit(base).ok, true);
+  assert.equal(act.recruit(base).ok, true);
+  assert.equal(base.money, 8);
+
+  // 开工 4 秒后余额与原料均为 0，首奖未领
+  advance(base, 4_000);
+  assert.equal(base.money, 0);
+  assert.equal(base.materials, 0);
+  assert.equal(base.flags.firstAmmoTaskPaid, false);
+
+  // A) 继续代工：工坊不得报无法首卖，不得报亏损，离线灯显预计可收益；第 76s 首卖、2m=20 金、10m=406 金，重载不重奖
+  const onContract = deserialize(serialize(base));
+  const profOn = evaluateOfflineProfitability(onContract, onContract.lastRealMs);
+  const hintOn = evaluateOfflineLampHint(onContract, onContract.lastRealMs);
+  assert.equal(profOn.stopReason, null, '开启代工后固定净现金流可补齐首卖缺口，不得报无法首卖');
+  assert.equal(profOn.isLoss, false);
+  // 第 76 秒才完成首卖，1 分钟平账 0 金，2/5/10 分钟盈利 -> 离线灯准确提示「按时长判定」（不误锁防亏）
+  assert.equal(hintOn.status, 'conditional');
+  assert.ok(hintOn.label.includes('离线试算：按时长判定'));
+
+  const s76 = deserialize(serialize(onContract));
+  const rep75 = advance(s76, 75_000);
+  assert.equal(rep75.autoSoldRounds.rifle1, 0);
+  const rep76 = advance(s76, 1_000);
+  assert.equal(rep76.autoSoldRounds.rifle1, 12);
+  assert.equal(rep76.autoSoldIncome, 11);
+
+  const s2m = deserialize(serialize(onContract));
+  const rep2m = syncToReal(s2m, s2m.lastRealMs + 2 * 60_000, { isOffline: true });
+  assert.equal(rep2m.offlineFrozenForLoss, false);
+  assert.equal(s2m.money, 20);
+
+  const s10m = deserialize(serialize(onContract));
+  const rep10m = syncToReal(s10m, s10m.lastRealMs + 10 * 60_000, { isOffline: true });
+  assert.equal(rep10m.offlineFrozenForLoss, false);
+  assert.equal(rep10m.autoSoldIncome, 880);
+  assert.equal(rep10m.taskRewardIncome, 40);
+  assert.equal(rep10m.contractIncome, 40);
+  assert.equal(rep10m.autoSpentMoney, 534);
+  assert.equal(rep10m.wagesPaid, 20);
+  assert.equal(s10m.money, 406);
+
+  const reloaded = deserialize(serialize(s10m));
+  const repReload = syncToReal(reloaded, reloaded.lastRealMs + 60_000, { isOffline: false });
+  assert.equal(repReload.taskRewardIncome, 0);
+
+  // B) 仅关闭代工：保留无法首卖提示与亏损锁定，2m 产 96 发售 0 发，10m 防亏冻结在 0 金
+  const offContract = deserialize(serialize(base));
+  assert.equal(act.toggleCaptainContract(offContract, false).ok, true);
+  const profOff = evaluateOfflineProfitability(offContract, offContract.lastRealMs);
+  const hintOff = evaluateOfflineLampHint(offContract, offContract.lastRealMs);
+  assert.ok(profOff.stopReason?.includes('余额不足以在保留 96 发前完成首笔自动卖弹'));
+  assert.equal(profOff.isLoss, true);
+  // 关代工后 1 分钟尚有首奖结余 2 金、2 分钟平账、5/10 分钟亏损 -> 离线灯准确提示「按时长判定」，工坊保留无法首卖预警
+  assert.equal(hintOff.status, 'conditional');
+  assert.ok(hintOff.label.includes('离线试算：按时长判定'));
+
+  const off2m = deserialize(serialize(offContract));
+  const off2mOn = advance(off2m, 2 * 60_000);
+  assert.equal(off2mOn.autoSoldRounds.rifle1, 0);
+  assert.equal(off2m.ammo.rifle1, 96);
+  assert.equal(off2m.money, 0);
+
+  const off10m = deserialize(serialize(offContract));
+  const off10mRep = syncToReal(off10m, off10m.lastRealMs + 10 * 60_000, { isOffline: true });
+  assert.equal(off10mRep.offlineFrozenForLoss, true);
+  assert.equal(off10m.money, 0);
+});

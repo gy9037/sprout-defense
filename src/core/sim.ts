@@ -284,13 +284,13 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
     if (prof.isLoss) {
       return {
         status: 'locked',
-        label: '离线挂机：已锁定防亏',
+        label: '离线试算：已锁定防亏',
         tooltip: '当前预计收益低于工资，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
       };
     }
     return {
       status: 'ok',
-      label: '离线挂机：预计可收益',
+      label: '离线试算：预计可收益',
       tooltip: '当前稳态预计可正收益；实际按返回时离开时长结算（上限 8 小时），若期间亏损将自动冻结为 0 收益 0 扣薪',
     };
   }
@@ -321,27 +321,27 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
   if (outcomes.every((o) => o === 'loss')) {
     return {
       status: 'locked',
-      label: '离线挂机：已锁定防亏',
+      label: '离线试算：已锁定防亏',
       tooltip: '按当前状态试算（1/2/5/10 分钟）均无法覆盖支出，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
     };
   }
   if (outcomes.every((o) => o === 'profit')) {
     return {
       status: 'ok',
-      label: '离线挂机：预计可收益',
+      label: '离线试算：预计可收益',
       tooltip: '按当前状态试算（1/2/5/10 分钟）均可正收益结算；实际按返回时离开时长结算（上限 8 小时），若期间出现净亏损、欠薪或遣散将自动冻结为 0 收益 0 扣薪',
     };
   }
   if (outcomes.every((o) => o === 'flat')) {
     return {
       status: 'flat',
-      label: '离线挂机：零收支平账',
+      label: '离线试算：零收支平账',
       tooltip: '按当前状态试算（1/2/5/10 分钟）无净现金增减（0 收入或收支相抵），返回时按实际离开时长结算（上限 8 小时），余额预计保持不变',
     };
   }
   return {
     status: 'conditional',
-    label: '离线挂机：按时长判定',
+    label: '离线试算：按时长判定',
     tooltip: '不同离线时长（1/2/5/10 分钟）试算结果不同；返回时按实际离开时长判定（上限 8 小时），盈利则结算，亏损则自动冻结为 0 收益 0 扣薪',
   };
 }
