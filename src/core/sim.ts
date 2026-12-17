@@ -1,10 +1,10 @@
-import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS } from './config.ts';
+import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS, RECIPES, type RecipeId } from './config.ts';
 import { evaluateOfflineProfitability } from './preview.ts';
 import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
+import { getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -79,6 +79,7 @@ function stepResourcePoints(s: GameState, report: Report): void {
       if (rp.yieldMoneyPerMin > 0) {
         s.money += rp.yieldMoneyPerMin;
         report.income += rp.yieldMoneyPerMin;
+        report.resourceMoneyGained += rp.yieldMoneyPerMin;
       }
       const parts: string[] = [];
       if (rp.yieldMaterialsPerMin > 0) parts.push(`+${rp.yieldMaterialsPerMin} 份子弹原料`);
@@ -92,9 +93,77 @@ function stepResourcePoints(s: GameState, report: Report): void {
  * 推进游戏时钟。在线与离线共用。
  * 按事件逐段推进：每段终点是下一个整分钟工资时点、代加工完成、出征到达、资源点周期产出或工段/加工台完成中最早者。
  */
+function recordCashLedgerDelta(
+  s: GameState,
+  deltaIncome: number,
+  deltaAutoBuy: number,
+  deltaWages: number,
+): void {
+  if (!Array.isArray(s.recentCashLedger)) s.recentCashLedger = [];
+  if (deltaIncome > 0 || deltaAutoBuy > 0 || deltaWages > 0) {
+    const last = s.recentCashLedger[s.recentCashLedger.length - 1];
+    if (last && last.clockMs === s.clockMs) {
+      last.income += deltaIncome;
+      last.autoBuy += deltaAutoBuy;
+      last.wages += deltaWages;
+    } else {
+      s.recentCashLedger.push({
+        clockMs: s.clockMs,
+        income: deltaIncome,
+        autoBuy: deltaAutoBuy,
+        wages: deltaWages,
+      });
+    }
+  }
+  const cutoff = s.clockMs - MINUTE_MS;
+  while (s.recentCashLedger.length > 0 && (s.recentCashLedger[0]!.clockMs < cutoff || (cutoff > 0 && s.recentCashLedger[0]!.clockMs === cutoff))) {
+    s.recentCashLedger.shift();
+  }
+}
+
+export interface RecentCashSummary {
+  windowMs: number;
+  income: number;
+  autoBuy: number;
+  wages: number;
+  net: number;
+}
+
+/** RC7-fix2 #22：统计近 60 秒滚动窗口内的真实经营现金流水（收入 − 采购 − 实付工资，不含未售库存估值） */
+export function summarizeRecentCashflow(s: GameState, windowMs = MINUTE_MS): RecentCashSummary {
+  const ledger = Array.isArray(s.recentCashLedger) ? s.recentCashLedger : [];
+  const cutoff = s.clockMs - windowMs;
+  let income = 0;
+  let autoBuy = 0;
+  let wages = 0;
+  for (const e of ledger) {
+    if ((e.clockMs > cutoff || (cutoff === 0 && e.clockMs === 0)) && e.clockMs <= s.clockMs) {
+      income += e.income;
+      autoBuy += e.autoBuy;
+      wages += e.wages;
+    }
+  }
+  return {
+    windowMs: Math.min(windowMs, s.clockMs),
+    income,
+    autoBuy,
+    wages,
+    net: income - autoBuy - wages,
+  };
+}
+
 export function advance(s: GameState, ms: number, report: Report = emptyReport()): Report {
+  if (report.elapsedMs === 0) {
+    report.startMoney = s.money;
+    report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  }
   let remaining = Math.max(0, Math.floor(ms));
+  const i0 = report.income;
+  const b0 = report.autoSpentMoney;
+  const w0 = report.wagesPaid;
   settle(s, report);
+  recordCashLedgerDelta(s, report.income - i0, report.autoSpentMoney - b0, report.wagesPaid - w0);
+
   while (remaining > 0) {
     const speeds = speedSnapshot(s);
     let dt = Math.min(remaining, MINUTE_MS - (s.clockMs % MINUTE_MS));
@@ -108,6 +177,12 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       for (const line of s.lines) dt = Math.min(dt, nextLineEventMs(s, line, speeds));
     }
 
+    const prevInc = report.income;
+    const prevBuy = report.autoSpentMoney;
+    const prevWage = report.wagesPaid;
+
+    // RC7-fix1 #21：按实际事件时刻推进 lastRealMs，确保跨自然日自动卖弹按真实成交日结算阶梯价
+    s.lastRealMs += dt;
     if (s.workshop.active) {
       stepWorkshopGrid(s, dt, report);
     } else {
@@ -126,7 +201,15 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
       payWages(s, report);
       settle(s, report);
     }
+    recordCashLedgerDelta(
+      s,
+      report.income - prevInc,
+      report.autoSpentMoney - prevBuy,
+      report.wagesPaid - prevWage,
+    );
   }
+  report.endMoney = s.money;
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
   return report;
 }
 
@@ -134,28 +217,7 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
  * 与真实时间对账（打开游戏、刷新、离线返回时调用）。
  * 超过 8 小时的部分不产出也不扣工资。lastRealMs 只前进不回退，重复调用不会重复记账。
  */
-export function syncToReal(
-  s: GameState,
-  nowRealMs: number,
-  options?: { isOffline?: boolean },
-): Report {
-  const gap = nowRealMs - s.lastRealMs;
-  if (gap <= 0) return emptyReport();
-  const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
-  const prof = isOffline && gap >= MINUTE_MS ? evaluateOfflineProfitability(s, nowRealMs) : null;
-  s.lastRealMs = nowRealMs;
-  const report = emptyReport();
-  report.rawGapMs = gap;
-  report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
-
-  // RC3 离线亏损冻结保护：离线前处于净亏损状态（预计收益 < 总工资）则 0 收益 0 扣薪，保持状态不变
-  if (prof?.isLoss) {
-    report.offlineFrozenForLoss = true;
-    report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
-    return report;
-  }
-
-  advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+function collectStopReasons(s: GameState, report: Report): void {
   if (!s.workshop.active) {
     for (const line of s.lines) {
       if (!line.active) continue;
@@ -165,7 +227,199 @@ export function syncToReal(
       else if (block === 'no-staff') report.stopReasons.push(`${label}：无人停工`);
       else if (block === 'no-recipe') report.stopReasons.push(`${label}：未选配方`);
     }
+  } else {
+    const snap = getWorkshopStaffSnapshot(s);
+    if (snap.diagnosis.connectedPressIds.length === 0) {
+      report.stopReasons.push('工坊：未连通完整流水线，停产');
+    } else if (snap.runningLoaderIds.length === 0) {
+      report.stopReasons.push('工坊：装料台无人值守，停产');
+    } else if (snap.runningPressIds.length === 0) {
+      report.stopReasons.push('工坊：加工台无人值守，停产');
+    } else {
+      let missingNoAuto = false;
+      let missingNoMoney = false;
+      for (const pid of snap.runningPressIds) {
+        const pc = s.workshop.layout[pid];
+        if (!pc || pc.type !== 'press') continue;
+        const rec: RecipeId = pc.recipe ?? 'pistol1';
+        if (!s.learned[rec]) continue;
+        const need = RECIPES[rec].materialsPerBatch;
+        const hasWork = Boolean(pc.inProgress) || (pc.inputBuffer ?? 0) > 0;
+        if (!hasWork && s.materials < need) {
+          const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+          if (!allowBuy) missingNoAuto = true;
+          else if (s.money < (need - s.materials) * ECONOMY.materialPrice) missingNoMoney = true;
+        }
+      }
+      if (missingNoAuto) report.stopReasons.push('工坊：缺原料且未开自动买料，停开新批');
+      if (missingNoMoney) report.stopReasons.push('工坊：缺原料且金币不足，无法自动买料');
+    }
   }
+}
+
+export interface OfflineLampHint {
+  status: 'ok' | 'flat' | 'locked' | 'conditional';
+  label: string;
+  tooltip: string;
+}
+
+/**
+ * 离线真实试跑亏损判据（与 syncToReal 及顶栏离线提示共用单一真源）：
+ * 仅以真实现金余额与欠薪/遣散为准，严禁将未售出库存按固定价折算抵扣工资，也不因阶梯降价误判真实盈利。
+ */
+export function isOfflineProbeLoss(startMoney: number, probe: GameState, probeRep: Report): boolean {
+  return (
+    probeRep.debtAdded > 0 ||
+    probeRep.dismissedIdle + probeRep.dismissedProduction > 0 ||
+    probe.money < startMoney
+  );
+}
+
+/**
+ * RC7-fix5 #22：顶栏离线状态灯提示（使用与离线结算同源的 1 分钟与 10 分钟真实试跑，避免时长未知时承诺确定结果）
+ */
+export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs): OfflineLampHint {
+  if (!s.workshop.active) {
+    const prof = evaluateOfflineProfitability(s, nowRealMs);
+    if (prof.isLoss) {
+      return {
+        status: 'locked',
+        label: '离线挂机：已锁定防亏',
+        tooltip: '当前预计收益低于工资，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+      };
+    }
+    return {
+      status: 'ok',
+      label: '离线挂机：预计可收益',
+      tooltip: '当前稳态预计可正收益；实际按返回时离开时长结算（上限 8 小时），若期间亏损将自动冻结为 0 收益 0 扣薪',
+    };
+  }
+
+  const probe = structuredClone(s);
+  probe.lastRealMs = nowRealMs;
+  const probeRep = emptyReport();
+  probeRep.startMoney = probe.money;
+  probeRep.endMoney = probe.money;
+  probeRep.startAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+  probeRep.endAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+
+  const checkpointsMin = [1, 2, 5, 10] as const;
+  let elapsedMin = 0;
+  const outcomes: Array<'profit' | 'flat' | 'loss'> = [];
+  for (const targetMin of checkpointsMin) {
+    advance(probe, (targetMin - elapsedMin) * MINUTE_MS, probeRep);
+    elapsedMin = targetMin;
+    if (isOfflineProbeLoss(s.money, probe, probeRep)) {
+      outcomes.push('loss');
+    } else if (probe.money > s.money) {
+      outcomes.push('profit');
+    } else {
+      outcomes.push('flat');
+    }
+  }
+
+  if (outcomes.every((o) => o === 'loss')) {
+    return {
+      status: 'locked',
+      label: '离线挂机：已锁定防亏',
+      tooltip: '按当前状态试算（1/2/5/10 分钟）均无法覆盖支出，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+    };
+  }
+  if (outcomes.every((o) => o === 'profit')) {
+    return {
+      status: 'ok',
+      label: '离线挂机：预计可收益',
+      tooltip: '按当前状态试算（1/2/5/10 分钟）均可正收益结算；实际按返回时离开时长结算（上限 8 小时），若期间出现净亏损、欠薪或遣散将自动冻结为 0 收益 0 扣薪',
+    };
+  }
+  if (outcomes.every((o) => o === 'flat')) {
+    return {
+      status: 'flat',
+      label: '离线挂机：零收支平账',
+      tooltip: '按当前状态试算（1/2/5/10 分钟）无净现金增减（0 收入或收支相抵），返回时按实际离开时长结算（上限 8 小时），余额预计保持不变',
+    };
+  }
+  return {
+    status: 'conditional',
+    label: '离线挂机：按时长判定',
+    tooltip: '不同离线时长（1/2/5/10 分钟）试算结果不同；返回时按实际离开时长判定（上限 8 小时），盈利则结算，亏损则自动冻结为 0 收益 0 扣薪',
+  };
+}
+
+export function syncToReal(
+  s: GameState,
+  nowRealMs: number,
+  options?: { isOffline?: boolean },
+): Report {
+  const startRealMs = s.lastRealMs;
+  const gap = nowRealMs - startRealMs;
+  if (gap <= 0) return emptyReport();
+  const isOffline = options?.isOffline ?? gap >= MINUTE_MS;
+  const report = emptyReport();
+  report.rawGapMs = gap;
+  report.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+  report.startMoney = s.money;
+  report.endMoney = s.money;
+  report.startAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+  report.endAmmo = { pistol1: s.ammo.pistol1, rifle1: s.ammo.rifle1 };
+
+  // RC7-fix4 #21/#22：离线防亏采用「真实沙盒试跑」一锤定音（不再仅靠启发式猜测）：
+  // 1) 真实试跑若发生欠薪、遣散或期末余额低于期初，一律触发防亏保护（0 收益 0 扣薪），并清零过期 60 秒实收账本；
+  // 2) 真实试跑不欠薪、不遣散且期末余额 >= 期初（涵盖未领首奖、装料在制品、双台分流、跨午夜等全部组合），
+  //    直接采纳试跑状态，保证离线与在线 100% 一致且零二次模拟开销。
+  if (isOffline && gap >= MINUTE_MS && s.workshop.active) {
+    const prof = evaluateOfflineProfitability(s, startRealMs);
+    const probe = structuredClone(s);
+    const probeRep = emptyReport();
+    probeRep.rawGapMs = gap;
+    probeRep.cappedByOfflineLimit = gap > OFFLINE_CAP_MS;
+    probeRep.startMoney = probe.money;
+    probeRep.endMoney = probe.money;
+    probeRep.startAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+    probeRep.endAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
+    advance(probe, Math.min(gap, OFFLINE_CAP_MS), probeRep);
+    probe.lastRealMs = nowRealMs;
+
+    const actualLoss = isOfflineProbeLoss(s.money, probe, probeRep);
+
+    if (actualLoss) {
+      s.lastRealMs = nowRealMs;
+      s.recentCashLedger = [];
+      report.offlineFrozenForLoss = true;
+      if (prof.stopReason) {
+        report.stopReasons.push(prof.stopReason);
+      } else {
+        collectStopReasons(probe, report);
+        if (report.stopReasons.length === 0) {
+          report.stopReasons.push('工坊：离线期间现金流净亏损或无法覆盖工资，已触发防亏保护');
+        }
+      }
+      report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
+      return report;
+    }
+
+    Object.assign(s, probe);
+    collectStopReasons(s, probeRep);
+    return probeRep;
+  }
+
+  // 兼容旧版非网格产线模式（M1–RC3 单测）
+  if (isOffline && gap >= MINUTE_MS && !s.workshop.active) {
+    const prof = evaluateOfflineProfitability(s, startRealMs);
+    if (prof.isLoss) {
+      s.lastRealMs = nowRealMs;
+      s.recentCashLedger = [];
+      report.offlineFrozenForLoss = true;
+      if (prof.stopReason) report.stopReasons.push(prof.stopReason);
+      report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');
+      return report;
+    }
+  }
+
+  // 在线增量推进（advance 内部同步推进 s.lastRealMs 精确处理跨午夜），结束后封顶对齐 nowRealMs 保证幂等
+  advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  s.lastRealMs = nowRealMs;
+  collectStopReasons(s, report);
   return report;
 }
 
@@ -176,6 +430,7 @@ function stepContract(s: GameState, dt: number, report: Report): void {
     s.contractProgressMs -= ECONOMY.contractMs;
     s.money += ECONOMY.contractPay;
     report.income += ECONOMY.contractPay;
+    report.contractIncome += ECONOMY.contractPay;
     report.contractsCompleted += 1;
   }
 }
@@ -197,6 +452,12 @@ export function payWages(s: GameState, report: Report): void {
   let toDismiss = Math.ceil(unpaid / wage);
   const idle = Math.min(toDismiss, idleWorkers(s));
   s.workers -= idle;
+  if (s.workshop.reservedIdleWorkers) {
+    s.workshop.reservedIdleWorkers = Math.max(
+      0,
+      Math.min(Math.max(0, s.workers - s.deployed), Math.floor(s.workshop.reservedIdleWorkers) - idle),
+    );
+  }
   toDismiss -= idle;
   report.dismissedIdle += idle;
 
