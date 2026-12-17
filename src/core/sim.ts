@@ -261,6 +261,9 @@ export interface OfflineLampHint {
   status: 'ok' | 'flat' | 'locked' | 'conditional';
   label: string;
   tooltip: string;
+  /** 结合真实 10 分钟试跑校正后的工坊风险/停工提示（杜绝发薪前欠薪漏报与可首卖误报） */
+  workshopStopReason: string | null;
+  workshopIsLoss: boolean;
 }
 
 /**
@@ -279,19 +282,23 @@ export function isOfflineProbeLoss(startMoney: number, probe: GameState, probeRe
  * RC7-fix5 #22：顶栏离线状态灯提示（使用与离线结算同源的 1 分钟与 10 分钟真实试跑，避免时长未知时承诺确定结果）
  */
 export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs): OfflineLampHint {
+  const prof = evaluateOfflineProfitability(s, nowRealMs);
   if (!s.workshop.active) {
-    const prof = evaluateOfflineProfitability(s, nowRealMs);
     if (prof.isLoss) {
       return {
         status: 'locked',
         label: '离线试算：已锁定防亏',
         tooltip: '当前预计收益低于工资，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+        workshopStopReason: prof.stopReason,
+        workshopIsLoss: true,
       };
     }
     return {
       status: 'ok',
       label: '离线试算：预计可收益',
       tooltip: '当前稳态预计可正收益；实际按返回时离开时长结算（上限 8 小时），若期间亏损将自动冻结为 0 收益 0 扣薪',
+      workshopStopReason: prof.stopReason,
+      workshopIsLoss: false,
     };
   }
 
@@ -318,11 +325,32 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
     }
   }
 
+  // RC7-fix8 #22：用真实 10 分钟试跑结果校正工坊首卖/发薪资金预警，杜绝时序导致的首卖前欠薪漏报与可首卖误报
+  const probeHasDebtOrDismissal =
+    probeRep.debtAdded > 0 || probeRep.dismissedIdle + probeRep.dismissedProduction > 0;
+  const probeReachedSaleCleanly = probeRep.autoSoldIncome > 0 && !probeHasDebtOrDismissal;
+
+  let workshopStopReason = prof.stopReason;
+  let workshopIsLoss = prof.isLoss;
+
+  if (workshopStopReason && workshopStopReason.includes('完成首笔自动卖弹') && probeReachedSaleCleanly) {
+    workshopStopReason = null;
+    workshopIsLoss = false;
+  } else if (!workshopStopReason && probeHasDebtOrDismissal) {
+    workshopStopReason =
+      probeRep.autoSoldIncome === 0 && probeRep.autoSpentMoney > 0
+        ? '工坊：首卖前资金不足，发薪时预计欠薪'
+        : '工坊：当前现金流预计无法支付工资';
+    workshopIsLoss = true;
+  }
+
   if (outcomes.every((o) => o === 'loss')) {
     return {
       status: 'locked',
       label: '离线试算：已锁定防亏',
       tooltip: '按当前状态试算（1/2/5/10 分钟）均无法覆盖支出，返回时若仍亏损将触发防亏保护（0 收益 0 扣薪）；实际结果以返回时离开时长为准',
+      workshopStopReason,
+      workshopIsLoss,
     };
   }
   if (outcomes.every((o) => o === 'profit')) {
@@ -330,6 +358,8 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
       status: 'ok',
       label: '离线试算：预计可收益',
       tooltip: '按当前状态试算（1/2/5/10 分钟）均可正收益结算；实际按返回时离开时长结算（上限 8 小时），若期间出现净亏损、欠薪或遣散将自动冻结为 0 收益 0 扣薪',
+      workshopStopReason,
+      workshopIsLoss,
     };
   }
   if (outcomes.every((o) => o === 'flat')) {
@@ -337,12 +367,16 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
       status: 'flat',
       label: '离线试算：零收支平账',
       tooltip: '按当前状态试算（1/2/5/10 分钟）无净现金增减（0 收入或收支相抵），返回时按实际离开时长结算（上限 8 小时），余额预计保持不变',
+      workshopStopReason,
+      workshopIsLoss,
     };
   }
   return {
     status: 'conditional',
     label: '离线试算：按时长判定',
     tooltip: '不同离线时长（1/2/5/10 分钟）试算结果不同；返回时按实际离开时长判定（上限 8 小时），盈利则结算，亏损则自动冻结为 0 收益 0 扣薪',
+    workshopStopReason,
+    workshopIsLoss,
   };
 }
 
@@ -386,12 +420,21 @@ export function syncToReal(
       s.lastRealMs = nowRealMs;
       s.recentCashLedger = [];
       report.offlineFrozenForLoss = true;
+      // RC7-fix8 #22：防亏弹窗仅检查离开前原始状态 s 的结构/无人停工原因，绝不把试跑中因欠薪遣散后的空岗误报为「装料台无人值守」
       if (prof.stopReason) {
         report.stopReasons.push(prof.stopReason);
       } else {
-        collectStopReasons(probe, report);
+        collectStopReasons(s, report);
         if (report.stopReasons.length === 0) {
-          report.stopReasons.push('工坊：离线期间现金流净亏损或无法覆盖工资，已触发防亏保护');
+          if (probeRep.debtAdded > 0 || probeRep.dismissedIdle + probeRep.dismissedProduction > 0) {
+            report.stopReasons.push(
+              probeRep.autoSoldIncome === 0 && probeRep.autoSpentMoney > 0
+                ? '工坊：首卖前资金不足，离线期间预计欠薪触发防亏保护'
+                : '工坊：离线期间预计无法支付工资，已触发防亏保护',
+            );
+          } else {
+            report.stopReasons.push('工坊：离线期间现金流净亏损或无法覆盖工资，已触发防亏保护');
+          }
         }
       }
       report.events.push('离线前处于净亏损状态，已自动锁定离线结算（无收益、无亏损）');

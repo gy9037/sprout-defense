@@ -1298,10 +1298,9 @@ test('RC7-fix7 #22：新档队长代工开关成对对照（开代工第 76s 首
 
   // A) 继续代工：工坊不得报无法首卖，不得报亏损，离线灯显预计可收益；第 76s 首卖、2m=20 金、10m=406 金，重载不重奖
   const onContract = deserialize(serialize(base));
-  const profOn = evaluateOfflineProfitability(onContract, onContract.lastRealMs);
   const hintOn = evaluateOfflineLampHint(onContract, onContract.lastRealMs);
-  assert.equal(profOn.stopReason, null, '开启代工后固定净现金流可补齐首卖缺口，不得报无法首卖');
-  assert.equal(profOn.isLoss, false);
+  assert.equal(hintOn.workshopStopReason, null, '开启代工后真实试跑第 76s 可首卖，顶栏不得报无法首卖');
+  assert.equal(hintOn.workshopIsLoss, false);
   // 第 76 秒才完成首卖，1 分钟平账 0 金，2/5/10 分钟盈利 -> 离线灯准确提示「按时长判定」（不误锁防亏）
   assert.equal(hintOn.status, 'conditional');
   assert.ok(hintOn.label.includes('离线试算：按时长判定'));
@@ -1353,4 +1352,79 @@ test('RC7-fix7 #22：新档队长代工开关成对对照（开代工第 76s 首
   const off10mRep = syncToReal(off10m, off10m.lastRealMs + 10 * 60_000, { isOffline: true });
   assert.equal(off10mRep.offlineFrozenForLoss, true);
   assert.equal(off10m.money, 0);
+});
+
+test('RC7-fix8 #22：360s/2人 与 480s/3人 代工首卖前欠薪风险必须预警且防亏弹窗不得误报装料台无人（含 420s/2人 开关对照）', () => {
+  const t0 = new Date(2026, 11, 17, 10, 30, 0, 0).getTime();
+
+  const buildCohort = (contractSec: number, recruitCount: number) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    assert.equal(act.toggleCaptainContract(s, true).ok, true);
+    advance(s, contractSec * 1_000);
+    assert.equal(act.buyRecipe(s, 'rifle1').ok, true);
+    s.workshop.layout['2,1']!.recipe = 'rifle1';
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: 96 }).ok, true);
+    for (let i = 0; i < recruitCount; i++) assert.equal(act.recruit(s).ok, true);
+    advance(s, 4_000);
+    return s;
+  };
+
+  // 1) 360 秒 / 2 人（存档余额 2 金）：发薪前必须有资金预警；在线 116s 欠薪 2 金遣散 2 人；离线 2/10m 冻结保 2 金 2 人且不报装料台无人
+  const c360 = buildCohort(360, 2);
+  assert.equal(c360.money, 2);
+  assert.equal(c360.workers, 2);
+  assert.equal(c360.flags.firstAmmoTaskPaid, false);
+
+  const hint360 = evaluateOfflineLampHint(c360, c360.lastRealMs);
+  assert.ok(hint360.workshopStopReason && (hint360.workshopStopReason.includes('余额不足') || hint360.workshopStopReason.includes('资金不足') || hint360.workshopStopReason.includes('欠薪') || hint360.workshopStopReason.includes('工资')), `360s/2人 必须预警首卖/发薪风险，实际=${hint360.workshopStopReason}`);
+  assert.equal(hint360.workshopIsLoss, true);
+
+  const on360 = deserialize(serialize(c360));
+  const rep360_116 = advance(on360, 116_000);
+  assert.equal(rep360_116.debtAdded, 2);
+  assert.equal(rep360_116.dismissedIdle + rep360_116.dismissedProduction, 2);
+  assert.equal(on360.workers, 0);
+
+  for (const offMin of [2, 10]) {
+    const off = deserialize(serialize(c360));
+    const rep = syncToReal(off, off.lastRealMs + offMin * 60_000, { isOffline: true });
+    assert.equal(rep.offlineFrozenForLoss, true);
+    assert.equal(off.money, 2);
+    assert.equal(off.workers, 2);
+    assert.ok(!rep.stopReasons.some((r) => r.includes('装料台无人')), `360s/2人 离线 ${offMin}m 不得误报装料台无人，实际=${rep.stopReasons.join(';')}`);
+    assert.ok(rep.stopReasons.some((r) => r.includes('余额不足') || r.includes('资金不足') || r.includes('欠薪') || r.includes('工资')), `360s/2人 离线 ${offMin}m 须提示资金/工资原因，实际=${rep.stopReasons.join(';')}`);
+    const rel = deserialize(serialize(off));
+    assert.equal(rel.money, 2);
+    assert.equal(rel.workers, 2);
+  }
+
+  // 2) 480 秒 / 3 人（存档余额 4 金）：发薪前必须有资金预警；在线 56s 欠薪 3 金遣散 3 人；离线 2/10m 冻结保 4 金 3 人且不报装料台无人
+  const c480 = buildCohort(480, 3);
+  assert.equal(c480.money, 4);
+  assert.equal(c480.workers, 3);
+  assert.equal(c480.flags.firstAmmoTaskPaid, false);
+
+  const hint480 = evaluateOfflineLampHint(c480, c480.lastRealMs);
+  assert.ok(hint480.workshopStopReason && (hint480.workshopStopReason.includes('余额不足') || hint480.workshopStopReason.includes('资金不足') || hint480.workshopStopReason.includes('欠薪') || hint480.workshopStopReason.includes('工资')), `480s/3人 必须预警首卖/发薪风险，实际=${hint480.workshopStopReason}`);
+  assert.equal(hint480.workshopIsLoss, true);
+
+  const on480 = deserialize(serialize(c480));
+  const rep480_56 = advance(on480, 56_000);
+  assert.equal(rep480_56.debtAdded, 3);
+  assert.equal(rep480_56.dismissedIdle + rep480_56.dismissedProduction, 3);
+  assert.equal(on480.workers, 0);
+
+  for (const offMin of [2, 10]) {
+    const off = deserialize(serialize(c480));
+    const rep = syncToReal(off, off.lastRealMs + offMin * 60_000, { isOffline: true });
+    assert.equal(rep.offlineFrozenForLoss, true);
+    assert.equal(off.money, 4);
+    assert.equal(off.workers, 3);
+    assert.ok(!rep.stopReasons.some((r) => r.includes('装料台无人')), `480s/3人 离线 ${offMin}m 不得误报装料台无人，实际=${rep.stopReasons.join(';')}`);
+    assert.ok(rep.stopReasons.some((r) => r.includes('余额不足') || r.includes('资金不足') || r.includes('欠薪') || r.includes('工资')), `480s/3人 离线 ${offMin}m 须提示资金/工资原因，实际=${rep.stopReasons.join(';')}`);
+    const rel = deserialize(serialize(off));
+    assert.equal(rel.money, 4);
+    assert.equal(rel.workers, 3);
+  }
 });
