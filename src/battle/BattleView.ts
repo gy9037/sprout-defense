@@ -314,8 +314,8 @@ class SalvageYardScene extends Phaser.Scene {
         // RC8 战术可视化：选中单位显示武器射程圈（手枪 5.5 格 vs AK-47 7.2 格）
         const rangePx = BATTLE.weapons[u.activeWeapon].range * TILE_PX;
         const rangeColor = u.activeWeapon === 'ak47' ? 0x86b3d1 : 0xf6c16a;
-        this.gfx.lineStyle(1.5, rangeColor, 0.38);
-        this.gfx.fillStyle(rangeColor, 0.04);
+        this.gfx.lineStyle(2, rangeColor, 0.58);
+        this.gfx.fillStyle(rangeColor, 0.06);
         this.gfx.fillCircle(px, py, rangePx);
         this.gfx.strokeCircle(px, py, rangePx);
       }

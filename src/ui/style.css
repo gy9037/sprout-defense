@@ -1113,6 +1113,8 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
 .ws-warehouse-embed { margin-top: 14px; }
 
 .ws-bay, .ws-floor, .ws-room, .ws-frame { overflow: visible !important; }
+.ws-bay { position: relative; z-index: 20; }
+.ws-palette { position: relative; z-index: 1; }
 .ws-popover { min-width: 186px; padding: 7px 9px; }
 .ws-pop-sec { margin-top: 5px; padding-top: 5px; }
 
@@ -1730,9 +1732,11 @@ button.protected:disabled {
 }
 .ws-quick-btn {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 6px;
   text-align: left;
+  min-width: 108px;
 }
 .ws-quick-btn > span {
   display: flex;
