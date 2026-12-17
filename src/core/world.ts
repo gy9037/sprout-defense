@@ -101,7 +101,7 @@ export function createInitialWorld(): WorldState {
       if (id === MAP_TILE_IDS.ark) {
         tiles.push({ id, x, y, kind: 'ark', name: '方舟', revealed: true });
       } else if (id === MAP_TILE_IDS.tutorialWreck) {
-        tiles.push({ id, x, y, kind: 'tutorial_wreck', name: '教学残骸', revealed: true });
+        tiles.push({ id, x, y, kind: 'tutorial_wreck', name: '近海漂浮残骸', revealed: true });
       } else if (rpSpec) {
         tiles.push({
           id,
