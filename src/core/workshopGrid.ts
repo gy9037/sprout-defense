@@ -910,7 +910,7 @@ export function evaluateWorkshopBalance(s: GameState, snap?: WorkshopStaffSnapsh
       const pTxt = Math.round(pressDemandPerMin * 10) / 10;
       if (loaderRatePerMin > pressDemandPerMin * 1.12) {
         status = 'jammed';
-        hint = `堵料：装料 ${lTxt} > 加工 ${pTxt} 批/分）：接分流器加 1 台加工台，或给加工台 +人`;
+        hint = `堵料（装料 ${lTxt} > 加工 ${pTxt} 批/分）：接分流器加 1 台加工台，或给加工台 +人`;
       } else if (pressDemandPerMin > loaderRatePerMin * 1.12) {
         status = 'starved';
         hint = `装料不足（装料 ${lTxt} < 加工 ${pTxt} 批/分）：给装料台 +人，或加 1 台装料台`;
