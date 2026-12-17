@@ -71,6 +71,12 @@ export interface WorkshopCell {
   staff?: number;
   /** 仅 loader / press 运行态使用：本批已推进毫秒数 */
   progressMs?: number;
+  /** RC7 #22 仅 press 使用：单台独立缺料自动买料开关 */
+  autoBuyMaterials?: boolean;
+  /** RC7 #22 仅 press 使用：单台独立自动卖弹开关 */
+  autoSellAmmo?: boolean;
+  /** RC7 #22 仅 press 使用：单台独立自动卖弹保留阈值（发） */
+  autoSellKeepRounds?: number;
 }
 
 export interface WorkshopGridState {
@@ -85,6 +91,10 @@ export interface WorkshopGridState {
   autoBuyMaterials: boolean;
   autoSellAmmo: boolean;
   autoSellKeepRounds: number;
+  /** RC7-fix3 #23：从产线抽调到待命、暂不自动回填工坊的雇佣人数（不修改任何机台编制，出征或手动增员时自动释放） */
+  reservedIdleWorkers?: number;
+  /** RC7-fix4 #23：玩家手动点击「+」指定的优先获配机台顺序（确保抽调后手动给装料台加人准确落到目标机台，重载持久） */
+  staffPriority?: string[];
 }
 
 export function cellId(x: number, y: number): string {
@@ -133,7 +143,18 @@ export function createDefaultWorkshopGrid(active = false): WorkshopGridState {
       '0,2': { type: 'belt', dir: 3 },
       '0,1': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
       '1,1': { type: 'belt', dir: 0 },
-      '2,1': { type: 'press', dir: 0, recipe: 'pistol1', inputBuffer: 0, staff: 1, inProgress: false, progressMs: 0 },
+      '2,1': {
+        type: 'press',
+        dir: 0,
+        recipe: 'pistol1',
+        inputBuffer: 0,
+        staff: 1,
+        inProgress: false,
+        progressMs: 0,
+        autoBuyMaterials: false,
+        autoSellAmmo: false,
+        autoSellKeepRounds: 24,
+      },
       '3,1': { type: 'belt', dir: 0 },
       '4,1': { type: 'bin', dir: 0 },
     },
@@ -156,7 +177,16 @@ export function cloneLayout(layout: Record<string, WorkshopCell>): Record<string
  * 仅克隆工坊布局结构（type / dir / recipe / staff），剥离所有运行时在制品、缓冲与进度字段。
  * 确保撤销布局（history）绝不会把旧在制批次“凭空复制”回棋盘导致重复退料或重复产出。
  */
-export function cloneStructuralLayout(layout: Record<string, WorkshopCell>): Record<string, WorkshopCell> {
+export interface LegacyWorkshopAutomation {
+  autoBuyMaterials: boolean;
+  autoSellAmmo: boolean;
+  autoSellKeepRounds: number;
+}
+
+export function cloneStructuralLayout(
+  layout: Record<string, WorkshopCell>,
+  legacyAuto?: LegacyWorkshopAutomation,
+): Record<string, WorkshopCell> {
   const out: Record<string, WorkshopCell> = {};
   for (const [k, v] of Object.entries(layout)) {
     if (!v) continue;
@@ -169,6 +199,14 @@ export function cloneStructuralLayout(layout: Record<string, WorkshopCell>): Rec
         staff: v.staff === undefined ? 1 : v.staff,
         inProgress: false,
         progressMs: 0,
+        autoBuyMaterials:
+          v.autoBuyMaterials !== undefined ? Boolean(v.autoBuyMaterials) : Boolean(legacyAuto?.autoBuyMaterials),
+        autoSellAmmo:
+          v.autoSellAmmo !== undefined ? Boolean(v.autoSellAmmo) : Boolean(legacyAuto?.autoSellAmmo),
+        autoSellKeepRounds: Math.max(
+          0,
+          Math.floor(v.autoSellKeepRounds ?? legacyAuto?.autoSellKeepRounds ?? 24),
+        ),
       };
     } else if (v.type === 'loader') {
       out[k] = {
@@ -255,6 +293,48 @@ export function outgoingDirs(ws: WorkshopGridState, id: string): Dir[] {
     if (target.type === 'belt' && target.dir === ((d + 2) % 4)) return false;
     return true;
   });
+}
+
+export interface SplitterDiagnosis {
+  inletDir: Dir;
+  outletDirs: Dir[];
+  connectedOutlets: Array<{ dir: Dir; targetId: string; targetType: WorkshopTileType }>;
+  reversedOutlets: Array<{ dir: Dir; targetId: string }>;
+  connectedCount: number;
+  summary: string;
+}
+
+/** RC7 #22：分流器实时接法诊断（识别已接通出口数 0/1/2/3 与反向输送带告警） */
+export function diagnoseSplitterCell(ws: WorkshopGridState, id: string): SplitterDiagnosis | null {
+  const cell = ws.layout[id];
+  if (!cell || cell.type !== 'splitter') return null;
+  const inletDir = ((cell.dir + 2) % 4) as Dir;
+  const outletDirs: Dir[] = [cell.dir, ((cell.dir + 1) % 4) as Dir, ((cell.dir + 3) % 4) as Dir];
+  const connectedOutlets: Array<{ dir: Dir; targetId: string; targetType: WorkshopTileType }> = [];
+  const reversedOutlets: Array<{ dir: Dir; targetId: string }> = [];
+  for (const d of outletDirs) {
+    const nxt = nextCellId(id, d);
+    if (!inBounds(ws, nxt)) continue;
+    const target = ws.layout[nxt];
+    if (!target || target.type === 'source') continue;
+    if (target.type === 'belt' && target.dir === ((d + 2) % 4)) {
+      reversedOutlets.push({ dir: d, targetId: nxt });
+      continue;
+    }
+    connectedOutlets.push({ dir: d, targetId: nxt, targetType: target.type });
+  }
+  const connectedCount = connectedOutlets.length;
+  let summary = `已接通 ${connectedCount}/3 路出口`;
+  if (reversedOutlets.length > 0) {
+    summary += ` · 检测到 ${reversedOutlets.length} 路出口被反向输送带顶回，请右键该输送带转向`;
+  } else if (connectedCount === 0) {
+    summary = '尚未接通下游出口：在直行或左右两侧铺输送带即可分流';
+  } else if (connectedCount === 1) {
+    summary = '已接通 1/3 路出口（直通模式，再接 1 路即可 1:2 均衡分流）';
+  } else {
+    summary = `已接通 ${connectedCount}/3 路出口（1:${connectedCount} 均衡分流中）`;
+  }
+  return { inletDir, outletDirs, connectedOutlets, reversedOutlets, connectedCount, summary };
 }
 
 export type BalanceStatus = 'balanced' | 'jammed' | 'starved' | 'idle';
@@ -590,6 +670,8 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   const diagnosis = diagnoseWorkshopGrid(s.workshop);
   const availablePersons = workshopAvailablePersons(s);
   const coreFreeAvailable = s.captain.kind !== 'contract';
+  const nonDeployedHired = Math.max(0, s.workers - s.deployed);
+  const reservedIdle = Math.max(0, Math.min(nonDeployedHired, Math.floor(s.workshop.reservedIdleWorkers ?? 0)));
 
   const validPresses = diagnosis.connectedPressIds.filter((id) => {
     const recipe = s.workshop.layout[id]?.recipe ?? 'pistol1';
@@ -605,17 +687,17 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   const understaffedPressIds: string[] = [];
   const pausedPressIds: string[] = [];
 
-  let remaining = availablePersons;
+  let remaining = Math.max(0, availablePersons - reservedIdle);
   let totalStaffAssigned = 0;
+  let coreLoaderBonusUsed = false;
 
-  // 1. 先为加工台分配人力（保证首台加工台优先获得免费核心技师）
-  for (const id of validPresses) {
+  const allocPress = (id: string) => {
     const cell = s.workshop.layout[id];
     const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
     if (desired === 0) {
       pressStaff[id] = 0;
       pausedPressIds.push(id);
-      continue;
+      return;
     }
     const alloc = Math.min(desired, remaining);
     pressStaff[id] = alloc;
@@ -626,19 +708,15 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     } else {
       understaffedPressIds.push(id);
     }
-  }
+  };
 
-  // 2. 为装料台分配人力：
-  // 核心技师在岗时可兼顾首台装料台的基础 1 人槽位（保障新档 0 雇佣工完成 A01 首批）；
-  // 首台装料台升至 2~3 人，或铺设第 2+ 台装料台时，需从剩余人力池调配。
-  let coreLoaderBonusUsed = false;
-  for (const id of diagnosis.connectedLoaderIds) {
+  const allocLoader = (id: string) => {
     const cell = s.workshop.layout[id];
     const desired = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell?.staff ?? 1)));
     if (desired === 0) {
       loaderStaff[id] = 0;
       pausedLoaderIds.push(id);
-      continue;
+      return;
     }
     let alloc = 0;
     if (coreFreeAvailable && !coreLoaderBonusUsed) {
@@ -662,6 +740,35 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     } else {
       understaffedLoaderIds.push(id);
     }
+  };
+
+  // 0. 优先满足玩家手动点击「+」指定的连通机台（确保点谁加人就准确落到谁头上，重载一致）
+  const handledPress = new Set<string>();
+  const handledLoader = new Set<string>();
+  const validPressSet = new Set(validPresses);
+  const connectedLoaderSet = new Set(diagnosis.connectedLoaderIds);
+  if (Array.isArray(s.workshop.staffPriority)) {
+    for (const id of s.workshop.staffPriority) {
+      if (validPressSet.has(id) && !handledPress.has(id)) {
+        handledPress.add(id);
+        allocPress(id);
+      } else if (connectedLoaderSet.has(id) && !handledLoader.has(id)) {
+        handledLoader.add(id);
+        allocLoader(id);
+      }
+    }
+  }
+
+  // 1. 先为其余加工台分配人力（保证首台加工台优先获得免费核心技师）
+  for (const id of validPresses) {
+    if (handledPress.has(id)) continue;
+    allocPress(id);
+  }
+
+  // 2. 为其余装料台分配人力
+  for (const id of diagnosis.connectedLoaderIds) {
+    if (handledLoader.has(id)) continue;
+    allocLoader(id);
   }
 
   const coreInWorkshop = coreFreeAvailable && (totalStaffAssigned > 0 || coreLoaderBonusUsed);
@@ -987,10 +1094,15 @@ export function nextWorkshopEventMs(s: GameState): number {
   return next;
 }
 
-function tryConsumeMaterialsForRecipe(s: GameState, recipe: RecipeId, report: Report): boolean {
+function tryConsumeMaterialsForRecipe(
+  s: GameState,
+  recipe: RecipeId,
+  report: Report,
+  allowAutoBuy: boolean,
+): boolean {
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
-  if (s.materials < need && s.workshop.autoBuyMaterials) {
+  if (s.materials < need && allowAutoBuy) {
     const missing = need - s.materials;
     const cost = missing * ECONOMY.materialPrice;
     if (s.money >= cost) {
@@ -998,6 +1110,7 @@ function tryConsumeMaterialsForRecipe(s: GameState, recipe: RecipeId, report: Re
       s.materials += missing;
       report.autoBoughtMaterials += missing;
       report.autoSpentMoney += cost;
+      report.materialsGained += missing;
     }
   }
   if (s.materials < need) return false;
@@ -1041,7 +1154,8 @@ function tryStartLoaderBatch(
   for (const pid of reachablePresses) {
     const pc = s.workshop.layout[pid]!;
     const rec: RecipeId = pc.recipe ?? 'pistol1';
-    if (!tryConsumeMaterialsForRecipe(s, rec, report)) continue;
+    const allowAutoBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+    if (!tryConsumeMaterialsForRecipe(s, rec, report, allowAutoBuy)) continue;
     cell.inProgress = true;
     cell.progressMs = 0;
     cell.inProgressRecipe = rec;
@@ -1162,16 +1276,30 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
         s.flags.firstAmmoTaskPaid = true;
         s.money += ECONOMY.firstAmmoTaskReward;
         report.income += ECONOMY.firstAmmoTaskReward;
+        report.taskRewardIncome += ECONOMY.firstAmmoTaskReward;
         report.events.push(`首批弹药完成，获得启动任务金 +${ECONOMY.firstAmmoTaskReward} 金`);
       }
-      if (s.workshop.autoSellAmmo) {
-        const keep = Math.max(0, s.workshop.autoSellKeepRounds);
+      const pressAutoSell =
+        cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+      if (pressAutoSell) {
+        // RC7 #22：按单台执行自动卖弹，且不低于同弹种其他已开启自动卖弹加工台的最高保留阈值
+        let keep = Math.max(0, Math.floor(cell.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24));
+        for (const other of Object.values(s.workshop.layout)) {
+          if (other.type !== 'press') continue;
+          const oRec: RecipeId = other.recipe ?? 'pistol1';
+          if (oRec !== recipe) continue;
+          const oSell =
+            other.autoSellAmmo !== undefined ? Boolean(other.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+          if (!oSell) continue;
+          keep = Math.max(keep, Math.max(0, Math.floor(other.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24)));
+        }
         const excessBatches = Math.floor((s.ammo[recipe] - keep) / r.roundsPerBatch);
         if (excessBatches > 0) {
           const sold = sellAmmoBatches(s, recipe, excessBatches, s.lastRealMs);
           if (sold.ok && sold.batchesSold > 0) {
             report.income += sold.revenue;
             report.autoSoldBatches[recipe] += sold.batchesSold;
+            report.autoSoldRounds[recipe] += sold.batchesSold * r.roundsPerBatch;
             report.autoSoldIncome += sold.revenue;
           }
         }
@@ -1272,6 +1400,9 @@ export function placeWorkshopCell(
   let prevTargetPressId: string | undefined;
   let prevInputBuffer = 0;
   let prevProgressMs = 0;
+  let prevAutoBuy = false;
+  let prevAutoSell = false;
+  let prevAutoKeep = 24;
   if (movingFrom && ws.layout[movingFrom]) {
     const src = ws.layout[movingFrom]!;
     prevRecipe = src.recipe ?? 'pistol1';
@@ -1282,6 +1413,9 @@ export function placeWorkshopCell(
     prevTargetPressId = src.targetPressId;
     prevInputBuffer = Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(src.inputBuffer ?? 0)));
     prevProgressMs = src.progressMs ?? 0;
+    prevAutoBuy = Boolean(src.autoBuyMaterials);
+    prevAutoSell = Boolean(src.autoSellAmmo);
+    prevAutoKeep = Math.max(0, Math.floor(src.autoSellKeepRounds ?? 24));
     delete ws.layout[movingFrom];
   }
   const initialStaff =
@@ -1297,6 +1431,9 @@ export function placeWorkshopCell(
       inProgress: prevInProgress,
       ...(prevInProgressRecipe ? { inProgressRecipe: prevInProgressRecipe } : {}),
       progressMs: prevProgressMs,
+      autoBuyMaterials: prevAutoBuy,
+      autoSellAmmo: prevAutoSell,
+      autoSellKeepRounds: prevAutoKeep,
     };
   } else if (type === 'loader') {
     ws.layout[id] = {
@@ -1428,6 +1565,29 @@ export function expandWorkshopGrid(s: GameState): WorkshopOpResult {
   return { ok: true, message: `扩展舱门已开启：当前仓位 ${ws.cols}×${ws.rows}，原布局与库存完整保留` };
 }
 
+/** RC7 #22：按加工台独立配置自动买料、自动卖弹与保留发数 */
+export function setPressAutomation(
+  s: GameState,
+  id: string,
+  patch: { autoBuyMaterials?: boolean; autoSellAmmo?: boolean; autoSellKeepRounds?: number },
+): WorkshopOpResult {
+  const ws = s.workshop;
+  const cell = ws.layout[id];
+  if (!cell || cell.type !== 'press') return { ok: false, reason: '仅加工台支持自动买料与自动卖弹配置' };
+  if (patch.autoBuyMaterials !== undefined) cell.autoBuyMaterials = Boolean(patch.autoBuyMaterials);
+  if (patch.autoSellAmmo !== undefined) cell.autoSellAmmo = Boolean(patch.autoSellAmmo);
+  if (patch.autoSellKeepRounds !== undefined) {
+    cell.autoSellKeepRounds = Math.max(0, Math.floor(patch.autoSellKeepRounds));
+  }
+  // 同步摘要字段（仅供兼容旧检查器，实际运行严格以单台 press 字段为准）
+  const presses = Object.values(ws.layout).filter((c) => c.type === 'press');
+  ws.autoBuyMaterials = presses.some((c) => Boolean(c.autoBuyMaterials));
+  ws.autoSellAmmo = presses.some((c) => Boolean(c.autoSellAmmo));
+  ws.active = true;
+  return { ok: true, message: '该加工台自动化配置已更新' };
+}
+
+/** 兼容旧全局接口：批量同步到当前工坊全部加工台 */
 export function setWorkshopAutomation(
   s: GameState,
   patch: { autoBuyMaterials?: boolean; autoSellAmmo?: boolean; autoSellKeepRounds?: number },
@@ -1437,6 +1597,14 @@ export function setWorkshopAutomation(
   if (patch.autoSellAmmo !== undefined) ws.autoSellAmmo = patch.autoSellAmmo;
   if (patch.autoSellKeepRounds !== undefined) {
     ws.autoSellKeepRounds = Math.max(0, Math.floor(patch.autoSellKeepRounds));
+  }
+  for (const cell of Object.values(ws.layout)) {
+    if (cell.type !== 'press') continue;
+    if (patch.autoBuyMaterials !== undefined) cell.autoBuyMaterials = Boolean(patch.autoBuyMaterials);
+    if (patch.autoSellAmmo !== undefined) cell.autoSellAmmo = Boolean(patch.autoSellAmmo);
+    if (patch.autoSellKeepRounds !== undefined) {
+      cell.autoSellKeepRounds = Math.max(0, Math.floor(patch.autoSellKeepRounds));
+    }
   }
   ws.active = true;
   return { ok: true, message: '工坊自动化配置已更新' };
@@ -1462,6 +1630,7 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
     s.captain.kind !== 'contract' &&
     snap.diagnosis.connectedLoaderIds[0] === id;
 
+  let releaseReserved = 0;
   if (desired > curEffective) {
     let needExtra = desired - curEffective;
     if (isFirstConnectedLoader && curEffective === 0 && desired >= 1) {
@@ -1473,19 +1642,35 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
         reason: `待命人力不足：当前仅剩 ${snap.idlePersons} 名空闲人力（可先招募雇佣工或从其他机台调出）`,
       };
     }
+    if (needExtra > 0) releaseReserved = needExtra;
   }
   pushWorkshopHistory(ws);
   cell.staff = desired;
   ws.active = true;
+  if (releaseReserved > 0 && ws.reservedIdleWorkers) {
+    ws.reservedIdleWorkers = Math.max(0, Math.floor(ws.reservedIdleWorkers) - releaseReserved);
+  }
+  // 维护玩家手动优先分配顺序：增员置顶，清零移出
+  const prevPrio = Array.isArray(ws.staffPriority) ? ws.staffPriority.filter((x) => x !== id) : [];
+  if (desired > curEffective) {
+    ws.staffPriority = [id, ...prevPrio];
+  } else if (desired === 0) {
+    ws.staffPriority = prevPrio;
+  }
   syncWorkshopStaffToBaseLine(s);
-  const mult = pressSpeedMultiplier(desired);
+  const afterSnap = getWorkshopStaffSnapshot(s);
+  const actualAfter =
+    cell.type === 'loader'
+      ? (afterSnap.loaderStaff[id] ?? desired)
+      : (afterSnap.pressStaff[id] ?? desired);
+  const mult = pressSpeedMultiplier(Math.max(1, actualAfter));
   const name = WORKSHOP_TILE_META[cell.type].name;
   return {
     ok: true,
     message:
-      desired === 0
+      actualAfter === 0
         ? `该${name}已设为 0 人停机待命`
-        : `该${name}已派驻 ${desired}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
+        : `该${name}已派驻 ${actualAfter}/${PRESS_MAX_STAFF} 人（${mult.toFixed(1)}× 速）`,
   };
 }
 
