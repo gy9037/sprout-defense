@@ -134,8 +134,8 @@ export function previewExpedition(
         break;
       case 'tutorial_wreck':
         targetTypeLabel = s.world.tutorialWreckClaimed
-          ? '一次性教学残骸（已领取，重访无新增奖励、无战斗、不授予控制权）'
-          : '一次性教学残骸（固定物资、无战斗、不授予控制权、不扣普通点配额）';
+          ? '近海漂浮残骸（首探物资已领取，重访无新增奖励、无战斗）'
+          : '近海漂浮残骸（首探安全点 · 必得整备台图纸，无战斗、不扣配额）';
         break;
       case 'resource_point':
         targetTypeLabel =
@@ -362,10 +362,10 @@ export function stepExpedition(s: GameState, dt: number, report: Report): void {
       s.materials += TUTORIAL_WRECK_LOOT.materials;
       report.materialsGained += TUTORIAL_WRECK_LOOT.materials;
       report.events.push(
-        '教学残骸首探完成：获得整备台图纸×1、设备零件×3、损坏武器×2（含待修 AK-47）、子弹原料×3',
+        '近海漂浮残骸首探完成：获得整备台图纸×1、设备零件×3、损坏武器×2（含待修 AK-47）、子弹原料×3',
       );
     } else {
-      report.events.push('教学残骸再次探索完成：一次性教学物资已领取，无重复奖励');
+      report.events.push('近海漂浮残骸再次探索完成：首探物资已领取，无重复奖励');
     }
   } else {
     const tile = findTile(s.world, exp.targetTileId);
