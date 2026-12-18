@@ -41,6 +41,7 @@ export interface WorkshopFlowEvent {
 
 type WorkshopFlowListener = (ev: WorkshopFlowEvent) => void;
 const flowListeners = new Set<WorkshopFlowListener>();
+let flowEventSuppressDepth = 0;
 
 export function subscribeWorkshopFlowEvents(fn: WorkshopFlowListener): () => void {
   flowListeners.add(fn);
@@ -49,8 +50,18 @@ export function subscribeWorkshopFlowEvents(fn: WorkshopFlowListener): () => voi
   };
 }
 
+/** 隔离离线试算/预览克隆，严禁非真实运行态向全局过料事件总线派发事件 */
+export function withSuppressedWorkshopFlowEvents<T>(fn: () => T): T {
+  flowEventSuppressDepth += 1;
+  try {
+    return fn();
+  } finally {
+    flowEventSuppressDepth = Math.max(0, flowEventSuppressDepth - 1);
+  }
+}
+
 function emitWorkshopFlowEvent(ev: WorkshopFlowEvent): void {
-  if (flowListeners.size === 0) return;
+  if (flowEventSuppressDepth > 0 || flowListeners.size === 0) return;
   for (const fn of flowListeners) fn(ev);
 }
 
@@ -1055,7 +1066,7 @@ function hasReachablePressForRecipe(
   });
 }
 
-/** 尝试把装料台完工的 1 批半成品交付给沿输送带可达且配方匹配、缓冲未满的下游加工台 */
+/** 尝试把装料台完工的 1 批半成品交付给沿输送带可达且在岗运转、配方匹配、缓冲未满的下游加工台 */
 function tryDeliverFromLoader(
   s: GameState,
   lid: string,
@@ -1063,8 +1074,10 @@ function tryDeliverFromLoader(
   preferredPressId: string | undefined,
   snap: WorkshopStaffSnapshot,
 ): boolean {
+  const runningPressSet = new Set(snap.runningPressIds);
   const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
   const candidates = reachable.filter((pid) => {
+    if (!runningPressSet.has(pid)) return false;
     const pc = s.workshop.layout[pid];
     return (
       pc &&
@@ -1243,12 +1256,66 @@ function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot)
   }
 }
 
+/** 若装料台在途目标加工台已被撤人或换配方不可接收，立即改派给可用邻台或释放无效预留 */
+function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnapshot): void {
+  const runningPressSet = new Set(snap.runningPressIds);
+  const loaderIds = Object.keys(s.workshop.layout)
+    .filter((id) => s.workshop.layout[id]?.type === 'loader')
+    .sort();
+  for (const lid of loaderIds) {
+    const cell = s.workshop.layout[lid]!;
+    if (!cell.inProgress || !cell.targetPressId) continue;
+    const rec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
+    const curTarget = s.workshop.layout[cell.targetPressId];
+    const stillValid =
+      runningPressSet.has(cell.targetPressId) &&
+      curTarget &&
+      curTarget.type === 'press' &&
+      (curTarget.recipe ?? 'pistol1') === rec;
+    if (stillValid) continue;
+
+    // 尝试改派给沿输送带可达、在岗且配方匹配、未满预留上限的邻台
+    const candidates = (snap.diagnosis.loaderToPresses[lid] ?? []).filter((pid) => {
+      if (!runningPressSet.has(pid)) return false;
+      const pc = s.workshop.layout[pid];
+      if (!pc || pc.type !== 'press' || (pc.recipe ?? 'pistol1') !== rec) return false;
+      return effectivePressReservedLoad(s, pid, snap) < PRESS_BUFFER_CAP;
+    });
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        const pa = s.workshop.layout[a]!;
+        const pb = s.workshop.layout[b]!;
+        const loadA = effectivePressReservedLoad(s, a, snap);
+        const loadB = effectivePressReservedLoad(s, b, snap);
+        const idleA = !pa.inProgress && loadA === 0 ? 0 : 1;
+        const idleB = !pb.inProgress && loadB === 0 ? 0 : 1;
+        if (idleA !== idleB) return idleA - idleB;
+        if (loadA !== loadB) return loadA - loadB;
+        return a.localeCompare(b);
+      });
+      const nextTarget = candidates[0]!;
+      cell.targetPressId = nextTarget;
+      emitWorkshopFlowEvent({
+        kind: 'assign',
+        fromId: lid,
+        toId: nextTarget,
+        recipe: rec,
+        reassigned: true,
+        clockMs: s.clockMs,
+      });
+    } else {
+      cell.targetPressId = undefined;
+    }
+  }
+}
+
 /** 尝试为所有空闲加工台领半成品开批，并为所有空闲装料台按在途预留上限领原料开批 */
 export function settleWorkshopGrid(s: GameState, report: Report): void {
   if (!s.workshop.active) return;
   syncWorkshopStaffToBaseLine(s);
   const snap = getWorkshopStaffSnapshot(s);
 
+  reassignInvalidInProgressLoaders(s, snap);
   flushPendingLoaderDeliveries(s, snap);
 
   for (const id of snap.runningPressIds) {
@@ -1313,6 +1380,8 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
       report.ammoProduced[recipe] += r.roundsPerBatch;
+      if (!report.producedByPress) report.producedByPress = {};
+      report.producedByPress[id] = (report.producedByPress[id] ?? 0) + r.roundsPerBatch;
       emitWorkshopFlowEvent({
         kind: 'produce',
         fromId: id,

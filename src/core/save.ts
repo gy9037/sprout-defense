@@ -161,6 +161,9 @@ export function deserialize(raw: string): GameState {
       firstAmmoTaskPaid: Boolean(data.flags?.firstAmmoTaskPaid),
       guideSkipped: Boolean(data.flags?.guideSkipped),
       seenTips: data.flags?.seenTips && typeof data.flags.seenTips === 'object' ? { ...data.flags.seenTips } : {},
+      ...(typeof data.flags?.mainlineStepReached === 'number' && Number.isFinite(data.flags.mainlineStepReached)
+        ? { mainlineStepReached: Math.max(0, Math.floor(data.flags.mainlineStepReached)) }
+        : {}),
     },
     rifles: data.rifles ?? 0,
     workbenchBlueprint: data.workbenchBlueprint ?? 0,

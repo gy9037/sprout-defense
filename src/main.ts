@@ -15,7 +15,7 @@ import {
   v17WorkbenchView,
   type DeckHotspotId,
 } from './ui/v17Views.ts';
-import { evaluateResearchTree } from './core/workshopVisual.ts';
+import { evaluateMainlineGoal, evaluateResearchTree, syncMainlineProgress } from './core/workshopVisual.ts';
 import {
   evaluateOnboarding,
   isTipSeen,
@@ -182,7 +182,7 @@ subscribeWorkshopFlowEvents((ev) => wsCanvas.onFlowEvent(ev));
 
 const saveKey = (): string => (mode === 'test' ? TEST_SAVE_KEY : SAVE_KEY);
 const persist = (): void => {
-  if (state) save(kv, state, saveKey());
+  if (state) { syncMainlineProgress(state); save(kv, state, saveKey()); }
 };
 
 // 只读战场状态查询接口，便于无头 Chrome 冒烟测试定位真实画布坐标（不修改任何状态）
@@ -445,17 +445,12 @@ function tick(): void {
 
 function triggerPressFloatPops(s: GameState, r: Report): void {
   if (!s.workshop.active) return;
-  const totalRounds = (r.ammoProduced.pistol1 ?? 0) + (r.ammoProduced.rifle1 ?? 0);
-  if (totalRounds <= 0) return;
-  const snap = getWorkshopStaffSnapshot(s);
+  const byPress = r.producedByPress;
+  if (!byPress) return;
   const until = Date.now() + 1600;
-  for (const pid of snap.runningPressIds) {
-    const cell = s.workshop.layout[pid];
-    if (!cell) continue;
-    const rec = cell.recipe ?? 'pistol1';
-    const rounds = r.ammoProduced[rec] ?? 0;
-    if (rounds > 0) {
-      wsFloatPops[pid] = { text: `+${RECIPES[rec].roundsPerBatch} 弹`, until };
+  for (const [pid, rounds] of Object.entries(byPress)) {
+    if (rounds > 0 && s.workshop.layout[pid]?.type === 'press') {
+      wsFloatPops[pid] = { text: `+${rounds} 弹`, until };
     }
   }
 }
@@ -728,67 +723,16 @@ function coachmarkBar(s: GameState): string {
 }
 
 function mainlineGuideBar(s: GameState): string {
-  const anyAutoBuy = Object.values(s.workshop.layout).some(
-    (c) => c.type === 'press' && Boolean(c.autoBuyMaterials),
-  );
-  const yardOwned = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint?.owner === 'player';
-  const lighthouseOwned = findTile(s.world, MAP_TILE_IDS.lighthouseOutpost)?.resourcePoint?.owner === 'player';
-
-  const wsCap = gridCapForLevel(s.mechanicLevel);
-  const needsExpand = s.workshop.cols < wsCap.cols || s.workshop.rows < wsCap.rows;
-  let stepIdx = 5;
-  let text = needsExpand
-    ? '主线已全部达成：可继续扩建至更高舱段并挑战「油轮残骸」'
-    : '主线已全部达成：可继续挑战 10 守军据点「油轮残骸」';
-  let ctaHtml = needsExpand && !isInProductionBay() ? '<button data-act="go-production" class="btn-subtle">去生产间扩舱</button>' : '';
-  let doneAll = true;
-
-  // RC8-fix2：按最高已达成里程碑倒序判定，保证战后减员、关闭自动买料或攻占灯塔升 Ⅳ 级扩舱均绝不倒退进度
-  if (lighthouseOwned) {
-    stepIdx = 5;
-    doneAll = true;
-  } else if (yardOwned) {
-    stepIdx = 5;
-    doneAll = false;
-    text = needsExpand
-      ? '可扩建工坊舱段，并挑战 8 守军据点「灯塔哨所」'
-      : '备齐弹夹并挑战 8 守军据点「灯塔哨所」';
-    ctaHtml = '<button data-act="go-lighthouse" class="btn-primary">查看灯塔哨所</button>';
-  } else if (s.workbench.firstRifleRepaired) {
-    stepIdx = 4;
-    doneAll = false;
-    text = '备齐弹夹并攻占「沿岸回收场」，解锁每分钟 +3 份原料自动补给';
-    ctaHtml = '<button data-act="go-salvage" class="btn-primary">去攻占回收场</button>';
-  } else if (s.world.tutorialWreckClaimed) {
-    stepIdx = 4;
-    doneAll = false;
-    text = '前往回收整备台完成研究、部署并修复首把 AK-47';
-    ctaHtml = '<button data-act="go-workbench" class="btn-primary">去整备台</button>';
-  } else if (s.flags.firstAmmoTaskPaid && s.workers > 0 && anyAutoBuy) {
-    stepIdx = 3;
-    doneAll = false;
-    text = '派遣 1 名队员探索「近海漂浮残骸」（无战斗，必得整备台图纸）';
-    ctaHtml = '<button data-act="go-wreck" class="btn-primary">前往残骸</button>';
-  } else if (s.flags.firstAmmoTaskPaid) {
-    stepIdx = 2;
-    doneAll = false;
-    text = !anyAutoBuy && s.workers === 0
-      ? '在工坊开启自动买料并招募 1 名雇佣工，建立稳定产能'
-      : !anyAutoBuy
-        ? '点击加工台开启「自动买料」，避免缺料停产'
-        : `招募 1 名雇佣工（${ECONOMY.recruitFee} 金），准备外出探索`;
-    ctaHtml =
-      s.workers === 0 && !act.recruitBlock(s)
-        ? `<button data-act="recruit" class="btn-primary">就地招募（${ECONOMY.recruitFee} 金）</button>`
-        : !isInProductionBay()
-          ? '<button data-act="go-production" class="btn-primary">去生产间配置</button>'
-          : '';
-  } else {
-    stepIdx = 1;
-    doneAll = false;
-    text = `生产首批弹药，完工即领 +${ECONOMY.firstAmmoTaskReward} 金启动资金`;
-    ctaHtml = isInProductionBay() ? '' : '<button data-act="go-production" class="btn-primary">去生产间查看</button>';
-  }
+  const goal = evaluateMainlineGoal(s, {
+    inProductionBay: isInProductionBay(),
+    onRegionTab: tab === 'region',
+    canRecruitNow: !act.recruitBlock(s),
+  });
+  const { stepIdx, doneAll, text } = goal;
+  const ctaHtml =
+    goal.ctaAct && goal.ctaLabel
+      ? `<button data-act="${goal.ctaAct}" class="${goal.ctaPrimary ? 'btn-primary' : 'btn-subtle'}">${esc(goal.ctaLabel)}</button>`
+      : '';
 
   if (goalBarCollapsed) {
     return `<div class="mainline-guide collapsed" data-k="mainline-guide">
@@ -2074,7 +2018,7 @@ function regionView(s: GameState): string {
   if (s.activeBattle) {
     dispatchCard = `
       <section class="panel" data-k="expedition-active">
-        <h3>沿岸回收场 2.5D 占领战进行中</h3>
+        <h3>${esc(s.activeBattle.targetName)} 2.5D 占领战进行中</h3>
         <div class="muted">请在上方 2.5D 战场指挥小队；出发后快照已锁定。</div>
         <div class="row">
           <button data-act="exp-reinforce" class="protected">尝试增援（已锁定）</button>
@@ -2240,8 +2184,13 @@ function battleSettlementView(res: BattleSettlement): string {
         </div>
       </div>
     </div>
-    ${res.capturedControl ? '<div class="ok">已取得沿岸回收场控制权：每满 1 分钟自动入仓 3 份子弹原料</div>' : ''}
-    ${res.mechanicLeveledUp ? '<div class="ok" style="margin-top:4px">机械师晋升至 Ⅲ 级，雇佣人力上限 8 → 12！</div>' : ''}
+    ${res.capturedControl ? (() => {
+      const m = res.yieldMaterialsPerMin ?? 3;
+      const g = res.yieldMoneyPerMin ?? 0;
+      const yText = g > 0 ? `每满 1 分钟自动产出 ${m} 份子弹原料 + ${g} 金` : `每满 1 分钟自动入仓 ${m} 份子弹原料`;
+      return `<div class="ok" data-k="settle-control">已取得${esc(res.targetName)}控制权：${yText}</div>`;
+    })() : ''}
+    ${res.mechanicLeveledUp ? `<div class="ok" data-k="settle-levelup" style="margin-top:4px">机械师晋升至 ${LEVEL_ROMAN[res.mechanicLevelTo ?? 3]} 级，雇佣人力上限 ${res.workerCapFrom ?? 8} → ${res.workerCapTo ?? 12}！</div>` : ''}
     <div class="row" style="margin-top:12px"><button data-act="close-settlement" class="btn-primary">确认并返回</button></div>
   </div></div>`;
 }
@@ -3237,6 +3186,11 @@ function onClick(b: HTMLButtonElement): void {
     case 'go-lighthouse':
       tab = 'region';
       selectedTileId = MAP_TILE_IDS.lighthouseOutpost;
+      render();
+      return;
+    case 'go-tanker':
+      tab = 'region';
+      selectedTileId = MAP_TILE_IDS.oilTankerWreck;
       render();
       return;
     case 'preset-add':

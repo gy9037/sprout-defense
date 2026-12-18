@@ -4,7 +4,7 @@ import {
   RECIPES,
   WORKBENCH,
 } from './config.ts';
-import type { GameState } from './state.ts';
+import { idleWorkers, type GameState } from './state.ts';
 import {
   DIR_DELTAS,
   PRESS_BUFFER_CAP,
@@ -280,7 +280,7 @@ function isOutletReceivable(
     const c = ws.layout[cur];
     if (!c) continue;
     if (c.type === 'press') {
-      const full = (c.inputBuffer ?? 0) >= PRESS_BUFFER_CAP && Boolean(c.inProgress);
+      const full = Math.max(0, Math.floor(c.inputBuffer ?? 0)) >= PRESS_BUFFER_CAP;
       if (runningPressSet.has(cur) && !full) return true;
       continue;
     }
@@ -295,6 +295,78 @@ function isOutletReceivable(
         if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
         seen.add(nxt);
         q.push(nxt);
+      }
+    }
+  }
+  return false;
+}
+
+/** 检查某条履带链下游是否可达至少一台在岗可运行的消费机台（杜绝无人支路持续绘制假运货） */
+function hasActiveDownstream(
+  ws: WorkshopGridState,
+  startId: string,
+  fromId: string,
+  runningPressSet: Set<string>,
+  runningLoaderSet: Set<string>,
+): boolean {
+  if (!inBounds(ws, startId)) return false;
+  const q: string[] = [startId];
+  const seen = new Set<string>([fromId, startId]);
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    const c = ws.layout[cur];
+    if (!c) continue;
+    if (c.type === 'press') {
+      if (runningPressSet.has(cur)) return true;
+      continue;
+    }
+    if (c.type === 'loader') {
+      if (runningLoaderSet.has(cur)) return true;
+      continue;
+    }
+    if (c.type === 'bin') return true;
+    if (c.type === 'belt' || c.type === 'splitter') {
+      for (const od of outgoingDirs(ws, cur)) {
+        const nxt = nextCellId(cur, od);
+        if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
+        seen.add(nxt);
+        q.push(nxt);
+      }
+    }
+  }
+  return false;
+}
+
+/** 检查某条履带链上游是否可达至少一台在岗供料机台（原料架 / 在岗装料台 / 在岗加工台） */
+function hasActiveUpstream(
+  ws: WorkshopGridState,
+  startId: string,
+  toId: string,
+  runningPressSet: Set<string>,
+  runningLoaderSet: Set<string>,
+): boolean {
+  if (!inBounds(ws, startId)) return false;
+  const q: string[] = [startId];
+  const seen = new Set<string>([toId, startId]);
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    const c = ws.layout[cur];
+    if (!c) continue;
+    if (c.type === 'source') return true;
+    if (c.type === 'loader') {
+      if (runningLoaderSet.has(cur)) return true;
+      continue;
+    }
+    if (c.type === 'press') {
+      if (runningPressSet.has(cur)) return true;
+      continue;
+    }
+    if (c.type === 'belt' || c.type === 'splitter') {
+      for (const d of incomingFeederDirs(ws, cur)) {
+        const prev = nextCellId(cur, d);
+        if (!inBounds(ws, prev) || seen.has(prev)) continue;
+        seen.add(prev);
+        q.push(prev);
       }
     }
   }
@@ -464,7 +536,10 @@ export function buildBeltVisualGraph(
     }
 
     const anyConnected = seq.some((cid) => connected.has(cid));
-    const chainHalted = globalHalt || (connected.size > 0 && !anyConnected);
+    const hasStaffFilter = Boolean(opts?.runningPressIds || opts?.runningLoaderIds);
+    const activeUp = !hasStaffFilter || hasActiveUpstream(ws, upstreamId, firstId, runningPresses, runningLoaders);
+    const activeDown = !hasStaffFilter || hasActiveDownstream(ws, downstreamId, lastId, runningPresses, runningLoaders);
+    const chainHalted = globalHalt || (connected.size > 0 && !anyConnected) || !activeUp || !activeDown;
 
     chains.push({
       id: `${firstId}->${lastId}`,
@@ -669,13 +744,22 @@ export function evaluateWorkshopAlerts(s: GameState): {
         continue;
       }
       const lBal = bal.loaderBalance[id];
-      if (lBal?.status === 'jammed' || Boolean(cell.pendingDeliveryRecipe)) {
+      const reachablePressIds = diag.loaderToPresses[id] ?? [];
+      const allBuffersFull =
+        reachablePressIds.length > 0 &&
+        reachablePressIds.every((pid) => {
+          const pc = ws.layout[pid];
+          return pc && pc.type === 'press' && Math.max(0, Math.floor(pc.inputBuffer ?? 0)) >= PRESS_BUFFER_CAP;
+        });
+      if (lBal?.status === 'jammed' || Boolean(cell.pendingDeliveryRecipe) || allBuffersFull) {
         setAlert({
           cellId: id,
           kind: 'jammed',
           label: '堵料',
           severity: 'coral',
-          detail: lBal?.hint ?? '下游加工台满载，装料台堵料等待',
+          detail: allBuffersFull
+            ? '下游加工台缓冲已全部满载，装料台暂停上料'
+            : (lBal?.hint ?? '下游加工台满载，装料台堵料等待'),
         });
         continue;
       }
@@ -695,29 +779,53 @@ export function evaluateWorkshopAlerts(s: GameState): {
       }
       const rec = cell.recipe ?? 'pistol1';
       const needMat = RECIPES[rec].materialsPerBatch;
+      const missingMat = Math.max(0, needMat - s.materials);
+      const canAffordAutoBuy = Boolean(cell.autoBuyMaterials) && s.money >= missingMat * ECONOMY.materialPrice;
       const pBal = bal.pressBalance[id];
-      const noMat = !cell.autoBuyMaterials && s.materials < needMat && (cell.inputBuffer ?? 0) === 0 && !cell.inProgress;
+      const noMat = missingMat > 0 && !canAffordAutoBuy && (cell.inputBuffer ?? 0) === 0 && !cell.inProgress;
       if (noMat || pBal?.status === 'starved') {
         setAlert({
           cellId: id,
           kind: 'starved',
           label: '缺料',
           severity: 'amber',
-          detail: noMat ? `原料不足（每批需 ${needMat} 份），可补料或开启自动买料` : (pBal?.hint ?? '上游半成品供给不足'),
+          detail: noMat
+            ? cell.autoBuyMaterials
+              ? `原料不足且金币不足（需 ${missingMat * ECONOMY.materialPrice} 金自动采购），产线已停产`
+              : `原料不足（每批需 ${needMat} 份），可补料或开启自动买料`
+            : (pBal?.hint ?? '上游半成品供给不足'),
+        });
+        continue;
+      }
+      if (!cell.inProgress && Math.max(0, Math.floor(cell.inputBuffer ?? 0)) >= PRESS_BUFFER_CAP) {
+        setAlert({
+          cellId: id,
+          kind: 'jammed',
+          label: '堵料',
+          severity: 'coral',
+          detail: '加工台半成品缓冲已满且未继续消耗，请检查配方或下游状态',
         });
         continue;
       }
     }
 
     if (cell.type === 'source') {
-      const anyAutoBuy = Object.values(ws.layout).some((c) => c.type === 'press' && Boolean(c.autoBuyMaterials));
-      if (!anyAutoBuy && s.materials < RECIPES.pistol1.materialsPerBatch) {
+      const canAnyPressAutoBuy = snap.runningPressIds.some((pid) => {
+        const pc = ws.layout[pid];
+        if (!pc || pc.type !== 'press' || !pc.autoBuyMaterials) return false;
+        const need = RECIPES[pc.recipe ?? 'pistol1'].materialsPerBatch;
+        return s.money >= Math.max(0, need - s.materials) * ECONOMY.materialPrice;
+      });
+      if (!canAnyPressAutoBuy && s.materials < RECIPES.pistol1.materialsPerBatch) {
+        const anyAutoBuyOn = Object.values(ws.layout).some((c) => c.type === 'press' && Boolean(c.autoBuyMaterials));
         setAlert({
           cellId: id,
           kind: 'starved',
           label: '缺料',
           severity: 'amber',
-          detail: `原料仓存不足（当前 ${s.materials} 份），请购料或开启自动买料`,
+          detail: anyAutoBuyOn
+            ? `原料与金币不足（当前 ${s.materials} 料 / ${s.money} 金），无法自动采购`
+            : `原料仓存不足（当前 ${s.materials} 份），请购料或开启自动买料`,
         });
       }
     }
@@ -956,59 +1064,66 @@ export function evaluateResearchTree(s: GameState): {
       iconGapNote: '图集第 8 格为瞄准镜图标（样稿称「精密校准」），工程真实能力为「整备台部署与升 Ⅱ 级」，待后续补独立整备台部署图标',
     },
 
-    // 分支 03：方舟航行（映射工程真实近海节点里程碑）
-    {
-      index: 8,
-      branchIndex: 2,
-      id: 'nav-wreck',
-      name: '近海漂浮残骸首探',
-      state: s.world.tutorialWreckClaimed ? 'good' : 'short',
-      desc: '派遣 1 名队员安全探索近海漂浮残骸（无战斗、10 秒必返），带回整备台图纸、设备零件与待修 AK-47。',
-      costText: s.world.tutorialWreckClaimed ? '已回收残骸物资' : '需 1 名待命队员 + 手枪配套',
-      actionLabel: s.world.tutorialWreckClaimed ? '✓ 已完成' : '去区域图首探 →',
-      actionType: s.world.tutorialWreckClaimed ? 'none' : 'jump',
-      jumpTarget: 'region-wreck',
-      iconGapNote: '航行线在工程中对应真实近海据点探索与夺点里程碑，而非消耗型科技研发',
-    },
-    {
-      index: 9,
-      branchIndex: 2,
-      id: 'nav-salvage',
-      name: '沿岸回收场补给线',
-      state: yardOwned ? 'good' : !s.world.tutorialWreckClaimed ? 'lock' : 'short',
-      desc: '攻占 6 守军据点「沿岸回收场」，开启每分钟 +3 份原料自动入仓，并晋升机械师至 Ⅲ 级（10×5 主舱）。',
-      costText: yardOwned ? '已建立补给线（+3 料/分）' : !s.world.tutorialWreckClaimed ? '建议先完成近海残骸首探' : '6 守军据点 · 建议 2 人携弹 ≥3 夹',
-      actionLabel: yardOwned ? '✓ 已占领' : !s.world.tutorialWreckClaimed ? '查看前置里程碑' : '去区域图攻占 →',
-      actionType: yardOwned ? 'none' : !s.world.tutorialWreckClaimed ? 'none' : 'jump',
-      jumpTarget: 'region-salvage',
-      prereqIndex: 8,
-    },
-    {
-      index: 10,
-      branchIndex: 2,
-      id: 'nav-lighthouse',
-      name: '废弃灯塔哨所航道',
-      state: lighthouseOwned ? 'good' : !yardOwned ? 'lock' : 'short',
-      desc: '攻占 8 守军据点「废弃灯塔哨所」，开启每分钟 +2 料 +1 金补给，并解锁机械师 Ⅳ 级（12×5 满舱）。',
-      costText: lighthouseOwned ? '已建立航道（+2 料 +1 金/分）' : !yardOwned ? '需先攻占沿岸回收场' : '8 守军据点 · 高阶夺点',
-      actionLabel: lighthouseOwned ? '✓ 已占领' : !yardOwned ? '查看前置里程碑' : '去区域图攻占 →',
-      actionType: lighthouseOwned ? 'none' : !yardOwned ? 'none' : 'jump',
-      jumpTarget: 'region-lighthouse',
-      prereqIndex: 9,
-    },
-    {
-      index: 11,
-      branchIndex: 2,
-      id: 'nav-tanker',
-      name: '近海油轮残骸航路',
-      state: tankerOwned ? 'good' : !yardOwned ? 'lock' : 'short',
-      desc: '攻占 10 守军据点「近海油轮残骸」，开启每分钟 +4 料 +2 金最高阶补给线，并解锁机械师 Ⅳ 级。',
-      costText: tankerOwned ? '已开通航路（+4 料 +2 金/分）' : !yardOwned ? '需先攻占沿岸回收场' : '10 守军据点 · 终极挑战',
-      actionLabel: tankerOwned ? '✓ 已占领' : !yardOwned ? '查看前置里程碑' : '去区域图攻占 →',
-      actionType: tankerOwned ? 'none' : !yardOwned ? 'none' : 'jump',
-      jumpTarget: 'region-tanker',
-      prereqIndex: 9,
-    },
+    // 分支 03：方舟航行（与区域图真实可派条件完全对齐，无虚假前置锁定）
+    ...(() => {
+      const canDispatchAny =
+        !s.expedition &&
+        !s.activeBattle &&
+        idleWorkers(s) >= 1 &&
+        ((s.pistols >= 1 && s.ammo.pistol1 > 0) || (s.rifles >= 1 && s.ammo.rifle1 > 0));
+      const navList: ResearchNodeView[] = [
+        {
+          index: 8,
+          branchIndex: 2,
+          id: 'nav-wreck',
+          name: '近海漂浮残骸首探',
+          state: s.world.tutorialWreckClaimed ? 'good' : canDispatchAny ? 'next' : 'short',
+          desc: '派遣 1 名队员安全探索近海漂浮残骸（无战斗、10 秒必返），带回整备台图纸、设备零件与待修 AK-47。',
+          costText: s.world.tutorialWreckClaimed ? '已回收残骸物资' : canDispatchAny ? '小队就绪 · 可立即首探' : '需 1 名待命队员 + 武器弹药',
+          actionLabel: s.world.tutorialWreckClaimed ? '✓ 已完成' : '去区域图首探 →',
+          actionType: s.world.tutorialWreckClaimed ? 'none' : 'jump',
+          jumpTarget: 'region-wreck',
+          iconGapNote: '航行线在工程中对应真实近海据点探索与夺点里程碑，而非消耗型科技研发',
+        },
+        {
+          index: 9,
+          branchIndex: 2,
+          id: 'nav-salvage',
+          name: '沿岸回收场补给线',
+          state: yardOwned ? 'good' : canDispatchAny ? 'next' : 'short',
+          desc: '攻占 6 守军据点「沿岸回收场」，开启每分钟 +3 份原料自动入仓，并晋升机械师至 Ⅲ 级（10×5 主舱）。',
+          costText: yardOwned ? '已建立补给线（+3 料/分）' : '6 守军据点 · 每分钟 +3 料（地图已开放）',
+          actionLabel: yardOwned ? '✓ 已占领' : canDispatchAny ? '去区域图攻占 →' : '去区域图备战 →',
+          actionType: yardOwned ? 'none' : 'jump',
+          jumpTarget: 'region-salvage',
+        },
+        {
+          index: 10,
+          branchIndex: 2,
+          id: 'nav-lighthouse',
+          name: '废弃灯塔哨所航道',
+          state: lighthouseOwned ? 'good' : canDispatchAny ? 'next' : 'short',
+          desc: '攻占 8 守军据点「废弃灯塔哨所」，开启每分钟 +2 料 +1 金补给，并解锁高阶机械师晋升。',
+          costText: lighthouseOwned ? '已建立航道（+2 料 +1 金/分）' : '8 守军据点 · 每分钟 +2 料 +1 金（地图已开放）',
+          actionLabel: lighthouseOwned ? '✓ 已占领' : canDispatchAny ? '去区域图攻占 →' : '去区域图备战 →',
+          actionType: lighthouseOwned ? 'none' : 'jump',
+          jumpTarget: 'region-lighthouse',
+        },
+        {
+          index: 11,
+          branchIndex: 2,
+          id: 'nav-tanker',
+          name: '近海油轮残骸航路',
+          state: tankerOwned ? 'good' : canDispatchAny ? 'next' : 'short',
+          desc: '攻占 10 守军据点「近海油轮残骸」，开启每分钟 +4 料 +2 金最高阶补给线，并解锁高阶机械师晋升。',
+          costText: tankerOwned ? '已开通航路（+4 料 +2 金/分）' : '10 守军据点 · 每分钟 +4 料 +2 金（地图已开放）',
+          actionLabel: tankerOwned ? '✓ 已占领' : canDispatchAny ? '去区域图攻占 →' : '去区域图备战 →',
+          actionType: tankerOwned ? 'none' : 'jump',
+          jumpTarget: 'region-tanker',
+        },
+      ];
+      return navList;
+    })(),
   ];
 
   const branches: ResearchBranchView[] = [
@@ -1020,4 +1135,218 @@ export function evaluateResearchTree(s: GameState): {
   const doneCount = nodes.filter((n) => n.state === 'good').length;
   const readyCount = nodes.filter((n) => n.state === 'next').length;
   return { branches, nodes, doneCount, readyCount };
+}
+
+// ---------- 主线目标单调推进（持久化到 state.flags.mainlineStepReached） ----------
+
+export interface MainlineGoalView {
+  stepIdx: number;
+  doneAll: boolean;
+  text: string;
+  ctaAct: string | null;
+  ctaLabel: string | null;
+  ctaPrimary: boolean;
+}
+
+/** 单调更新并返回已达成的主线最高里程碑（兼容旧存档自动推断，绝不倒退） */
+export function syncMainlineProgress(s: GameState): number {
+  const anyAutoBuy = Object.values(s.workshop.layout).some(
+    (c) => c.type === 'press' && Boolean(c.autoBuyMaterials),
+  );
+  const yardOwned = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint?.owner === 'player';
+  const lighthouseOwned = findTile(s.world, MAP_TILE_IDS.lighthouseOutpost)?.resourcePoint?.owner === 'player';
+  const tankerOwned = findTile(s.world, MAP_TILE_IDS.oilTankerWreck)?.resourcePoint?.owner === 'player';
+
+  let inferred = 1;
+  if (yardOwned || lighthouseOwned || tankerOwned) {
+    inferred = 5;
+  } else if (s.world.tutorialWreckClaimed || s.workbench.firstRifleRepaired) {
+    inferred = 4;
+  } else if (
+    (s.flags.firstAmmoTaskPaid && s.workers > 0 && anyAutoBuy) ||
+    s.expedition?.targetTileId === MAP_TILE_IDS.tutorialWreck
+  ) {
+    inferred = 3;
+  } else if (s.flags.firstAmmoTaskPaid) {
+    inferred = 2;
+  }
+
+  const prev = typeof s.flags.mainlineStepReached === 'number' ? s.flags.mainlineStepReached : 0;
+  const reached = Math.max(prev, inferred);
+  if (reached > prev) {
+    s.flags.mainlineStepReached = reached;
+  }
+  return reached;
+}
+
+/** 评估主线目标条文案与操作按钮（保证 3/5 不倒退、在途显示实际状态、已占油轮不再推荐） */
+export function evaluateMainlineGoal(
+  s: GameState,
+  opts?: { inProductionBay?: boolean; onRegionTab?: boolean; canRecruitNow?: boolean },
+): MainlineGoalView {
+  const reached = syncMainlineProgress(s);
+  const anyAutoBuy = Object.values(s.workshop.layout).some(
+    (c) => c.type === 'press' && Boolean(c.autoBuyMaterials),
+  );
+  const yardOwned = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint?.owner === 'player';
+  const lighthouseOwned = findTile(s.world, MAP_TILE_IDS.lighthouseOutpost)?.resourcePoint?.owner === 'player';
+  const tankerOwned = findTile(s.world, MAP_TILE_IDS.oilTankerWreck)?.resourcePoint?.owner === 'player';
+  const wsCap = gridCapForLevel(s.mechanicLevel);
+  const needsExpand = s.workshop.cols < wsCap.cols || s.workshop.rows < wsCap.rows;
+  const inProd = Boolean(opts?.inProductionBay);
+  const onRegion = Boolean(opts?.onRegionTab);
+
+  // 任一近海资源据点已占领 -> 进入第 5 阶段/收口，严格仅推荐未占据点（owner !== 'player'）
+  if (yardOwned || lighthouseOwned || tankerOwned) {
+    if (yardOwned && lighthouseOwned && tankerOwned) {
+      return {
+        stepIdx: 5,
+        doneAll: true,
+        text: needsExpand
+          ? '主线已全部达成：近海三大补给据点均已占领，可继续扩建工坊至满舱'
+          : '主线已全部达成：近海三大补给据点均已稳固占领，可自由优化产线与产能',
+        ctaAct: needsExpand && !inProd ? 'go-production' : null,
+        ctaLabel: needsExpand && !inProd ? '去生产间扩舱' : null,
+        ctaPrimary: false,
+      };
+    }
+    if (tankerOwned) {
+      // 油轮已占，绝不再推荐油轮；若有其余未占据点则指引未占据点，否则收口
+      if (!lighthouseOwned) {
+        return {
+          stepIdx: 5,
+          doneAll: true,
+          text: needsExpand
+            ? '主线已全部达成：可扩建工坊舱段，并顺路夺取 8 守军据点「废弃灯塔哨所」'
+            : '主线已全部达成：可顺路夺取 8 守军据点「废弃灯塔哨所」',
+          ctaAct: needsExpand && !inProd ? 'go-production' : 'go-lighthouse',
+          ctaLabel: needsExpand && !inProd ? '去生产间扩舱' : '查看灯塔哨所',
+          ctaPrimary: false,
+        };
+      }
+      return {
+        stepIdx: 5,
+        doneAll: true,
+        text: needsExpand
+          ? '主线已全部达成：可扩建工坊舱段，并顺路夺取 6 守军据点「沿岸回收场」'
+          : '主线已全部达成：可顺路夺取 6 守军据点「沿岸回收场」',
+        ctaAct: needsExpand && !inProd ? 'go-production' : 'go-salvage',
+        ctaLabel: needsExpand && !inProd ? '去生产间扩舱' : '查看回收场',
+        ctaPrimary: false,
+      };
+    }
+    if (lighthouseOwned) {
+      return {
+        stepIdx: 5,
+        doneAll: true,
+        text: needsExpand
+          ? '主线已全部达成：可继续扩建至更高舱段，并挑战 10 守军据点「近海油轮残骸」'
+          : '主线已全部达成：可继续挑战 10 守军据点「近海油轮残骸」',
+        ctaAct: needsExpand && !inProd ? 'go-production' : 'go-tanker',
+        ctaLabel: needsExpand && !inProd ? '去生产间扩舱' : '查看油轮残骸',
+        ctaPrimary: false,
+      };
+    }
+    // 仅回收场已占
+    return {
+      stepIdx: 5,
+      doneAll: false,
+      text: needsExpand
+        ? '可扩建工坊舱段，并挑战 8 守军据点「废弃灯塔哨所」'
+        : '备齐弹夹并挑战 8 守军据点「废弃灯塔哨所」',
+      ctaAct: 'go-lighthouse',
+      ctaLabel: '查看灯塔哨所',
+      ctaPrimary: true,
+    };
+  }
+
+  if (s.workbench.firstRifleRepaired) {
+    if (s.activeBattle) {
+      return {
+        stepIdx: 4,
+        doneAll: false,
+        text: `小队正在「${s.activeBattle.targetName}」交战中，完成占领即可开启周期补给`,
+        ctaAct: null,
+        ctaLabel: null,
+        ctaPrimary: false,
+      };
+    }
+    return {
+      stepIdx: 4,
+      doneAll: false,
+      text: '备齐弹夹并攻占「沿岸回收场」，解锁每分钟 +3 份原料自动补给',
+      ctaAct: 'go-salvage',
+      ctaLabel: '去攻占回收场',
+      ctaPrimary: true,
+    };
+  }
+
+  if (s.world.tutorialWreckClaimed) {
+    return {
+      stepIdx: 4,
+      doneAll: false,
+      text: '前往回收整备台完成研究、部署并修复首把 AK-47',
+      ctaAct: 'go-workbench',
+      ctaLabel: '去整备台',
+      ctaPrimary: true,
+    };
+  }
+
+  if (reached >= 3) {
+    if (s.expedition) {
+      const remSec = Math.max(1, Math.ceil(s.expedition.remainingMs / 1000));
+      return {
+        stepIdx: 3,
+        doneAll: false,
+        text: `探索小队正前往「${s.expedition.targetName}」（在途，剩余 ${remSec} 秒），返航后自动推进主线`,
+        ctaAct: onRegion ? null : 'go-wreck',
+        ctaLabel: onRegion ? null : '查看在途进度',
+        ctaPrimary: false,
+      };
+    }
+    return {
+      stepIdx: 3,
+      doneAll: false,
+      text: '派遣 1 名队员探索「近海漂浮残骸」（无战斗，必得整备台图纸）',
+      ctaAct: 'go-wreck',
+      ctaLabel: '前往残骸',
+      ctaPrimary: true,
+    };
+  }
+
+  if (s.flags.firstAmmoTaskPaid || reached >= 2) {
+    const text =
+      !anyAutoBuy && s.workers === 0
+        ? '在工坊开启自动买料并招募 1 名雇佣工，建立稳定产能'
+        : !anyAutoBuy
+          ? '点击加工台开启「自动买料」，避免缺料停产'
+          : `招募 1 名雇佣工（${ECONOMY.recruitFee} 金），准备外出探索`;
+    if (s.workers === 0 && opts?.canRecruitNow) {
+      return {
+        stepIdx: 2,
+        doneAll: false,
+        text,
+        ctaAct: 'recruit',
+        ctaLabel: `就地招募（${ECONOMY.recruitFee} 金）`,
+        ctaPrimary: true,
+      };
+    }
+    return {
+      stepIdx: 2,
+      doneAll: false,
+      text,
+      ctaAct: inProd ? null : 'go-production',
+      ctaLabel: inProd ? null : '去生产间配置',
+      ctaPrimary: true,
+    };
+  }
+
+  return {
+    stepIdx: 1,
+    doneAll: false,
+    text: `生产首批弹药，完工即领 +${ECONOMY.firstAmmoTaskReward} 金启动资金`,
+    ctaAct: inProd ? null : 'go-production',
+    ctaLabel: inProd ? null : '去生产间查看',
+    ctaPrimary: true,
+  };
 }

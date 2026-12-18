@@ -1,3 +1,4 @@
+import { ECONOMY, RECIPES } from '../core/config.ts';
 import type { GameState } from '../core/state.ts';
 import {
   evaluateWorkshopBalance,
@@ -446,7 +447,7 @@ export class WorkshopCanvasController {
   /** 由真实工坊分配/改派/到达事件触发，点亮沿途分流器对应出口过料灯 480ms */
   onFlowEvent(ev: WorkshopFlowEvent): void {
     const s = this.getState();
-    if (!s || !ev.toId) return;
+    if (!s || !ev.toId || (ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
     const path = findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
     if (!path) return;
     const passes = extractSplitterPassesOnPath(s.workshop, path);
@@ -514,9 +515,13 @@ export class WorkshopCanvasController {
       bal.effectiveBatchesPerMin > 0;
     const hasMaterialFlow =
       s.materials > 0 ||
-      snap.runningPressIds.some(
-        (id) => Boolean(ws.layout[id]?.autoBuyMaterials) || Boolean(ws.layout[id]?.inProgress),
-      ) ||
+      snap.runningPressIds.some((id) => {
+        const pc = ws.layout[id];
+        if (!pc) return false;
+        if (pc.inProgress || (pc.inputBuffer ?? 0) > 0) return true;
+        const need = RECIPES[pc.recipe ?? 'pistol1'].materialsPerBatch;
+        return Boolean(pc.autoBuyMaterials) && s.money >= Math.max(0, need - s.materials) * ECONOMY.materialPrice;
+      }) ||
       snap.runningLoaderIds.some((id) => Boolean(ws.layout[id]?.inProgress));
     const flowing = anyRunning && hasMaterialFlow;
 

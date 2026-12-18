@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const globalRoot = execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim();
 const puppeteer = createRequire(globalRoot + '/')('puppeteer');
-const [file = 'docs/previews/末世方舟-首测RC8.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
+const [file = 'docs/previews/末世方舟-首测RC9.html', shotDir = 'dist/smoke-all'] = process.argv.slice(2);
 const url = pathToFileURL(resolve(file)).href;
 mkdirSync(shotDir, { recursive: true });
 
@@ -93,7 +93,7 @@ try {
   // ---------- 1. 5 栏导航 + A2 工坊甲板（4 热区/标签开关持久化）+ 研发室三分支 + 全宽生产间交互 ----------
   await check('RC9-01-五栏甲板研发与全宽生产间交互', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /0\.1\.0-rc8/);
+    assert.match(await text(), /0\.1\.0-rc9/);
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
@@ -142,6 +142,13 @@ try {
     assert.equal(await page.$$eval('.v17-tnode', (els) => els.length), 12, '研发室应渲染 3×4=12 个节点');
     await click('[data-tech-idx="6"]');
     assert.match(await page.$eval('[data-k=research-spec]', (e) => e.innerText), /一级步枪弹配方/);
+    // Orca ⑦：灯塔与油轮在研发树中不得被误标为前置未开（lock），与地图开放条件一致
+    const navStates = await page.evaluate(() => ({
+      lh: document.querySelector('[data-tech-idx="10"]')?.className ?? '',
+      tk: document.querySelector('[data-tech-idx="11"]')?.className ?? '',
+    }));
+    assert.doesNotMatch(navStates.lh, /\block\b/, '灯塔航道节点不得标为前置未开(lock)');
+    assert.doesNotMatch(navStates.tk, /\block\b/, '油轮航路节点不得标为前置未开(lock)');
     await page.screenshot({ path: `${shotDir}/scene-research-v17.png`, fullPage: false });
     await click('[data-act=go-deck]');
 

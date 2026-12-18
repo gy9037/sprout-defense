@@ -109,6 +109,8 @@ export interface GameState {
     guideSkipped?: boolean;
     /** RC9 轻引导单次触发已读记录 */
     seenTips?: Partial<Record<OnboardingTipId, boolean>>;
+    /** RC9 主线最高已达成里程碑（1..5），单调递增、持久化不倒退 */
+    mainlineStepReached?: number;
   };
   pistols: number;
   /** 完好 AK-47 库存 */

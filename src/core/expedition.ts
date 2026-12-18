@@ -10,6 +10,7 @@ import {
   RECIPES,
   TUTORIAL_WRECK_LOOT,
   WEAPONS,
+  WORKER_CAP_BY_LEVEL,
   type RecipeId,
   type WeaponId,
 } from './config.ts';
@@ -49,6 +50,14 @@ export interface ExpeditionPreview {
   rolesAfter: { idle: number; production: number; deployed: number };
   netPerMinuteBefore: number;
   netPerMinuteAfter: number;
+}
+
+export function formatResourcePointYield(rp?: { yieldMaterialsPerMin: number; yieldMoneyPerMin?: number } | null): string {
+  if (!rp) return '3 份子弹原料';
+  const parts: string[] = [];
+  if (rp.yieldMaterialsPerMin > 0) parts.push(`${rp.yieldMaterialsPerMin} 份子弹原料`);
+  if ((rp.yieldMoneyPerMin ?? 0) > 0) parts.push(`${rp.yieldMoneyPerMin} 金`);
+  return parts.join(' + ') || '0';
 }
 
 export function summarizeSquad(squad: readonly SquadMemberLoadout[]): LoadoutSummary {
@@ -137,12 +146,14 @@ export function previewExpedition(
           ? '近海漂浮残骸（首探物资已领取，重访无新增奖励、无战斗）'
           : '近海漂浮残骸（首探安全点 · 必得整备台图纸，无战斗、不扣配额）';
         break;
-      case 'resource_point':
+      case 'resource_point': {
+        const yDesc = formatResourcePointYield(tile.resourcePoint);
         targetTypeLabel =
           tile.resourcePoint?.owner === 'player'
-            ? '已占领资源点（每满 1 分钟自动入仓 3 份子弹原料）'
-            : '可占领资源点（2.5D 占领战；仅我方在圈累计 20 秒即胜，占领后每分钟自动入仓 3 份子弹原料）';
+            ? `已占领资源点（每满 1 分钟自动产出 ${yDesc}）`
+            : `可占领资源点（2.5D 占领战；仅我方在圈累计 20 秒即胜，占领后每分钟自动产出 ${yDesc}）`;
         break;
+      }
       case 'explore_spot':
         targetTypeLabel = isExploreSpotClosed(tile)
           ? '普通探索点（测试用分品级配额已全部归零，已关闭）'
@@ -164,7 +175,8 @@ export function previewExpedition(
   } else if (tile.kind === 'fog') {
     blockReason = '迷雾航道暂不可派遣';
   } else if (tile.kind === 'resource_point' && tile.resourcePoint?.owner === 'player') {
-    blockReason = '该资源点已由我方占领，每满 1 分钟自动入仓 3 份子弹原料，无需再次出征';
+    const yDesc = formatResourcePointYield(tile.resourcePoint);
+    blockReason = `该资源点已由我方占领，每满 1 分钟自动产出 ${yDesc}，无需再次出征`;
   } else if (tile.kind === 'explore_spot' && isExploreSpotClosed(tile)) {
     blockReason = '该普通探索点测试配额已全部归零，已关闭';
   } else if (loadoutIssues.length > 0) {
@@ -472,7 +484,11 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
   let capturedControl = false;
   let mechanicLeveledUp = false;
   let remainingGarrison = 0;
+  const mechanicLevelFrom = s.mechanicLevel;
+  const workerCapFrom = WORKER_CAP_BY_LEVEL[mechanicLevelFrom] ?? 0;
   const targetTile = findTile(s.world, b.targetTileId);
+  const yieldMaterialsPerMin = targetTile?.resourcePoint?.yieldMaterialsPerMin ?? 0;
+  const yieldMoneyPerMin = targetTile?.resourcePoint?.yieldMoneyPerMin ?? 0;
   if (outcome === 'victory') {
     if (targetTile?.resourcePoint) {
       const rp = targetTile.resourcePoint;
@@ -503,6 +519,8 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
     rp.garrisonAlive = alivePatrol + aliveNest;
     remainingGarrison = rp.garrisonAlive;
   }
+  const mechanicLevelTo = s.mechanicLevel;
+  const workerCapTo = WORKER_CAP_BY_LEVEL[mechanicLevelTo] ?? workerCapFrom;
 
   b.settled = true;
   clearControlGroups(b);
@@ -537,6 +555,12 @@ export function settleActiveBattle(s: GameState, report: Report = emptyReport())
     lootGranted,
     capturedControl,
     mechanicLeveledUp,
+    yieldMaterialsPerMin,
+    yieldMoneyPerMin,
+    mechanicLevelFrom,
+    mechanicLevelTo,
+    workerCapFrom,
+    workerCapTo,
     enemiesKilled: b.enemiesKilled,
     remainingGarrison,
     garrisonMax: b.garrisonMax,
