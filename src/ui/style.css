@@ -1776,3 +1776,303 @@ button.protected:disabled {
     margin-left: 0;
   }
 }
+
+/* === RC9 Onboarding & UI Feedback === */
+@keyframes rc9GuidePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(217, 140, 58, 0.72), 0 0 12px rgba(217, 140, 58, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(217, 140, 58, 0), 0 0 18px rgba(242, 180, 92, 0.78);
+  }
+}
+
+.guide-pulse {
+  position: relative;
+  outline: 2px solid #f0a84b !important;
+  outline-offset: 2px;
+  animation: rc9GuidePulse 1.7s ease-in-out infinite;
+}
+
+.coachmark-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(240, 168, 75, 0.52);
+  background: linear-gradient(90deg, rgba(46, 36, 22, 0.94), rgba(24, 33, 38, 0.92));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.cm-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid rgba(240, 168, 75, 0.55);
+  flex: 0 0 auto;
+}
+
+.cm-avatar-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  background: rgba(217, 140, 58, 0.22);
+  color: #f6c978;
+}
+
+.cm-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cm-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #f5f2e8;
+}
+
+.cm-text {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #c9d2cf;
+  line-height: 1.45;
+}
+
+.cm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cm-skip {
+  background: transparent;
+  border: none;
+  color: #9ba8a3;
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 4px 6px;
+  text-decoration: underline;
+}
+
+.cm-skip:hover {
+  color: #e6dfd0;
+}
+
+.coachmark-mini {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: -4px 0 8px;
+  font-size: 11.5px;
+}
+
+/* Workshop expand door states */
+.ws-door {
+  position: relative;
+}
+
+.ws-door.can-expand {
+  border-color: #f0a84b;
+  color: #ffe3b0;
+  background: linear-gradient(180deg, rgba(168, 97, 30, 0.55), rgba(84, 52, 22, 0.72));
+  box-shadow: 0 0 14px rgba(240, 168, 75, 0.38);
+}
+
+.ws-door.locked {
+  opacity: 0.74;
+}
+
+.ws-door-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff5a4f;
+  box-shadow: 0 0 0 2px rgba(28, 34, 32, 0.9), 0 0 8px rgba(255, 90, 79, 0.85);
+}
+
+/* Workbench horizontal 4-node stepper */
+.wb-stepper {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 8px 0 12px;
+  padding: 0;
+}
+
+.wb-stepper li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(124, 142, 136, 0.32);
+  background: rgba(20, 28, 30, 0.6);
+  color: #9ba8a3;
+  font-size: 12px;
+}
+
+.wb-stepper li span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(124, 142, 136, 0.25);
+  color: #cfd8d4;
+  flex: 0 0 auto;
+}
+
+.wb-stepper li.active {
+  border-color: rgba(240, 168, 75, 0.75);
+  background: rgba(68, 49, 24, 0.62);
+  color: #ffe2ad;
+}
+
+.wb-stepper li.active span {
+  background: #d98c3a;
+  color: #161818;
+}
+
+.wb-stepper li.done {
+  border-color: rgba(94, 198, 138, 0.55);
+  background: rgba(26, 56, 42, 0.58);
+  color: #c2f2d6;
+}
+
+.wb-stepper li.done span {
+  background: #4bb57b;
+  color: #102018;
+}
+
+/* Region map tile difficulty & yield badges */
+.map-tile {
+  position: relative;
+}
+
+.tile-badges {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.tile-badges i {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(16, 24, 28, 0.86);
+  border: 1px solid rgba(154, 174, 168, 0.35);
+  color: #dbe5e1;
+}
+
+.tile-badges .tb-diff {
+  color: #f6c978;
+  border-color: rgba(240, 168, 75, 0.45);
+}
+
+.tile-badges .tb-yield.gold {
+  color: #ffe08a;
+  border-color: rgba(255, 206, 92, 0.55);
+}
+
+/* Battle deploy-phase 3-icon tactical legend */
+.battle-tactic-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(240, 168, 75, 0.55);
+  background: rgba(34, 30, 22, 0.92);
+  font-size: 12px;
+  color: #ede6d6;
+}
+
+.btl-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.btl-item b {
+  color: #f6c978;
+  margin-right: 3px;
+}
+
+/* Non-blocking milestone highlight card */
+.milestone-card {
+  position: fixed;
+  right: 18px;
+  bottom: 64px;
+  z-index: 42;
+  width: min(320px, calc(100vw - 36px));
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(94, 198, 138, 0.65);
+  background: linear-gradient(135deg, rgba(20, 44, 36, 0.96), rgba(18, 28, 34, 0.96));
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+  color: #eef5f1;
+}
+
+.milestone-card .mc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.milestone-card strong {
+  display: block;
+  font-size: 14px;
+  color: #ffe2ad;
+  margin-bottom: 3px;
+}
+
+.milestone-card p {
+  margin: 0;
+  font-size: 12px;
+  color: #c9d8d2;
+  line-height: 1.45;
+}
+
+.milestone-card .mc-close {
+  background: transparent;
+  border: none;
+  color: #9eb3ab;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+@media (max-width: 720px) {
+  .coachmark-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .wb-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

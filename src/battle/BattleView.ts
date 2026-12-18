@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { BATTLE_ASSETS } from '../assets/battle.ts';
+import { BATTLE_ASSETS, battleBgForTile } from '../assets/battle.ts';
 import {
   commandAttackEnemy,
   commandMove,
@@ -44,7 +44,7 @@ class SalvageYardScene extends Phaser.Scene {
   }
 
   preload(): void {
-    this.load.image('bg-yard', BATTLE_ASSETS.bgSalvageYard);
+    this.load.image('bg-yard', battleBgForTile(this.cb.getBattle()?.targetTileId ?? ''));
     this.load.image('unit-pistol', BATTLE_ASSETS.unitPistol);
     this.load.image('unit-rifle', BATTLE_ASSETS.unitRifle);
     this.load.image('enemy-mutant', BATTLE_ASSETS.enemyMutant);

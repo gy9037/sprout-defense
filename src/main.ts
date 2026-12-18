@@ -2,6 +2,15 @@ import './ui/style.css';
 import { renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
 import {
+  evaluateOnboarding,
+  isTipSeen,
+  markTipSeen,
+  resumeOnboardingGuide,
+  skipOnboardingGuide,
+  type OnboardingEvaluation,
+  type OnboardingTipId,
+} from './core/onboarding.ts';
+import {
   DIR_ARROWS,
   DIR_NAMES,
   PRESS_MAX_STAFF,
@@ -111,6 +120,22 @@ let battleSettlement: BattleSettlement | null = null;
 let confirmingReset = false;
 let repayInput: number | null = null;
 let selectedTileId: string = MAP_TILE_IDS.tutorialWreck;
+let activeOnboarding: OnboardingEvaluation = { activeTip: null, pulseTargets: new Set() };
+let milestoneCard: { badge: string; title: string; body: string } | null = null;
+let milestoneTimer = 0;
+
+function pulseCls(target: string): string {
+  return activeOnboarding.pulseTargets.has(target) ? ' guide-pulse' : '';
+}
+
+function showMilestoneCard(badge: string, title: string, body: string): void {
+  milestoneCard = { badge, title, body };
+  clearTimeout(milestoneTimer);
+  milestoneTimer = window.setTimeout(() => {
+    milestoneCard = null;
+    render();
+  }, 4600);
+}
 /** 区域图出征选择的各套装备配套数量（key: presetId） */
 let expeditionPresetCounts: Record<string, number> = {};
 /** 备战页「新增配套」表单暂存 */
@@ -181,7 +206,12 @@ function handleBattleEnded(): void {
   const r = emptyReport();
   const res = act.settleActiveBattle(state, r);
   record(r);
-  if (res) battleSettlement = res;
+  if (res) {
+    battleSettlement = res;
+    if (res.outcome === 'victory') {
+      showMilestoneCard('据点光复', `已攻占「${res.targetName}」`, '新补给线已接入潜航方舟仓库，可持续提供战备补给。');
+    }
+  }
   persist();
   syncBattleMount();
   render();
@@ -268,6 +298,7 @@ function renderBattleHud(): void {
   if (!statusBox || !actionsBox) {
     battleHud.innerHTML = `
       <div id="battle-hud-status"></div>
+      <div id="battle-hud-tactic"></div>
       <div id="battle-hud-actions" class="row">
         <button data-battle-act="start-battle" class="btn-primary">开始行动</button>
         <button data-battle-act="retreat">请求撤退（8 秒）</button>
@@ -306,11 +337,29 @@ function renderBattleHud(): void {
       <span class="muted">战利品 料+${b.lootCollected.materials} 零件+${b.lootCollected.gunParts}</span>
     </div>`;
 
+  const tacticBox = battleHud.querySelector<HTMLElement>('#battle-hud-tactic');
+  const showTacticCard = Boolean(
+    isDeploy && state && !state.flags.guideSkipped && !isTipSeen(state, 'step5_battle_deploy'),
+  );
+  if (tacticBox) {
+    tacticBox.innerHTML = showTacticCard
+      ? `<div class="battle-tactic-legend" data-k="battle-tactic-legend">
+          <div class="btl-items">
+            <span class="btl-item"><b>🖱 左键</b> 点选 / 拖框多选队员</span>
+            <span class="btl-item"><b>🎯 右键</b> 调整部署站位 / 集火目标</span>
+            <span class="btl-item"><b>🛡 站定</b> 静止射击命中率显著高于移动</span>
+          </div>
+          <button data-battle-act="dismiss-tactic" class="btn-subtle" style="font-size:11.5px">知道了</button>
+        </div>`
+      : '';
+  }
+
   const startBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="start-battle"]')!;
   const retreatBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="retreat"]')!;
   const stepBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="step-10s"]')!;
   const hintSpan = actionsBox.querySelector<HTMLElement>('#battle-hud-hint')!;
   startBtn.hidden = !isDeploy;
+  startBtn.classList.toggle('guide-pulse', showTacticCard);
   retreatBtn.disabled = b.retreatRemainingMs !== null || isDeploy;
   stepBtn.hidden = !(mode === 'test' && !isDeploy);
   hintSpan.textContent = isDeploy
@@ -323,7 +372,15 @@ battleHost.addEventListener('click', (e) => {
   if (!btn || btn.disabled || !state?.activeBattle) return;
   const a = btn.dataset.battleAct;
   if (a === 'start-battle') {
+    if (!isTipSeen(state, 'step5_battle_deploy')) {
+      markTipSeen(state, 'step5_battle_deploy');
+      persist();
+    }
     act.startBattlePhase(state.activeBattle);
+    renderBattleHud();
+  } else if (a === 'dismiss-tactic') {
+    markTipSeen(state, 'step5_battle_deploy');
+    persist();
     renderBattleHud();
   } else if (a === 'retreat') {
     act.requestRetreat(state.activeBattle);
@@ -514,6 +571,12 @@ function render(): void {
     return;
   }
   const s = state;
+  const isWorkshopJammed = evaluateWorkshopBalance(s).overallStatus === 'jammed';
+  activeOnboarding = evaluateOnboarding(s, {
+    activeTab: tab,
+    marketSubTab,
+    isWorkshopJammed,
+  });
   setHtml(`
     ${banner}
     ${header(s)}
@@ -524,6 +587,7 @@ function render(): void {
       ${tabBtn('region', '区域图')}
     </nav>
     ${mainlineGuideBar(s)}
+    ${coachmarkBar(s)}
     ${
       tab === 'production'
         ? productionView(s)
@@ -536,12 +600,47 @@ function render(): void {
     ${footer()}
     ${offlineReport ? offlineView(offlineReport) : ''}
     ${battleSettlement ? battleSettlementView(battleSettlement) : ''}
+    ${
+      milestoneCard
+        ? `<div class="milestone-card" data-k="milestone-card">
+            <div class="mc-head"><span class="badge ok">${esc(milestoneCard.badge)}</span><button data-act="milestone-dismiss" class="mc-close" aria-label="关闭">×</button></div>
+            <strong>${esc(milestoneCard.title)}</strong>
+            <p>${esc(milestoneCard.body)}</p>
+          </div>`
+        : ''
+    }
     ${toast ? `<div class="toast ${toastKind}" data-k="toast" data-toast-kind="${toastKind}">${esc(toast)}</div>` : ''}
   `);
 }
 
 function tabBtn(id: Tab, label: string): string {
-  return `<button data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`;
+  return `<button data-tab="${id}" class="${tab === id ? 'on' : ''}${pulseCls(`tab-${id}`)}">${label}</button>`;
+}
+
+function coachmarkBar(s: GameState): string {
+  if (s.flags.guideSkipped) {
+    return `<div class="coachmark-mini" data-k="guide-skipped-bar">
+      <span class="muted">轻引导已静音</span>
+      <button data-act="guide-resume" class="btn-subtle" style="font-size:11px;padding:2px 8px">恢复引导</button>
+    </div>`;
+  }
+  const tip = activeOnboarding.activeTip;
+  if (!tip || tip.id === 'step5_battle_deploy') return '';
+  const avatarHtml = WORKSHOP_ART.avatarCaptain
+    ? `<img class="cm-avatar" src="${WORKSHOP_ART.avatarCaptain}" alt="副官">`
+    : `<span class="cm-avatar cm-avatar-fallback" aria-hidden="true">⚓</span>`;
+  return `<section class="coachmark-bar" data-k="coachmark" data-tip-id="${tip.id}">
+    ${avatarHtml}
+    <div class="cm-body">
+      <div class="cm-title"><span class="badge info">${esc(tip.stepTag)}</span><b>${esc(tip.title)}</b></div>
+      <div class="cm-text">${esc(tip.body)}</div>
+    </div>
+    <div class="cm-actions">
+      ${tip.ctaLabel && tip.ctaAct ? `<button data-act="${tip.ctaAct}" class="btn-primary">${esc(tip.ctaLabel)}</button>` : ''}
+      <button data-act="tip-dismiss" data-tip="${tip.id}" class="btn-subtle">知道了</button>
+      <button data-act="guide-skip" class="cm-skip" title="关闭全部轻引导脉冲与气泡，可随时恢复">跳过引导</button>
+    </div>
+  </section>`;
 }
 
 function mainlineGuideBar(s: GameState): string {
@@ -626,7 +725,8 @@ function mainlineGuideBar(s: GameState): string {
 }
 
 function registerView(): string {
-  return `<section class="panel register-hero" style="background-image:url('${SCENE_BGS.workshop}')">
+  const heroBg = SCENE_BGS.heroArkTitle ?? SCENE_BGS.workshop;
+  return `<section class="panel register-hero" style="background-image:url('${heroBg}')">
     <div class="register-hero-inner">
       <span class="badge info">潜航方舟 · 弹药工坊 × 近海战术夺点</span>
       <h2>启动方舟弹药舱</h2>
@@ -753,7 +853,7 @@ function header(s: GameState): string {
       </span>
       ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
       <span class="workforce-actions">
-        <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
+        <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
         <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名闲置雇佣工">遣散闲置</button>
       </span>
     </div>
@@ -781,12 +881,21 @@ const BLOCK_TEXT: Partial<Record<Exclude<LineBlock, null>, string>> = {
 function wsMachineVisual(type: WorkshopTileType, dir: Dir = 0, ghost = false): string {
   const gCls = ghost ? ' ghost' : '';
   if (type === 'belt') {
+    if (WORKSHOP_ART.machineBelt) {
+      return `<span class="ws-machine belt${gCls}" aria-hidden="true"><img src="${WORKSHOP_ART.machineBelt}" alt="" style="transform:rotate(${dir * 90}deg)"></span>`;
+    }
     return `<span class="ws-machine belt${gCls}" aria-hidden="true"><i class="ws-beltface" style="--turn:${dir * 90}deg"><em>››</em></i></span>`;
   }
   if (type === 'splitter') {
+    if (WORKSHOP_ART.machineSplitter) {
+      return `<span class="ws-machine splitter${gCls}" aria-hidden="true"><img src="${WORKSHOP_ART.machineSplitter}" alt="" style="transform:rotate(${dir * 90}deg)"></span>`;
+    }
     return `<span class="ws-machine splitter${gCls}" aria-hidden="true"><i class="ws-splitface" style="--turn:${dir * 90}deg"><em>1:3</em></i></span>`;
   }
   if (type === 'loader') {
+    if (WORKSHOP_ART.machineLoader) {
+      return `<span class="ws-machine loader${gCls}" aria-hidden="true"><img src="${WORKSHOP_ART.machineLoader}" alt=""></span>`;
+    }
     return `<span class="ws-machine loader${gCls}" aria-hidden="true"><i class="ws-loaderface"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 8H33L27 21H13L7 8Z" fill="#d98c3a" stroke="#ffe1a8" stroke-width="2" stroke-linejoin="round"/><rect x="13" y="21" width="14" height="7" rx="1.5" fill="#9c5a22" stroke="#f5c678" stroke-width="1.8"/><path d="M16 28V33H24V28" fill="#5e3819" stroke="#f5c678" stroke-width="1.6"/><circle cx="12" cy="12" r="1.5" fill="#fff2cc"/><circle cx="28" cy="12" r="1.5" fill="#fff2cc"/><path d="M15 14H25" stroke="#5c3111" stroke-width="2" stroke-linecap="round"/></svg></i></span>`;
   }
   const art =
@@ -977,7 +1086,8 @@ function productionView(s: GameState): string {
       const meta = WORKSHOP_TILE_META[key];
       const rem = remainingQuota(ws, key);
       const nextCls = diag.expected === key ? ' nextpick' : '';
-      return `<button class="ws-pick${nextCls}" data-ws-pick="${key}" aria-pressed="${wsTool === key && !wsMoving}" ${rem <= 0 ? 'disabled' : ''}>
+      const guideCls = key === 'splitter' ? pulseCls('ws-pick-splitter') : '';
+      return `<button class="ws-pick${nextCls}${guideCls}" data-ws-pick="${key}" aria-pressed="${wsTool === key && !wsMoving}" ${rem <= 0 ? 'disabled' : ''}>
         ${wsMachineVisual(key, key === 'belt' || key === 'splitter' ? wsDir : 0, false)}
         <span><b>${meta.name}</b><small>待装 ×${rem}</small></span>
       </button>`;
@@ -1176,11 +1286,11 @@ function productionView(s: GameState): string {
           <div class="ws-floor">
             <div class="ws-room ${roomColsCls}">
               <div class="ws-frame" style="border-image-source:url('${WORKSHOP_ART.frameBulkhead}')">
-                <div class="ws-board" data-k="ws-board" style="--cols:${ws.cols};--rows:${ws.rows}">${cellsHtml.join('')}${popoverHtml}</div>
+                <div class="ws-board${pulseCls('ws-board-default')}" data-k="ws-board" style="--cols:${ws.cols};--rows:${ws.rows}">${cellsHtml.join('')}${popoverHtml}</div>
               </div>
               ${
                 ws.cols < 12 || ws.rows < 5
-                  ? `<button class="ws-door" data-ws-act="expand" title="${canExpand ? `开启扩展舱至 ${capNow.cols}×${capNow.rows}` : `${s.mechanicLevel === 1 ? '部署回收整备台' : s.mechanicLevel === 2 ? '攻占沿岸回收场' : '攻占灯塔哨所或油轮残骸'}晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${doorLabel}</button>`
+                  ? `<button class="ws-door ${canExpand ? 'can-expand' : 'locked'}${pulseCls('ws-expand-door')}" data-ws-act="expand" title="${canExpand ? `开启扩展舱至 ${capNow.cols}×${capNow.rows}` : `${s.mechanicLevel === 1 ? '部署回收整备台' : s.mechanicLevel === 2 ? '攻占沿岸回收场' : '攻占灯塔哨所或油轮残骸'}晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${canExpand ? '<i class="ws-door-dot" aria-hidden="true"></i>' : ''}${doorLabel}</button>`
                   : ''
               }
             </div>
@@ -1236,7 +1346,7 @@ function productionView(s: GameState): string {
           </div>
           <div class="row" style="margin:6px 0 0;justify-content:space-between">
             <span class="muted" style="font-size:11.5px">点棋盘机台可切配方 / 转向 / 收回</span>
-            <button data-ws-act="enable-all-auto" class="btn-subtle" style="font-size:11.5px" ${deployedPresses.length === 0 ? 'disabled' : ''}>一键全开自动买卖</button>
+            <button data-ws-act="enable-all-auto" class="btn-subtle${pulseCls('enable-all-auto')}" style="font-size:11.5px" ${deployedPresses.length === 0 ? 'disabled' : ''}>一键全开自动买卖</button>
           </div>
         </div>
       </aside>
@@ -1569,9 +1679,20 @@ function marketView(s: GameState): string {
   const dismantleBlock = act.dismantleWeaponBlock(s, 'damaged_weapon');
   const repairBlock = act.repairTutorialRifleBlock(s);
   const tutorialProtected = !wb.firstRifleRepaired && (s.damagedTutorialAk47 > 0 || s.damagedWeapons > 0 || s.gunParts > 0);
+  const wbStep1Done = s.world.tutorialWreckClaimed || s.workbenchBlueprint > 0 || wb.researched;
+  const wbStep2Done = wb.researched;
+  const wbStep3Done = wb.deployed;
+  const wbStep4Done = wb.firstRifleRepaired;
+  const wbStepperHtml = `<ol class="wb-stepper" data-k="wb-stepper" aria-label="整备台进度">
+    <li class="${wbStep1Done ? 'done' : 'active'}"><span>1</span><b>残骸图纸</b></li>
+    <li class="${wbStep2Done ? 'done' : wbStep1Done ? 'active' : ''}"><span>2</span><b>研究整备台</b></li>
+    <li class="${wbStep3Done ? 'done' : wbStep2Done ? 'active' : ''}"><span>3</span><b>部署升Ⅱ级</b></li>
+    <li class="${wbStep4Done ? 'done' : wbStep3Done ? 'active' : ''}"><span>4</span><b>拆修 AK-47</b></li>
+  </ol>`;
   const wbHtml = `
     <section class="panel" data-panel="workbench">
       <h3>${renderIcon('workbench', '回收整备台', 22)} 回收整备台 ${wb.deployed ? '<span class="badge ok">已部署</span>' : wb.researched ? '<span class="badge info">已研究待部署</span>' : '<span class="badge">未建成</span>'}</h3>
+      ${wbStepperHtml}
       ${tutorialProtected ? '<div class="protect-banner" data-k="a18-banner">教学防误拆／防误卖保护已开启：首把教学 AK-47 修复前，禁止拆解或出售必经材料。</div>' : ''}
       <div class="row">
         <span>整备台图纸 <b>${s.workbenchBlueprint}</b></span>
@@ -1583,13 +1704,13 @@ function marketView(s: GameState): string {
       </div>
       ${
         !wb.researched
-          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${s.workbenchBlueprint < 1 ? '<button data-act="go-wreck" class="btn-primary">去区域图探索残骸</button>' : ''}${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
+          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}${pulseCls('wb-research')}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${s.workbenchBlueprint < 1 ? '<button data-act="go-wreck" class="btn-primary">去区域图探索残骸</button>' : ''}${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
           : !wb.deployed
-            ? `<div class="row"><button data-act="wb-deploy" class="${deployBlock ? '' : 'btn-primary'}" ${deployBlock ? 'disabled' : ''}>部署整备台（设备零件×${WORKBENCH.deployDevicePartsCost}）</button>${deployBlock ? `<span class="muted">${esc(deployBlock)}</span>` : ''}</div>`
+            ? `<div class="row"><button data-act="wb-deploy" class="${deployBlock ? '' : 'btn-primary'}${pulseCls('wb-deploy')}" ${deployBlock ? 'disabled' : ''}>部署整备台（设备零件×${WORKBENCH.deployDevicePartsCost}）</button>${deployBlock ? `<span class="muted">${esc(deployBlock)}</span>` : ''}</div>`
             : `<div class="wb-card">
                 <div class="row">
-                  <button data-act="wb-dismantle-scrap" ${dismantleBlock ? 'disabled' : ''}>拆解待拆损坏武器（得枪械零件×${WORKBENCH.dismantleGunPartsYield}）</button>
-                  <button data-act="wb-repair-ak47" class="${repairBlock ? '' : 'btn-primary'}" ${repairBlock ? 'disabled' : ''}>修复教学 AK-47（枪械零件×${WORKBENCH.repairGunPartsCost} + ${WORKBENCH.repairMoneyCost} 金）</button>
+                  <button data-act="wb-dismantle-scrap" class="${pulseCls('wb-dismantle-scrap').trim()}" ${dismantleBlock ? 'disabled' : ''}>拆解待拆损坏武器（得枪械零件×${WORKBENCH.dismantleGunPartsYield}）</button>
+                  <button data-act="wb-repair-ak47" class="${repairBlock ? '' : 'btn-primary'}${pulseCls('wb-repair-ak47')}" ${repairBlock ? 'disabled' : ''}>修复教学 AK-47（枪械零件×${WORKBENCH.repairGunPartsCost} + ${WORKBENCH.repairMoneyCost} 金）</button>
                 </div>
                 <div class="row" style="margin-top:6px">
                   <button data-act="wb-dismantle-ak47" class="protected" ${s.damagedTutorialAk47 < 1 ? 'disabled' : ''}>尝试拆解教学 AK-47</button>
@@ -1600,12 +1721,14 @@ function marketView(s: GameState): string {
       }
     </section>`;
 
-  return `
+  const mkBgStyle = SCENE_BGS.marketDock ? ` style="background-image:url('${SCENE_BGS.marketDock}')"` : '';
+  return `<div class="scene-shell" data-scene="market"${mkBgStyle}>
     <div class="mk-subtabs">
       <button class="mk-pill ${marketSubTab === 'goods' ? 'on' : ''}" data-mk-sub="goods">黑市商品交易</button>
-      <button class="mk-pill ${marketSubTab === 'workbench' ? 'on' : ''}" data-mk-sub="workbench">回收整备台（拆修 AK-47）</button>
+      <button class="mk-pill ${marketSubTab === 'workbench' ? 'on' : ''}${pulseCls('mk-sub-workbench')}" data-mk-sub="workbench">回收整备台（拆修 AK-47）</button>
     </div>
-    ${marketSubTab === 'goods' ? goodsHtml : wbHtml}`;
+    ${marketSubTab === 'goods' ? goodsHtml : wbHtml}
+  </div>`;
 }
 
 function loadoutView(s: GameState): string {
@@ -1787,8 +1910,22 @@ function regionView(s: GameState): string {
           ? Math.min(100, Math.round(((s.expedition.durationMs - s.expedition.remainingMs) / s.expedition.durationMs) * 100))
           : null;
       const ownedCls = t.resourcePoint?.owner === 'player' ? 'owned' : '';
-      return `<button class="map-tile ${t.kind} ${ownedCls} ${sel}" data-act="select-tile" data-tile="${t.id}">
-        <span class="tile-icon">${renderIcon(t.kind, t.name, 22)}</span>
+      const iconSlot: IconSlot =
+        t.id === MAP_TILE_IDS.lighthouseOutpost
+          ? 'map_lighthouse'
+          : t.id === MAP_TILE_IDS.oilTankerWreck
+            ? 'map_oil_tanker'
+            : t.kind;
+      const badgesHtml =
+        t.kind === 'resource_point' && t.resourcePoint
+          ? `<span class="tile-badges" data-k="tile-badges">
+              <i class="tb-diff">${t.resourcePoint.garrisonMax}守</i>
+              <i class="tb-yield ${t.resourcePoint.yieldMoneyPerMin > 0 ? 'gold' : ''}">${t.resourcePoint.yieldMoneyPerMin > 0 ? '料+金' : '产料'}</i>
+            </span>`
+          : '';
+      return `<button class="map-tile ${t.kind} ${ownedCls} ${sel}${pulseCls(`tile-${t.id}`)}" data-act="select-tile" data-tile="${t.id}">
+        ${badgesHtml}
+        <span class="tile-icon">${renderIcon(iconSlot, t.name, 22)}</span>
         <span class="tile-name">${esc(t.kind === 'fog' ? '迷雾海域' : t.name)}</span>
         <span class="tile-sub">${esc(sub)}</span>
         ${expPct !== null ? `<span class="tile-prog-bar"><i style="width:${expPct}%"></i></span>` : ''}
@@ -2804,7 +2941,13 @@ function onClick(b: HTMLButtonElement): void {
     case 'wb-research':
       return run(act.researchWorkbench, '已完成回收整备台研究（消耗图纸×1、4 金）');
     case 'wb-deploy':
-      return run(act.deployWorkbench, '已部署回收整备台：机械师等级升至 Ⅱ，普通人力上限 5→8');
+      return run((s) => {
+        const r = act.deployWorkbench(s);
+        if (r.ok) {
+          showMilestoneCard('机械师晋升 Ⅱ 级', '回收整备台已部署', '普通人力上限 5 → 8，工坊已解锁 8×4 扩展舱门！');
+        }
+        return r;
+      }, '已部署回收整备台：机械师等级升至 Ⅱ，普通人力上限 5→8');
     case 'wb-dismantle-scrap':
       return run(
         (s) => act.dismantleWeapon(s, 'damaged_weapon'),
@@ -2820,7 +2963,13 @@ function onClick(b: HTMLButtonElement): void {
     case 'wb-sell-ak47':
       return run((s) => act.sellDamagedWeapon(s, 'tutorial_ak47'));
     case 'wb-repair-ak47':
-      return run(act.repairTutorialRifle, '已修好教学 AK-47！教学保护解除，余料可正常交易');
+      return run((s) => {
+        const r = act.repairTutorialRifle(s);
+        if (r.ok) {
+          showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「备战」武装小队即可攻占沿岸回收场！');
+        }
+        return r;
+      }, '已修好教学 AK-47！教学保护解除，余料可正常交易');
     case 'preset-ammo':
       return run((s) => act.updateLoadoutPreset(s, d.pid ?? '', { ammo: Number(d.ammo) }));
     case 'preset-mag-delta':
@@ -2862,6 +3011,39 @@ function onClick(b: HTMLButtonElement): void {
       return;
     case 'toggle-goal-bar':
       goalBarCollapsed = !goalBarCollapsed;
+      render();
+      return;
+    case 'tip-dismiss': {
+      const tipId = d.tip as OnboardingTipId | undefined;
+      if (state && tipId) {
+        markTipSeen(state, tipId);
+        persist();
+        render();
+      }
+      return;
+    }
+    case 'guide-skip':
+      if (state) {
+        skipOnboardingGuide(state);
+        persist();
+        showToast('已跳过轻引导，可随时点击「恢复引导」重新开启');
+        render();
+      }
+      return;
+    case 'guide-resume':
+      if (state) {
+        resumeOnboardingGuide(state);
+        persist();
+        showToast('已恢复轻引导提示');
+        render();
+      }
+      return;
+    case 'milestone-dismiss':
+      milestoneCard = null;
+      render();
+      return;
+    case 'go-production':
+      tab = 'production';
       render();
       return;
     case 'go-workbench':

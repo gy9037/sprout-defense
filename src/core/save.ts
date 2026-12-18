@@ -157,6 +157,11 @@ export function deserialize(raw: string): GameState {
     materials: (data.materials ?? 0) + refundedLegacyMaterials,
     lines,
     workshop,
+    flags: {
+      firstAmmoTaskPaid: Boolean(data.flags?.firstAmmoTaskPaid),
+      guideSkipped: Boolean(data.flags?.guideSkipped),
+      seenTips: data.flags?.seenTips && typeof data.flags.seenTips === 'object' ? { ...data.flags.seenTips } : {},
+    },
     rifles: data.rifles ?? 0,
     workbenchBlueprint: data.workbenchBlueprint ?? 0,
     deviceParts: data.deviceParts ?? 0,
