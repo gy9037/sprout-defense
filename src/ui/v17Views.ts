@@ -65,20 +65,68 @@ export const DECK_HOTSPOTS: readonly DeckHotspotDef[] = [
   { id: 'warehouse', name: '物资仓', rect: { x: 0.68, y: 0.49, w: 0.3, h: 0.36 } },
 ];
 
-/** 随 A2 甲板 cover 裁切换算 4 个热点的像素定位 */
+/** 随 A2 甲板 cover 裁切换算 4 个热点的像素定位，并对近边界热区与标签做严格视口钳制（零裁切） */
 export function syncDeckHotspots(root: HTMLElement): void {
   const scene = root.querySelector<HTMLElement>('[data-k="deck-scene"]');
   if (!scene) return;
   const rect = scene.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
+  const pad = 10;
   for (const h of DECK_HOTSPOTS) {
     const el = scene.querySelector<HTMLElement>(`[data-deck-hot="${h.id}"]`);
     if (!el) continue;
     const box = projectCoverHotspot(rect.width, rect.height, h.rect, DECK_A2_SIZE.width, DECK_A2_SIZE.height);
-    el.style.left = `${box.left.toFixed(1)}px`;
-    el.style.top = `${box.top.toFixed(1)}px`;
-    el.style.width = `${box.width.toFixed(1)}px`;
-    el.style.height = `${box.height.toFixed(1)}px`;
+    const left = Math.max(0, Math.min(rect.width - 24, box.left));
+    const right = Math.max(left + 24, Math.min(rect.width, box.left + box.width));
+    const top = Math.max(0, Math.min(rect.height - 24, box.top));
+    const bottom = Math.max(top + 24, Math.min(rect.height, box.top + box.height));
+    el.style.left = `${left.toFixed(1)}px`;
+    el.style.top = `${top.toFixed(1)}px`;
+    el.style.width = `${(right - left).toFixed(1)}px`;
+    el.style.height = `${(bottom - top).toFixed(1)}px`;
+
+    const badge = el.querySelector<HTMLElement>('.deck-badge');
+    if (badge) {
+      badge.style.marginLeft = '0px';
+      badge.style.marginTop = '0px';
+      const br = badge.getBoundingClientRect();
+      let dx = 0;
+      let dy = 0;
+      if (br.right > rect.right - pad) dx = rect.right - pad - br.right;
+      else if (br.left < rect.left + pad) dx = rect.left + pad - br.left;
+      if (br.top < rect.top + pad) dy = rect.top + pad - br.top;
+      else if (br.bottom > rect.bottom - pad) dy = rect.bottom - pad - br.bottom;
+      if (dx !== 0) badge.style.marginLeft = `${dx.toFixed(1)}px`;
+      if (dy !== 0) badge.style.marginTop = `${dy.toFixed(1)}px`;
+    }
+  }
+}
+
+/** 生产间 L2 详情浮层可视区钳制：防止任意行列浮层被底栏或视口边缘截断 */
+export function clampWorkshopPopover(root: HTMLElement): void {
+  const pop = root.querySelector<HTMLElement>('[data-k="ws-cell-popover"], [data-k="ws-quick-popover"]');
+  if (!pop) return;
+  pop.style.marginTop = '0px';
+  pop.style.marginLeft = '0px';
+  const pr = pop.getBoundingClientRect();
+  const footerEl = root.querySelector<HTMLElement>('[data-k="ops-footer"]');
+  const bottomLimit = footerEl ? footerEl.getBoundingClientRect().top - 10 : window.innerHeight - 58;
+  const topLimit = 12;
+  let dy = 0;
+  if (pr.bottom > bottomLimit) {
+    dy = bottomLimit - pr.bottom;
+  }
+  if (pr.top + dy < topLimit) {
+    dy = topLimit - pr.top;
+  }
+  if (dy !== 0) {
+    pop.style.marginTop = `${dy.toFixed(1)}px`;
+  }
+  let dx = 0;
+  if (pr.right > window.innerWidth - 12) dx = window.innerWidth - 12 - pr.right;
+  else if (pr.left < 12) dx = 12 - pr.left;
+  if (dx !== 0) {
+    pop.style.marginLeft = `${dx.toFixed(1)}px`;
   }
 }
 
@@ -393,10 +441,14 @@ export function v17ProductionView(
   if (popAnchorId) {
     const [px, py] = parseCellId(popAnchorId);
     const placeOnRight = px < ws.cols / 2;
-    const posStyle = placeOnRight
+    const hStyle = placeOnRight
       ? `left:${Math.min(72, ((px + 1.06) / ws.cols) * 100).toFixed(1)}%`
       : `right:${Math.min(72, ((ws.cols - px + 0.06) / ws.cols) * 100).toFixed(1)}%`;
-    const topPct = Math.max(2, Math.min(54, ((py + 0.05) / ws.rows) * 100));
+    const isBottomHalf = py >= Math.floor(ws.rows / 2);
+    const vStyle = isBottomHalf
+      ? `bottom:${Math.max(2, ((ws.rows - 1 - py) / ws.rows) * 100).toFixed(1)}%`
+      : `top:${Math.max(2, (py / ws.rows) * 100).toFixed(1)}%`;
+    const popStyle = `${hStyle};${vStyle}`;
 
     if (opts.wsQuickBuildCell && !ws.layout[opts.wsQuickBuildCell]) {
       const quickBtns = paletteTypes
@@ -408,7 +460,7 @@ export function v17ProductionView(
           </button>`;
         })
         .join('');
-      popoverHtml = `<div class="v17-popover" data-k="ws-quick-popover" style="${posStyle};top:${topPct.toFixed(1)}%">
+      popoverHtml = `<div class="v17-popover" data-k="ws-quick-popover" style="${popStyle}">
         <div class="v17-popover-head">
           <b>快捷建造（${px + 1},${py + 1}）</b>
           <button class="v17-popover-close" data-ws-pop-close="1" aria-label="关闭">✕</button>
@@ -419,7 +471,7 @@ export function v17ProductionView(
       const cellAlert = alerts.byCell[opts.wsSelected];
       let body = cellAlert
         ? `<div class="ws-pop-sec" style="margin-top:0;border-top:0;padding-top:0">
-            <b style="color:${cellAlert.severity === 'coral' ? '#b8321c' : '#9c5a00'}">⚠ ${esc(cellAlert.label)}</b>
+            <b style="color:${cellAlert.severity === 'coral' ? '#ef7d64' : '#efb66a'}">⚠ ${esc(cellAlert.label)}</b>
             <div class="muted" style="font-size:12px">${esc(cellAlert.detail)}</div>
           </div>`
         : '';
@@ -494,7 +546,7 @@ export function v17ProductionView(
         </div>
       </div>`;
 
-      popoverHtml = `<div class="v17-popover" data-k="ws-cell-popover" style="${posStyle};top:${topPct.toFixed(1)}%">
+      popoverHtml = `<div class="v17-popover" data-k="ws-cell-popover" style="${popStyle}">
         <div class="v17-popover-head">
           <b>${WORKSHOP_TILE_META[existing.type].name}${existing.type === 'bin' ? '' : ` · 向${DIR_NAMES[existing.dir]}`}</b>
           <button class="v17-popover-close" data-ws-pop-close="1" aria-label="关闭">✕</button>
@@ -529,7 +581,9 @@ export function v17ProductionView(
     ${isBuildOverlay ? buildBarHtml : ''}
 
     <div class="v17-floor">
-      <div class="v17-floor-bg" style="background-image:url('${SCENE_BGS.workshopFloor}')" aria-hidden="true"></div>
+      <div class="v17-floor-clip" aria-hidden="true">
+        <div class="v17-floor-bg" style="background-image:url('${SCENE_BGS.workshopFloor}')"></div>
+      </div>
       <div class="v17-well" style="--cols:${ws.cols};--rows:${ws.rows}">
         <canvas class="v17-canvas" data-k="ws-canvas"></canvas>
         <div class="v17-board${isBuildOverlay ? ' build' : ''}${isLargeBay ? ' large-bay' : ''}${opts.pulseCls('ws-board-default')}" data-k="ws-board">

@@ -3,6 +3,7 @@ import { renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
 import { WorkshopCanvasController } from './ui/workshopCanvas.ts';
 import {
+  clampWorkshopPopover,
   subCrumb,
   syncDeckHotspots,
   v17DeckView,
@@ -691,6 +692,7 @@ function render(): void {
     syncDeckHotspots(app);
   } else if (isInProductionBay()) {
     wsCanvas.renderNow();
+    clampWorkshopPopover(app);
   }
 }
 
@@ -3312,6 +3314,6 @@ setInterval(persist, 5_000);
 window.addEventListener('beforeunload', persist);
 window.addEventListener('resize', () => {
   if (tab === 'workshop' && workshopSub === 'deck') syncDeckHotspots(app);
-  else if (isInProductionBay()) wsCanvas.renderNow();
+  else if (isInProductionBay()) { wsCanvas.renderNow(); clampWorkshopPopover(app); }
 });
 render();

@@ -105,6 +105,29 @@ try {
     assert.match(deckBg, /data:image\/webp;base64,/);
     const hotIds = await page.$$eval('[data-deck-hot]', (els) => els.map((e) => e.dataset.deckHot));
     assert.deepEqual(hotIds, ['line', 'research', 'workbench', 'warehouse']);
+    // 校验 1504x1000 / 1280x800 / 1366x1080 视口下 4 个热区与标签 100% 完整可见、零右/下边界裁切
+    for (const vp of [{ width: 1504, height: 1000 }, { width: 1280, height: 800 }, { width: 1366, height: 1080 }]) {
+      await page.setViewport(vp);
+      await delay(140);
+      const bounds = await page.evaluate(() => {
+        const scene = document.querySelector('[data-k=deck-scene]').getBoundingClientRect();
+        const items = [...document.querySelectorAll('[data-deck-hot]')].map((el) => {
+          const hr = el.getBoundingClientRect();
+          const br = el.querySelector('.deck-badge').getBoundingClientRect();
+          return { id: el.dataset.deckHot, hr: { l: hr.left, r: hr.right, t: hr.top, b: hr.bottom }, br: { l: br.left, r: br.right, t: br.top, b: br.bottom } };
+        });
+        return { scene: { l: scene.left, r: scene.right, t: scene.top, b: scene.bottom }, items };
+      });
+      for (const it of bounds.items) {
+        assert.ok(it.hr.l >= bounds.scene.l - 1 && it.hr.r <= bounds.scene.r + 1 && it.hr.t >= bounds.scene.t - 1 && it.hr.b <= bounds.scene.b + 1,
+          `${vp.width}x${vp.height} 热区 ${it.id} 超出甲板范围: ${JSON.stringify(it.hr)} vs ${JSON.stringify(bounds.scene)}`);
+        assert.ok(it.br.l >= bounds.scene.l - 1 && it.br.r <= bounds.scene.r + 1 && it.br.t >= bounds.scene.t - 1 && it.br.b <= bounds.scene.b + 1,
+          `${vp.width}x${vp.height} 标签 ${it.id} 被甲板裁切: ${JSON.stringify(it.br)} vs ${JSON.stringify(bounds.scene)}`);
+      }
+      if (vp.width === 1504) {
+        await page.screenshot({ path: `${shotDir}/scene-deck-1504.png`, fullPage: false });
+      }
+    }
     await page.screenshot({ path: `${shotDir}/scene-deck-v17.png`, fullPage: false });
 
     await click('[data-act=toggle-deck-labels]');
@@ -176,8 +199,47 @@ try {
     assert.match(popTxt, /1\/3 · 1\.0×/);
     assert.doesNotMatch(popTxt, /搬移/, 'L2 浮层不应包含搬移按钮');
     assert.ok(await page.$('[data-k=pop-press-auto]'), '加工台浮层应含单台自动买料/卖弹控件');
+    const popTheme = await page.$eval('[data-k=ws-cell-popover]', (el) => {
+      const cs = getComputedStyle(el);
+      return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, color: cs.color };
+    });
+    assert.match(popTheme.bgImg + ' ' + popTheme.bg, /rgb\(\s*(1[0-9]|2[0-9]|3[0-5])\s*,/, `L2 浮层应为 v17 深色工业风，实际: ${JSON.stringify(popTheme)}`);
     await page.screenshot({ path: `${shotDir}/scene-workshop-v17.png`, fullPage: false });
     await click('[data-ws-pop-close="1"]');
+
+    // 最底行 (2,3) 快捷放置输送带并点击校验 L2 浮层向上自适应翻转、不被 .v17-floor 或底栏截断且不遮挡落点
+    await click('[data-ws-cell="2,3"]');
+    await page.waitForSelector('[data-k=ws-quick-popover]');
+    await click('[data-ws-quick-place=belt]');
+    await click('[data-ws-cell="2,3"]');
+    await page.waitForSelector('[data-k=ws-cell-popover]');
+    await delay(100);
+    const bottomPop = await page.evaluate(() => {
+      const pop = document.querySelector('[data-k=ws-cell-popover]').getBoundingClientRect();
+      const cell = document.querySelector('[data-ws-cell="2,3"]').getBoundingClientRect();
+      const footer = document.querySelector('[data-k=ops-footer]').getBoundingClientRect();
+      const floor = document.querySelector('.v17-floor');
+      const btn = document.querySelector('[data-k=ws-cell-popover] [data-ws-act=return]').getBoundingClientRect();
+      return {
+        pop: { l: pop.left, r: pop.right, t: pop.top, b: pop.bottom },
+        cell: { l: cell.left, r: cell.right, t: cell.top, b: cell.bottom },
+        footerTop: footer.top,
+        floorOverflow: getComputedStyle(floor).overflow,
+        btnBottom: btn.bottom,
+      };
+    });
+    assert.equal(bottomPop.floorOverflow, 'visible', '.v17-floor 不应再以 overflow:hidden 裁切 L2 浮层');
+    assert.ok(bottomPop.pop.t >= 0 && bottomPop.pop.b <= bottomPop.footerTop + 1 && bottomPop.btnBottom <= bottomPop.footerTop + 1,
+      `底行 L2 浮层被截断: ${JSON.stringify(bottomPop)}`);
+    const overlapsCell =
+      bottomPop.pop.l < bottomPop.cell.r - 2 &&
+      bottomPop.pop.r > bottomPop.cell.l + 2 &&
+      bottomPop.pop.t < bottomPop.cell.b - 2 &&
+      bottomPop.pop.b > bottomPop.cell.t + 2;
+    assert.equal(overlapsCell, false, `底行 L2 浮层遮挡了落点格: ${JSON.stringify(bottomPop)}`);
+    await page.screenshot({ path: `${shotDir}/scene-popover-bottom.png`, fullPage: false });
+    await click('[data-k=ws-cell-popover] [data-ws-act=return]');
+    assert.ok(await page.$('[data-ws-cell="2,3"].empty'), '底行 L2 浮层底部收起按钮应可直接点击生效');
 
     // 底部运营条与可展开双栏实账抽屉
     await page.waitForSelector('[data-k=ops-footer]');
