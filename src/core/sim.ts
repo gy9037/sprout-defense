@@ -4,7 +4,7 @@ import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine } from './workshopGrid.ts';
+import { getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -328,17 +328,19 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
   const checkpointsMin = [1, 2, 5, 10] as const;
   let elapsedMin = 0;
   const outcomes: Array<'profit' | 'flat' | 'loss'> = [];
-  for (const targetMin of checkpointsMin) {
-    advance(probe, (targetMin - elapsedMin) * MINUTE_MS, probeRep);
-    elapsedMin = targetMin;
-    if (isOfflineProbeLoss(s.money, probe, probeRep)) {
-      outcomes.push('loss');
-    } else if (probe.money > s.money) {
-      outcomes.push('profit');
-    } else {
-      outcomes.push('flat');
+  withSuppressedWorkshopFlowEvents(() => {
+    for (const targetMin of checkpointsMin) {
+      advance(probe, (targetMin - elapsedMin) * MINUTE_MS, probeRep);
+      elapsedMin = targetMin;
+      if (isOfflineProbeLoss(s.money, probe, probeRep)) {
+        outcomes.push('loss');
+      } else if (probe.money > s.money) {
+        outcomes.push('profit');
+      } else {
+        outcomes.push('flat');
+      }
     }
-  }
+  });
 
   // RC7-fix11 #22：按真实 10 分钟试跑中「首笔成交」与「首次欠薪/遣散」的先后顺序校正工坊预警：
   // 只要首笔自动卖弹早于（或同刻于）首次欠薪发生，严禁断言无法首卖；若首卖后仍欠薪，改为提示后续工资风险。
@@ -435,7 +437,7 @@ export function syncToReal(
     probeRep.endMoney = probe.money;
     probeRep.startAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
     probeRep.endAmmo = { pistol1: probe.ammo.pistol1, rifle1: probe.ammo.rifle1 };
-    advance(probe, Math.min(gap, OFFLINE_CAP_MS), probeRep);
+    withSuppressedWorkshopFlowEvents(() => advance(probe, Math.min(gap, OFFLINE_CAP_MS), probeRep));
     probe.lastRealMs = nowRealMs;
 
     const actualLoss = isOfflineProbeLoss(s.money, probe, probeRep);
@@ -479,7 +481,7 @@ export function syncToReal(
           if (staticReason && staticReason.includes('完成首笔自动卖弹')) {
             const cont = structuredClone(probe);
             const contRep = emptyReport();
-            advance(cont, 10 * MINUTE_MS, contRep);
+            withSuppressedWorkshopFlowEvents(() => advance(cont, 10 * MINUTE_MS, contRep));
             const contFirstSaleBeforeDebt =
               contRep.firstAutoSaleElapsedMs !== null &&
               (contRep.firstDebtOrDismissElapsedMs === null ||
