@@ -4,7 +4,7 @@ import { SAVE_VERSION, newGame, type GameState } from './state.ts';
 import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
 import { localDayKey } from './market.ts';
-import { RECIPES, type RecipeId } from './config.ts';
+import { MAP_TILE_IDS, RECIPES, type RecipeId } from './config.ts';
 import { PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, cloneStructuralLayout, createDefaultWorkshopGrid, diagnoseWorkshopGrid } from './workshopGrid.ts';
 import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
@@ -169,10 +169,26 @@ export function deserialize(raw: string): GameState {
       firstRifleRepaired: false,
     },
     world,
-    expedition: data.expedition ?? null,
+    expedition: data.expedition
+      ? {
+          ...data.expedition,
+          targetName:
+            data.expedition.targetTileId === MAP_TILE_IDS.tutorialWreck || data.expedition.targetName === '教学残骸'
+              ? '近海漂浮残骸'
+              : data.expedition.targetName,
+        }
+      : null,
     autoLoopExplore: data.autoLoopExplore ?? {},
     autoLoopStats: data.autoLoopStats ?? null,
-    activeBattle: data.activeBattle ?? null,
+    activeBattle: data.activeBattle
+      ? {
+          ...data.activeBattle,
+          targetName:
+            data.activeBattle.targetTileId === MAP_TILE_IDS.tutorialWreck || data.activeBattle.targetName === '教学残骸'
+              ? '近海漂浮残骸'
+              : data.activeBattle.targetName,
+        }
+      : null,
     loadoutPresets:
       Array.isArray(data.loadoutPresets) && data.loadoutPresets.length > 0
         ? data.loadoutPresets
