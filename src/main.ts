@@ -1,6 +1,20 @@
 import './ui/style.css';
 import { renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
+import { WorkshopCanvasController } from './ui/workshopCanvas.ts';
+import {
+  subCrumb,
+  syncDeckHotspots,
+  v17DeckView,
+  v17HeaderView,
+  v17MachineSpriteHtml,
+  v17OpsFooterView,
+  v17ProductionView,
+  v17ResearchView,
+  v17WorkbenchView,
+  type DeckHotspotId,
+} from './ui/v17Views.ts';
+import { evaluateResearchTree } from './core/workshopVisual.ts';
 import {
   evaluateOnboarding,
   isTipSeen,
@@ -25,6 +39,7 @@ import {
   pressSpeedMultiplier,
   pressTargetMs,
   remainingQuota,
+  subscribeWorkshopFlowEvents,
   syncWorkshopStaffToBaseLine,
   type Dir,
   type WorkshopTileType,
@@ -75,12 +90,14 @@ import {
   totalQuotaRemaining,
 } from './core/world.ts';
 
-type Tab = 'production' | 'market' | 'loadout' | 'region';
+type Tab = 'workshop' | 'research' | 'market' | 'loadout' | 'region';
+type WorkshopSub = 'deck' | 'line' | 'workbench' | 'warehouse';
 type Mode = 'play' | 'test';
 
 const BUILD = __BUILD_ID__;
 const MODE_KEY = 'sprout-defense/mode';
 const PRESET_KEY = 'sprout-defense/test-preset';
+const DECK_LABELS_KEY = 'sprout-defense/deck-labels';
 const LEVEL_ROMAN = ['', 'Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ'] as const;
 
 const app = document.getElementById('app')!;
@@ -91,7 +108,12 @@ const kv = window.localStorage;
 
 let mode: Mode = kv.getItem(MODE_KEY) === 'test' ? 'test' : 'play';
 let state: GameState | null = null;
-let tab: Tab = 'production';
+let tab: Tab = 'workshop';
+let workshopSub: WorkshopSub = 'deck';
+let deckLabelsOn = kv.getItem(DECK_LABELS_KEY) !== 'off';
+let opsDrawerOpen = false;
+let wsBuildMode = false;
+let selectedTechIdx = 0;
 let toast = '';
 let toastKind: 'ok' | 'warn' | 'info' = 'info';
 let toastTimer = 0;
@@ -149,6 +171,13 @@ let pointerHeld = false;
 let lastHtml = '';
 let battleView: BattleView | null = null;
 const ledger: string[] = [];
+
+const isInProductionBay = (): boolean => tab === 'workshop' && workshopSub === 'line';
+const wsCanvas = new WorkshopCanvasController({
+  getState: () => state,
+  isVisible: () => Boolean(state && !state.activeBattle && isInProductionBay()),
+});
+subscribeWorkshopFlowEvents((ev) => wsCanvas.onFlowEvent(ev));
 
 const saveKey = (): string => (mode === 'test' ? TEST_SAVE_KEY : SAVE_KEY);
 const persist = (): void => {
@@ -533,15 +562,21 @@ function loadPreset(id: string): void {
     selectedTileId = MAP_TILE_IDS.tutorialWreck;
     expeditionPresetCounts = { 'preset-pistol': 1 };
     tab = 'region';
-  } else if (id === 'A06' || id === 'A18' || id === 'A14') {
+  } else if (id === 'A06' || id === 'A18') {
     selectedTileId = MAP_TILE_IDS.tutorialWreck;
     expeditionPresetCounts = { 'preset-pistol': 1 };
-    marketSubTab = id === 'A14' ? 'goods' : 'workbench';
+    tab = 'workshop';
+    workshopSub = 'workbench';
+  } else if (id === 'A14') {
+    selectedTileId = MAP_TILE_IDS.tutorialWreck;
+    expeditionPresetCounts = { 'preset-pistol': 1 };
     tab = 'market';
   } else if (id === 'A13' || id === 'A17') {
-    tab = 'production';
+    tab = 'workshop';
+    workshopSub = 'line';
   } else {
-    tab = 'production';
+    tab = 'workshop';
+    workshopSub = 'deck';
   }
 
   persist();
@@ -572,32 +607,72 @@ function render(): void {
   }
   const s = state;
   const isWorkshopJammed = evaluateWorkshopBalance(s).overallStatus === 'jammed';
+  const onboardingTab =
+    tab === 'workshop' && workshopSub === 'workbench'
+      ? 'market'
+      : tab === 'workshop' || tab === 'research'
+        ? 'production'
+        : tab;
+  const onboardingMkSub: 'goods' | 'workbench' =
+    tab === 'workshop' && workshopSub === 'workbench' ? 'workbench' : 'goods';
   activeOnboarding = evaluateOnboarding(s, {
-    activeTab: tab,
-    marketSubTab,
+    activeTab: onboardingTab,
+    marketSubTab: onboardingMkSub,
     isWorkshopJammed,
   });
+  const techSummary = evaluateResearchTree(s);
+  const legacyBlock =
+    mode === 'test' && !s.workshop.active
+      ? `<div style="margin-top:12px">${s.lines.map((l) => lineCardView(s, l, idleWorkers(s), act.recruitBlock(s))).join('')}</div>`
+      : '';
+
+  let bodyHtml = '';
+  if (tab === 'workshop') {
+    if (workshopSub === 'deck') {
+      bodyHtml = v17DeckView(s, { deckLabelsOn, pulseCls });
+    } else if (workshopSub === 'line') {
+      bodyHtml = v17ProductionView(s, {
+        wsBuildMode,
+        wsTool,
+        wsSelected,
+        wsQuickBuildCell,
+        wsDragFrom,
+        wsDragOver,
+        wsDir,
+        wsNotice,
+        wsFloatPops,
+        pulseCls,
+        legacyBlock,
+      });
+    } else if (workshopSub === 'workbench') {
+      bodyHtml = v17WorkbenchView(s, { pulseCls });
+    } else {
+      bodyHtml = `${subCrumb('物资仓', `原料 ${s.materials} · 手枪弹 ${s.ammo.pistol1} · 步枪弹 ${s.ammo.rifle1}`)}${warehouseView(s)}`;
+    }
+  } else if (tab === 'research') {
+    bodyHtml = v17ResearchView(s, selectedTechIdx);
+  } else if (tab === 'market') {
+    bodyHtml = marketView(s);
+  } else if (tab === 'loadout') {
+    bodyHtml = loadoutView(s);
+  } else {
+    bodyHtml = regionView(s);
+  }
+
   setHtml(`
     ${banner}
-    ${header(s)}
-    <nav class="tabs" data-k="main-nav">
-      ${tabBtn('production', '工坊与仓库')}
-      ${tabBtn('market', '黑市／整备台')}
+    ${v17HeaderView(s, { wagePopText, repayInput, pulseCls })}
+    <nav class="v17-nav" data-k="main-nav">
+      ${tabBtn('workshop', '工坊')}
+      ${tabBtn('research', '研发', techSummary.readyCount > 0)}
+      ${tabBtn('market', '黑市')}
       ${tabBtn('loadout', '备战')}
       ${tabBtn('region', '区域图')}
     </nav>
     ${mainlineGuideBar(s)}
     ${coachmarkBar(s)}
-    ${
-      tab === 'production'
-        ? productionView(s)
-        : tab === 'market'
-          ? marketView(s)
-          : tab === 'loadout'
-            ? loadoutView(s)
-            : regionView(s)
-    }
-    ${footer()}
+    ${bodyHtml}
+    ${v17OpsFooterView(s, { opsDrawerOpen, ledger, buildId: BUILD, mode, confirmingReset, pulseCls })}
     ${offlineReport ? offlineView(offlineReport) : ''}
     ${battleSettlement ? battleSettlementView(battleSettlement) : ''}
     ${
@@ -611,10 +686,17 @@ function render(): void {
     }
     ${toast ? `<div class="toast ${toastKind}" data-k="toast" data-toast-kind="${toastKind}">${esc(toast)}</div>` : ''}
   `);
+
+  if (tab === 'workshop' && workshopSub === 'deck') {
+    syncDeckHotspots(app);
+  } else if (isInProductionBay()) {
+    wsCanvas.renderNow();
+  }
 }
 
-function tabBtn(id: Tab, label: string): string {
-  return `<button data-tab="${id}" class="${tab === id ? 'on' : ''}${pulseCls(`tab-${id}`)}">${label}</button>`;
+function tabBtn(id: Tab, label: string, hasDot = false): string {
+  const pulseKey = id === 'workshop' ? 'tab-production' : `tab-${id}`;
+  return `<button data-tab="${id}" class="${tab === id ? 'on' : ''}${pulseCls(pulseKey)}">${label}${hasDot ? '<i class="v17-nav-dot" aria-hidden="true"></i>' : ''}</button>`;
 }
 
 function coachmarkBar(s: GameState): string {
@@ -656,7 +738,7 @@ function mainlineGuideBar(s: GameState): string {
   let text = needsExpand
     ? '主线已全部达成：可继续扩建至更高舱段并挑战「油轮残骸」'
     : '主线已全部达成：可继续挑战 10 守军据点「油轮残骸」';
-  let ctaHtml = needsExpand && tab !== 'production' ? '<button data-tab="production" class="btn-subtle">去工坊扩舱</button>' : '';
+  let ctaHtml = needsExpand && !isInProductionBay() ? '<button data-act="go-production" class="btn-subtle">去生产间扩舱</button>' : '';
   let doneAll = true;
 
   // RC8-fix2：按最高已达成里程碑倒序判定，保证战后减员、关闭自动买料或攻占灯塔升 Ⅳ 级扩舱均绝不倒退进度
@@ -696,14 +778,14 @@ function mainlineGuideBar(s: GameState): string {
     ctaHtml =
       s.workers === 0 && !act.recruitBlock(s)
         ? `<button data-act="recruit" class="btn-primary">就地招募（${ECONOMY.recruitFee} 金）</button>`
-        : tab !== 'production'
-          ? '<button data-tab="production" class="btn-primary">去工坊配置</button>'
+        : !isInProductionBay()
+          ? '<button data-act="go-production" class="btn-primary">去生产间配置</button>'
           : '';
   } else {
     stepIdx = 1;
     doneAll = false;
     text = `生产首批弹药，完工即领 +${ECONOMY.firstAmmoTaskReward} 金启动资金`;
-    ctaHtml = tab === 'production' ? '' : '<button data-tab="production" class="btn-primary">去工坊查看</button>';
+    ctaHtml = isInProductionBay() ? '' : '<button data-act="go-production" class="btn-primary">去生产间查看</button>';
   }
 
   if (goalBarCollapsed) {
@@ -1723,11 +1805,11 @@ function marketView(s: GameState): string {
 
   const mkBgStyle = SCENE_BGS.marketDock ? ` style="background-image:url('${SCENE_BGS.marketDock}')"` : '';
   return `<div class="scene-shell" data-scene="market"${mkBgStyle}>
-    <div class="mk-subtabs">
-      <button class="mk-pill ${marketSubTab === 'goods' ? 'on' : ''}" data-mk-sub="goods">黑市商品交易</button>
-      <button class="mk-pill ${marketSubTab === 'workbench' ? 'on' : ''}${pulseCls('mk-sub-workbench')}" data-mk-sub="workbench">回收整备台（拆修 AK-47）</button>
+    <div class="mk-subtabs" style="justify-content:space-between">
+      <span class="badge info">黑市商品交易 · 00:00 重置分弹种收购阶梯</span>
+      <button class="v17-jump-btn${pulseCls('mk-sub-workbench')}" data-act="go-workbench">前往工坊回收整备台 →</button>
     </div>
-    ${marketSubTab === 'goods' ? goodsHtml : wbHtml}
+    ${goodsHtml}
   </div>`;
 }
 
@@ -1762,13 +1844,13 @@ function loadoutView(s: GameState): string {
             `<button data-act="quick-buy-pistol" class="btn-primary" ${s.money < ECONOMY.sparePistolPrice ? 'disabled' : ''}>买手枪（${ECONOMY.sparePistolPrice} 金）</button>`,
           );
         } else if (needWeapon && p.weapon === 'ak47') {
-          fixBtns.push(`<button data-act="go-workbench" class="btn-primary">去整备台修枪</button>`);
+          fixBtns.push(`<button data-act="go-workbench" class="btn-primary">去整备台 →</button>`);
         }
         if (needAmmo) {
           fixBtns.push(
             `<button data-act="quick-buy-ammo" data-recipe="${info.ammoRecipe}" class="${needWeapon ? '' : 'btn-primary'}" ${s.money < ammoBuyPrice ? 'disabled' : ''}>买 12 发${rName.replace('一级', '')}（${ammoBuyPrice} 金）</button>`,
           );
-          fixBtns.push(`<button data-tab="production">去工坊造弹</button>`);
+          fixBtns.push(`<button data-act="go-production" class="v17-jump-btn">去生产间 →</button>`);
         }
         actionHtml = `
           <div class="loadout-action-bar">
@@ -2425,7 +2507,7 @@ app.addEventListener('pointerover', (e) => {
   if (state.workshop.layout[id]) return;
   const pr = cellBtn.querySelector('.ws-preview');
   if (pr) {
-    pr.innerHTML = wsMachineVisual(wsTool, wsDir, true) + (wsTool === 'bin' ? '' : `<span class="ws-dir">${DIR_ARROWS[wsDir]}</span>`);
+    pr.innerHTML = v17MachineSpriteHtml(wsTool, wsDir, true) + (wsTool === 'bin' ? '' : `<span class="v17-dir-pill" style="opacity:1">${DIR_ARROWS[wsDir]}</span>`);
   }
 });
 app.addEventListener('pointerout', (e) => {
@@ -2435,7 +2517,7 @@ app.addEventListener('pointerout', (e) => {
   if (pr) pr.innerHTML = '';
 });
 window.addEventListener('keydown', (e) => {
-  if (!state || tab !== 'production' || state.activeBattle) return;
+  if (!state || !isInProductionBay() || state.activeBattle) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -2464,7 +2546,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 app.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || !state || tab !== 'production' || state.activeBattle) return;
+  if (e.button !== 0 || !state || !isInProductionBay() || state.activeBattle) return;
   if (wsTool) return;
   const cellBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-ws-cell]');
   if (!cellBtn) return;
@@ -2474,6 +2556,7 @@ app.addEventListener('pointerdown', (e) => {
   wsDragOver = null;
   wsDragMoved = false;
   cellBtn.classList.add('drag-src');
+  app.querySelector('[data-k="ws-board"]')?.classList.add('build');
 });
 window.addEventListener('pointermove', (e) => {
   if (!wsDragFrom || !state) return;
@@ -2496,13 +2579,13 @@ window.addEventListener('pointermove', (e) => {
     const pr = targetBtn!.querySelector('.ws-preview');
     if (srcCell && pr) {
       pr.innerHTML =
-        wsMachineVisual(srcCell.type, srcCell.dir, true) +
-        (srcCell.type === 'bin' ? '' : `<span class="ws-dir">${DIR_ARROWS[srcCell.dir]}</span>`);
+        v17MachineSpriteHtml(srcCell.type, srcCell.dir, true) +
+        (srcCell.type === 'bin' ? '' : `<span class="v17-dir-pill" style="opacity:1">${DIR_ARROWS[srcCell.dir]}</span>`);
     }
   }
 });
 app.addEventListener('contextmenu', (e) => {
-  if (!state || tab !== 'production' || state.activeBattle) return;
+  if (!state || !isInProductionBay() || state.activeBattle) return;
   const inWorkshop = Boolean((e.target as HTMLElement).closest('[data-scene="workshop"]'));
   if (!inWorkshop && !wsDragFrom && !wsTool && !wsQuickBuildCell) return;
   e.preventDefault();
@@ -2551,9 +2634,10 @@ window.addEventListener('pointerup', () => {
         });
       }
     } else {
-      app.querySelectorAll('.ws-cell.drag-src,.ws-cell.drag-over').forEach((el) => {
+      app.querySelectorAll('.v17-slot.drag-src,.v17-slot.drag-over').forEach((el) => {
         el.classList.remove('drag-src', 'drag-over');
       });
+      if (!wsBuildMode && !wsTool) app.querySelector('[data-k="ws-board"]')?.classList.remove('build');
     }
   }
   setTimeout(() => {
@@ -2571,7 +2655,27 @@ window.addEventListener('pointercancel', () => {
 function onClick(b: HTMLButtonElement): void {
   const d = b.dataset;
   if (d.tab) {
-    tab = d.tab as Tab;
+    const nextTab = d.tab as Tab;
+    if (nextTab === 'workshop' && tab === 'workshop') {
+      workshopSub = 'deck';
+    }
+    tab = nextTab;
+    render();
+    return;
+  }
+  if (d.deckHot) {
+    const hot = d.deckHot as DeckHotspotId;
+    if (hot === 'research') {
+      tab = 'research';
+    } else {
+      tab = 'workshop';
+      workshopSub = hot;
+    }
+    render();
+    return;
+  }
+  if (d.techIdx !== undefined) {
+    selectedTechIdx = Number(d.techIdx) || 0;
     render();
     return;
   }
@@ -2628,6 +2732,7 @@ function onClick(b: HTMLButtonElement): void {
   if (d.wsPick && state) {
     const pick = d.wsPick as WorkshopTileType;
     wsTool = wsTool === pick && !wsMoving ? null : pick;
+    if (wsTool) wsBuildMode = true;
     wsMoving = null;
     wsSelected = null;
     wsQuickBuildCell = null;
@@ -2696,11 +2801,25 @@ function onClick(b: HTMLButtonElement): void {
   }
   if (d.wsAct && state) {
     const a = d.wsAct;
+    if (a === 'toggle-build') {
+      wsBuildMode = !wsBuildMode;
+      if (!wsBuildMode) {
+        wsTool = null;
+        wsMoving = null;
+        wsQuickBuildCell = null;
+      }
+      wsSelected = null;
+      wsNotice = wsBuildMode ? '已进入建造/布线模式：选择底部设备或点击空位放置' : '已退出建造模式';
+      render();
+      return;
+    }
     if (a === 'cancel') {
+      wsBuildMode = false;
       wsTool = null;
       wsMoving = null;
       wsSelected = null;
-      wsNotice = '已取消当前选择';
+      wsQuickBuildCell = null;
+      wsNotice = '已退出建造模式';
       render();
       return;
     }
@@ -2795,7 +2914,8 @@ function onClick(b: HTMLButtonElement): void {
       state.workshop.active = true;
       syncWorkshopStaffToBaseLine(state);
       persist();
-      tab = 'production';
+      tab = 'workshop';
+      workshopSub = 'deck';
       syncBattleMount();
       render();
       return;
@@ -2828,7 +2948,8 @@ function onClick(b: HTMLButtonElement): void {
       state = null;
       battleSettlement = null;
       ledger.length = 0;
-      tab = 'production';
+      tab = 'workshop';
+      workshopSub = 'deck';
       syncBattleMount();
       render();
       return;
@@ -3042,15 +3163,65 @@ function onClick(b: HTMLButtonElement): void {
       milestoneCard = null;
       render();
       return;
+    case 'go-deck':
+      tab = 'workshop';
+      workshopSub = 'deck';
+      wsBuildMode = false;
+      wsTool = null;
+      wsSelected = null;
+      wsQuickBuildCell = null;
+      render();
+      return;
     case 'go-production':
-      tab = 'production';
+      tab = 'workshop';
+      workshopSub = 'line';
       render();
       return;
     case 'go-workbench':
-      tab = 'market';
-      marketSubTab = 'workbench';
+      tab = 'workshop';
+      workshopSub = 'workbench';
       render();
       return;
+    case 'go-warehouse':
+      tab = 'workshop';
+      workshopSub = 'warehouse';
+      render();
+      return;
+    case 'toggle-deck-labels':
+      deckLabelsOn = !deckLabelsOn;
+      kv.setItem(DECK_LABELS_KEY, deckLabelsOn ? 'on' : 'off');
+      render();
+      return;
+    case 'toggle-ops-drawer':
+      opsDrawerOpen = !opsDrawerOpen;
+      render();
+      return;
+    case 'jump-target': {
+      const tgt = d.target ?? '';
+      if (tgt === 'production') {
+        tab = 'workshop';
+        workshopSub = 'line';
+      } else if (tgt === 'workbench') {
+        tab = 'workshop';
+        workshopSub = 'workbench';
+      } else if (tgt === 'market') {
+        tab = 'market';
+      } else if (tgt === 'region-wreck') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.tutorialWreck;
+      } else if (tgt === 'region-salvage') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.salvageYard;
+      } else if (tgt === 'region-lighthouse') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.lighthouseOutpost;
+      } else if (tgt === 'region-tanker') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.oilTankerWreck;
+      }
+      render();
+      return;
+    }
     case 'go-wreck':
       tab = 'region';
       selectedTileId = MAP_TILE_IDS.tutorialWreck;
@@ -3135,7 +3306,12 @@ function boot(): void {
 
 boot();
 syncBattleMount();
+wsCanvas.start();
 setInterval(tick, 200);
 setInterval(persist, 5_000);
 window.addEventListener('beforeunload', persist);
+window.addEventListener('resize', () => {
+  if (tab === 'workshop' && workshopSub === 'deck') syncDeckHotspots(app);
+  else if (isInProductionBay()) wsCanvas.renderNow();
+});
 render();

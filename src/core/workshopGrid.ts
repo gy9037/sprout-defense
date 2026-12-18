@@ -28,6 +28,32 @@ export const PRESS_BUFFER_CAP = 2;
 /** 兼容别名 */
 export const SEMI_BUFFER_CAP_PER_PRESS = PRESS_BUFFER_CAP;
 
+
+/** RC9 v17：纯视觉过料事件（不写入 GameState/存档，仅由真实分配/改派/到达/产出事件触发） */
+export interface WorkshopFlowEvent {
+  kind: 'assign' | 'deliver' | 'produce';
+  fromId: string;
+  toId?: string;
+  recipe: RecipeId;
+  reassigned?: boolean;
+  clockMs: number;
+}
+
+type WorkshopFlowListener = (ev: WorkshopFlowEvent) => void;
+const flowListeners = new Set<WorkshopFlowListener>();
+
+export function subscribeWorkshopFlowEvents(fn: WorkshopFlowListener): () => void {
+  flowListeners.add(fn);
+  return () => {
+    flowListeners.delete(fn);
+  };
+}
+
+function emitWorkshopFlowEvent(ev: WorkshopFlowEvent): void {
+  if (flowListeners.size === 0) return;
+  for (const fn of flowListeners) fn(ev);
+}
+
 export function pressSpeedMultiplier(staff: number): number {
   const n = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(staff)));
   return PRESS_STAFF_MULTIPLIERS[n] ?? 0;
@@ -1068,6 +1094,14 @@ function tryDeliverFromLoader(
   if (!chosenId) return false;
   const target = s.workshop.layout[chosenId]!;
   target.inputBuffer = Math.min(PRESS_BUFFER_CAP, Math.max(0, Math.floor(target.inputBuffer ?? 0)) + 1);
+  emitWorkshopFlowEvent({
+    kind: 'deliver',
+    fromId: lid,
+    toId: chosenId,
+    recipe,
+    reassigned: Boolean(preferredPressId && preferredPressId !== chosenId),
+    clockMs: s.clockMs,
+  });
   return true;
 }
 
@@ -1161,6 +1195,13 @@ function tryStartLoaderBatch(
     cell.inProgressRecipe = rec;
     cell.targetPressId = pid;
     cell.pendingDeliveryRecipe = null;
+    emitWorkshopFlowEvent({
+      kind: 'assign',
+      fromId: lid,
+      toId: pid,
+      recipe: rec,
+      clockMs: s.clockMs,
+    });
     return true;
   }
   return false;
@@ -1272,6 +1313,12 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
       report.ammoProduced[recipe] += r.roundsPerBatch;
+      emitWorkshopFlowEvent({
+        kind: 'produce',
+        fromId: id,
+        recipe,
+        clockMs: s.clockMs,
+      });
       if (!s.flags.firstAmmoTaskPaid) {
         s.flags.firstAmmoTaskPaid = true;
         s.money += ECONOMY.firstAmmoTaskReward;
