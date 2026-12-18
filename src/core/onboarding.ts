@@ -1,0 +1,215 @@
+import { MAP_TILE_IDS } from './config.ts';
+import type { GameState } from './state.ts';
+import { gridCapForLevel } from './workshopGrid.ts';
+
+export type OnboardingTipId =
+  | 'step1_first_batch'
+  | 'step2_cashflow_recruit'
+  | 'step3_safe_wreck'
+  | 'step4_workbench_ak47'
+  | 'step5_battle_deploy'
+  | 'step6_jam_splitter'
+  | 'step6_expand_door';
+
+export interface OnboardingTip {
+  id: OnboardingTipId;
+  stepTag: string;
+  title: string;
+  body: string;
+  ctaLabel?: string;
+  ctaAct?: string;
+}
+
+export interface OnboardingEvaluation {
+  activeTip: OnboardingTip | null;
+  pulseTargets: Set<string>;
+}
+
+export function isTipSeen(s: GameState, id: OnboardingTipId): boolean {
+  return Boolean(s.flags.seenTips?.[id]);
+}
+
+export function markTipSeen(s: GameState, id: OnboardingTipId): void {
+  if (!s.flags.seenTips) s.flags.seenTips = {};
+  s.flags.seenTips[id] = true;
+}
+
+export function skipOnboardingGuide(s: GameState): void {
+  s.flags.guideSkipped = true;
+}
+
+export function resumeOnboardingGuide(s: GameState): void {
+  s.flags.guideSkipped = false;
+}
+
+/**
+ * RC9 非阻断式轻引导评估器（纯函数，不修改状态）：
+ * - 严禁全屏锁死；仅输出当前唯一推荐脉冲目标与单次触发的副官轻气泡
+ * - 若玩家已点击「跳过引导」，返回空提示与空脉冲集合
+ */
+export function evaluateOnboarding(
+  s: GameState,
+  opts: {
+    activeTab: string;
+    marketSubTab?: string;
+    isWorkshopJammed?: boolean;
+  },
+): OnboardingEvaluation {
+  const pulseTargets = new Set<string>();
+  if (s.flags.guideSkipped) {
+    return { activeTip: null, pulseTargets };
+  }
+
+  const wsCap = gridCapForLevel(s.mechanicLevel);
+  const canExpand = s.workshop.cols < wsCap.cols || s.workshop.rows < wsCap.rows;
+  const anyAutoBuy = Object.values(s.workshop.layout).some(
+    (c) => c.type === 'press' && Boolean(c.autoBuyMaterials),
+  );
+
+  // Step 6 事件触发优先级最高（仅在条件达成瞬间触发一次）
+  if (canExpand && !isTipSeen(s, 'step6_expand_door')) {
+    if (opts.activeTab === 'production') {
+      pulseTargets.add('ws-expand-door');
+    } else {
+      pulseTargets.add('tab-production');
+    }
+    return {
+      activeTip: {
+        id: 'step6_expand_door',
+        stepTag: '舱段解锁',
+        title: `可扩建至 ${wsCap.cols}×${wsCap.rows} 舱段`,
+        body: `机械师已达当前扩舱条件，点击工坊右侧闪光舱门即可免费扩充至 ${wsCap.cols * wsCap.rows} 格仓位。`,
+        ctaLabel: opts.activeTab === 'production' ? undefined : '去工坊扩舱',
+        ctaAct: opts.activeTab === 'production' ? undefined : 'go-production',
+      },
+      pulseTargets,
+    };
+  }
+
+  if (s.flags.firstAmmoTaskPaid && s.workers > 0 && opts.isWorkshopJammed && !isTipSeen(s, 'step6_jam_splitter')) {
+    if (opts.activeTab === 'production') {
+      pulseTargets.add('ws-pick-splitter');
+    }
+    return {
+      activeTip: {
+        id: 'step6_jam_splitter',
+        stepTag: '产线调优',
+        title: '装料产能富余，可加 1:3 分流器',
+        body: '装料台产出快于单台加工台时会出现堵料；在下方组件栏选「分流器」可 1 进 2 出均衡供料。',
+      },
+      pulseTargets,
+    };
+  }
+
+  // Step 5：首次进入 2.5D 战场部署态（由战场 HUD 渲染 3 图标战术卡）
+  if (s.activeBattle && s.activeBattle.phase === 'deploy' && !isTipSeen(s, 'step5_battle_deploy')) {
+    pulseTargets.add('battle-start');
+    return {
+      activeTip: {
+        id: 'step5_battle_deploy',
+        stepTag: '战术教学',
+        title: '战前部署：左选 / 右移集火 / 站定高命中',
+        body: '左键选人或拖框多选，右键调整部署站位与集火目标；站定命中远高于移动射击，就位后点「开始行动」。',
+      },
+      pulseTargets,
+    };
+  }
+
+  // Step 1：进工坊 0~9 秒，默认产线自动生产首批弹药领 40 金
+  if (!s.flags.firstAmmoTaskPaid) {
+    if (opts.activeTab === 'production') {
+      pulseTargets.add('ws-board-default');
+    } else {
+      pulseTargets.add('tab-production');
+    }
+    return {
+      activeTip: isTipSeen(s, 'step1_first_batch')
+        ? null
+        : {
+            id: 'step1_first_batch',
+            stepTag: '引导 1/4',
+            title: '默认流水线已自动投产',
+            body: '原料架 → 装料台 → 加工台已连通运转，9 秒产出首批一级手枪弹并自动发放 40 金启动资金。',
+            ctaLabel: opts.activeTab === 'production' ? undefined : '回工坊查看',
+            ctaAct: opts.activeTab === 'production' ? undefined : 'go-production',
+          },
+      pulseTargets,
+    };
+  }
+
+  // Step 2：领到 40 金后，开启自动买卖并招募第 1 名雇佣工
+  if (!anyAutoBuy || s.workers === 0) {
+    if (!anyAutoBuy) {
+      if (opts.activeTab === 'production') pulseTargets.add('enable-all-auto');
+      else pulseTargets.add('tab-production');
+    }
+    if (s.workers === 0) {
+      pulseTargets.add('recruit');
+    }
+    return {
+      activeTip: isTipSeen(s, 'step2_cashflow_recruit')
+        ? null
+        : {
+            id: 'step2_cashflow_recruit',
+            stepTag: '引导 2/4',
+            title: '开启自动买卖 + 招募首名队员',
+            body: '先点「一键全开自动买卖」建立稳定正现金流，再花 6 金招募 1 名雇佣工准备首次外出探索。',
+          },
+      pulseTargets,
+    };
+  }
+
+  // Step 3：招到第 1 名雇工后，去区域图安全首探「近海漂浮残骸」
+  if (!s.world.tutorialWreckClaimed) {
+    if (opts.activeTab !== 'region') {
+      pulseTargets.add('tab-region');
+    } else {
+      pulseTargets.add(`tile-${MAP_TILE_IDS.tutorialWreck}`);
+    }
+    return {
+      activeTip: isTipSeen(s, 'step3_safe_wreck')
+        ? null
+        : {
+            id: 'step3_safe_wreck',
+            stepTag: '引导 3/4',
+            title: '安全首探「近海漂浮残骸」',
+            body: '前往区域图选中近海漂浮残骸并出发（无战斗、10 秒必返），带回整备台图纸与待修 AK-47。',
+            ctaLabel: opts.activeTab === 'region' ? undefined : '前往残骸',
+            ctaAct: opts.activeTab === 'region' ? undefined : 'go-wreck',
+          },
+      pulseTargets,
+    };
+  }
+
+  // Step 4：拿到图纸后，去黑市/整备台完成 研究 → 部署 → 拆一修一
+  if (!s.workbench.firstRifleRepaired) {
+    if (opts.activeTab !== 'market') {
+      pulseTargets.add('tab-market');
+    } else if (opts.marketSubTab !== 'workbench') {
+      pulseTargets.add('mk-sub-workbench');
+    } else if (!s.workbench.researched) {
+      pulseTargets.add('wb-research');
+    } else if (!s.workbench.deployed) {
+      pulseTargets.add('wb-deploy');
+    } else if (s.gunParts < 2 && s.damagedWeapons > 0) {
+      pulseTargets.add('wb-dismantle-scrap');
+    } else {
+      pulseTargets.add('wb-repair-ak47');
+    }
+    return {
+      activeTip: isTipSeen(s, 'step4_workbench_ak47')
+        ? null
+        : {
+            id: 'step4_workbench_ak47',
+            stepTag: '引导 4/4',
+            title: '整备台拆一修一，造出首把 AK-47',
+            body: '按横向进度条依次点「研究 → 部署（升Ⅱ级）→ 拆损坏件 → 修复 AK-47」，随后即可武装小队攻占沿岸回收场。',
+            ctaLabel: opts.activeTab === 'market' && opts.marketSubTab === 'workbench' ? undefined : '去整备台',
+            ctaAct: opts.activeTab === 'market' && opts.marketSubTab === 'workbench' ? undefined : 'go-workbench',
+          },
+      pulseTargets,
+    };
+  }
+
+  return { activeTip: null, pulseTargets };
+}
