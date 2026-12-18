@@ -616,7 +616,7 @@ function render(): void {
     marketSubTab: onboardingMkSub,
     isWorkshopJammed,
   });
-  const techSummary = evaluateResearchTree(s);
+  const techSummary = evaluateResearchTree(s, expeditionPresetCounts);
   const legacyBlock =
     mode === 'test' && !s.workshop.active
       ? `<div style="margin-top:12px">${s.lines.map((l) => lineCardView(s, l, idleWorkers(s), act.recruitBlock(s))).join('')}</div>`
@@ -625,7 +625,7 @@ function render(): void {
   let bodyHtml = '';
   if (tab === 'workshop') {
     if (workshopSub === 'deck') {
-      bodyHtml = v17DeckView(s, { deckLabelsOn, pulseCls });
+      bodyHtml = v17DeckView(s, { deckLabelsOn, pulseCls, expeditionPresetCounts });
     } else if (workshopSub === 'line') {
       bodyHtml = v17ProductionView(s, {
         wsBuildMode,
@@ -646,7 +646,7 @@ function render(): void {
       bodyHtml = `${subCrumb('物资仓', `原料 ${s.materials} · 手枪弹 ${s.ammo.pistol1} · 步枪弹 ${s.ammo.rifle1}`)}${warehouseView(s)}`;
     }
   } else if (tab === 'research') {
-    bodyHtml = v17ResearchView(s, selectedTechIdx);
+    bodyHtml = v17ResearchView(s, selectedTechIdx, expeditionPresetCounts);
   } else if (tab === 'market') {
     bodyHtml = marketView(s);
   } else if (tab === 'loadout') {
@@ -3157,6 +3157,8 @@ function onClick(b: HTMLButtonElement): void {
         workshopSub = 'workbench';
       } else if (tgt === 'market') {
         tab = 'market';
+      } else if (tgt === 'loadout') {
+        tab = 'loadout';
       } else if (tgt === 'region-wreck') {
         tab = 'region';
         selectedTileId = MAP_TILE_IDS.tutorialWreck;

@@ -65,6 +65,12 @@ export function evaluateOnboarding(
   const anyAutoBuy = Object.values(s.workshop.layout).some(
     (c) => c.type === 'press' && Boolean(c.autoBuyMaterials),
   );
+  const reachedStep3 =
+    (typeof s.flags.mainlineStepReached === 'number' && s.flags.mainlineStepReached >= 3) ||
+    Boolean(s.expedition) ||
+    Boolean(s.activeBattle) ||
+    Boolean(s.world.tutorialWreckClaimed) ||
+    Boolean(s.workbench.firstRifleRepaired);
 
   // Step 6 事件触发优先级最高（仅在条件达成瞬间触发一次）
   if (canExpand && !isTipSeen(s, 'step6_expand_door')) {
@@ -137,8 +143,8 @@ export function evaluateOnboarding(
     };
   }
 
-  // Step 2：领到 40 金后，开启自动买卖并招募第 1 名雇佣工
-  if (!anyAutoBuy || s.workers === 0) {
+  // Step 2：领到 40 金后，开启自动买卖并招募第 1 名雇佣工（一旦达成 3/5 里程碑单调不倒退）
+  if (!reachedStep3 && (!anyAutoBuy || s.workers === 0)) {
     if (!anyAutoBuy) {
       if (opts.activeTab === 'production') pulseTargets.add('enable-all-auto');
       else pulseTargets.add('tab-production');
@@ -160,7 +166,11 @@ export function evaluateOnboarding(
   }
 
   // Step 3：招到第 1 名雇工后，去区域图安全首探「近海漂浮残骸」
+  // 若已有小队在途或正在交战，严禁再弹「催出发」副官气泡或出发脉冲，保持与主线在途状态一致
   if (!s.world.tutorialWreckClaimed) {
+    if (s.expedition || s.activeBattle) {
+      return { activeTip: null, pulseTargets };
+    }
     if (opts.activeTab !== 'region') {
       pulseTargets.add('tab-region');
     } else {

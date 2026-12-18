@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { recruit } from '../src/core/actions.ts';
 import { ECONOMY, MAP_TILE_IDS, RECIPES } from '../src/core/config.ts';
-import { dispatchExpedition, previewExpedition, settleActiveBattle } from '../src/core/expedition.ts';
+import { dispatchExpedition, previewExpedition, settleActiveBattle, validateLoadout } from '../src/core/expedition.ts';
+import { evaluateMapDispatchReadiness, updateLoadoutPreset } from '../src/core/loadout.ts';
+import { evaluateOnboarding } from '../src/core/onboarding.ts';
 import { deserialize, serialize } from '../src/core/save.ts';
 import { advance, evaluateOfflineLampHint, syncToReal } from '../src/core/sim.ts';
 import { newGame, type GameState } from '../src/core/state.ts';
@@ -15,10 +17,12 @@ import {
   type WorkshopFlowEvent,
 } from '../src/core/workshopGrid.ts';
 import {
+  WorkshopCargoTracker,
   buildBeltVisualGraph,
   evaluateMainlineGoal,
   evaluateResearchTree,
   evaluateWorkshopAlerts,
+  sampleCellPathPoint,
 } from '../src/core/workshopVisual.ts';
 import { findTile } from '../src/core/world.ts';
 
@@ -370,4 +374,277 @@ test('Orca ⑦ 研发树与区域图对灯塔、油轮可派条件完全一致�
   assert.equal(tkNode.state, 'next', '地图可派油轮时研发树不得标为前置未开(lock)');
   assert.equal(lhNode.actionType, 'jump');
   assert.equal(tkNode.actionType, 'jump');
+});
+
+// ---------- SD-7846002861 ①：在途时副官不催出发 + 关采购/刷新/返航全程一致 ----------
+
+test('SD-7846002861 ① 在途时副官不弹催出发气泡与脉冲，关采购与刷新不倒退，返航后推进至整备台', () => {
+  const s = setupBaseWorkshopState();
+  // 完成首批拿 40 金
+  advance(s, 9_500);
+  assert.equal(s.flags.firstAmmoTaskPaid, true);
+
+  // 开启自动买卖并招募 1 人 -> 推进到 3/5
+  const pressId = Object.keys(s.workshop.layout).find((id) => s.workshop.layout[id]?.type === 'press')!;
+  setPressAutomation(s, pressId, { autoBuyMaterials: true, autoSellAmmo: true });
+  assert.equal(recruit(s).ok, true);
+  assert.equal(evaluateMainlineGoal(s).stepIdx, 3);
+
+  // 出发前应提示首探残骸并脉冲区域图/残骸格
+  const preRegion = evaluateOnboarding(s, { activeTab: 'region' });
+  assert.equal(preRegion.activeTip?.id, 'step3_safe_wreck');
+  assert.ok(preRegion.pulseTargets.has(`tile-${MAP_TILE_IDS.tutorialWreck}`));
+
+  // 派 1 人首探近海漂浮残骸
+  s.pistols = Math.max(s.pistols, 1);
+  s.ammo.pistol1 = Math.max(s.ammo.pistol1, 12);
+  const res = dispatchExpedition(s, MAP_TILE_IDS.tutorialWreck, [{ weapon: 'pistol', ammo: 12 }]);
+  assert.equal(res.ok, true);
+  assert.ok(s.expedition);
+
+  // 在途时严禁弹出 step3_safe_wreck 副官催出发气泡或出发脉冲
+  for (const activeTab of ['production', 'region', 'research', 'market']) {
+    const ob = evaluateOnboarding(s, { activeTab });
+    assert.equal(ob.activeTip, null, `在途时(${activeTab})不得再弹出催出发副官气泡`);
+    assert.equal(ob.pulseTargets.size, 0, `在途时(${activeTab})不得再显示前往残骸/出发脉冲`);
+  }
+  const mlEnRoute = evaluateMainlineGoal(s);
+  assert.equal(mlEnRoute.stepIdx, 3);
+  assert.match(mlEnRoute.text, /在途|返航|剩余/);
+
+  // 途中关闭自动买料 + 刷新重读：主线不倒退，副官仍不弹催出发或回退 step2
+  setPressAutomation(s, pressId, { autoBuyMaterials: false });
+  const reloaded = deserialize(serialize(s));
+  assert.ok(reloaded);
+  assert.equal(evaluateMainlineGoal(reloaded).stepIdx, 3);
+  assert.match(evaluateMainlineGoal(reloaded).text, /在途|返航|剩余/);
+  for (const activeTab of ['production', 'region']) {
+    const ob = evaluateOnboarding(reloaded, { activeTab });
+    assert.equal(ob.activeTip, null, `刷新后在途(${activeTab})不得回退或催出发`);
+    assert.equal(ob.pulseTargets.size, 0);
+  }
+
+  // 推进 10 秒返航领取残骸 -> 推进至整备台引导 step4
+  advance(reloaded, 10_500);
+  assert.equal(reloaded.expedition, null);
+  assert.equal(reloaded.world.tutorialWreckClaimed, true);
+  assert.equal(evaluateMainlineGoal(reloaded).stepIdx, 4);
+  const afterReturn = evaluateOnboarding(reloaded, { activeTab: 'production' });
+  assert.equal(afterReturn.activeTip?.id, 'step4_workbench_ak47');
+});
+
+// ---------- SD-7846002861 ②：真实事件驱动货物，未获派/缺料支路零假货 ----------
+
+test('SD-7846002861 ② 1:3 分流：1料0金零货物、2料单批仅获派支路有货、混配方缺料上路20秒进出口零货物', () => {
+  // 场景 A：全员在岗、手枪弹 2 料/批、无在制/缓冲、1 料 0 金开自动买料推进 2 秒 -> 分配/到货/完工均 0，三路零货物
+  {
+    const { s } = setupThreeWaySplitterState();
+    s.materials = 1;
+    s.money = 0;
+    for (const c of Object.values(s.workshop.layout)) {
+      if (c.type === 'press') {
+        c.autoBuyMaterials = true;
+        c.inProgress = false;
+        c.inputBuffer = 0;
+      }
+      if (c.type === 'loader') {
+        c.inProgress = false;
+        c.targetPressId = undefined;
+      }
+    }
+
+    const tracker = new WorkshopCargoTracker();
+    const events: WorkshopFlowEvent[] = [];
+    const unsub = subscribeWorkshopFlowEvents((ev) => {
+      events.push(ev);
+      tracker.onFlowEvent(s.workshop, ev);
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        advance(s, 100);
+        tracker.sync(s, 100);
+        assert.equal(tracker.getParcels().length, 0, `1 料 0 金第 ${(i + 1) * 100}ms 不得画任何移动货物`);
+      }
+      assert.equal(events.length, 0, '1 料 0 金 2 秒内分配/到货/完工事件须均为 0');
+    } finally {
+      unsub();
+    }
+  }
+
+  // 场景 B：2 料 0 金关采购 -> 唯一一批派上台，中/下路绝无货物，到货后进料货物消失
+  {
+    const { s, topPressId, midPressId, botPressId } = setupThreeWaySplitterState();
+    s.materials = 2;
+    s.money = 0;
+    for (const c of Object.values(s.workshop.layout)) {
+      if (c.type === 'press') {
+        c.autoBuyMaterials = false;
+        c.inProgress = false;
+        c.inputBuffer = 0;
+      }
+      if (c.type === 'loader') {
+        c.inProgress = false;
+        c.targetPressId = undefined;
+      }
+    }
+
+    const tracker = new WorkshopCargoTracker();
+    const assigns: WorkshopFlowEvent[] = [];
+    const unsub = subscribeWorkshopFlowEvents((ev) => {
+      if (ev.kind === 'assign') assigns.push(ev);
+      tracker.onFlowEvent(s.workshop, ev);
+    });
+    try {
+      advance(s, 1_000);
+      tracker.sync(s, 1_000);
+      assert.equal(assigns.length, 1);
+      assert.equal(assigns[0]!.toId, topPressId);
+
+      const parcels = tracker.getParcels();
+      assert.equal(parcels.length, 1, '2 料 0 金关采购应仅存在 1 件真实在途进料货物');
+      assert.equal(parcels[0]!.kind, 'ingot');
+      assert.equal(parcels[0]!.toId, topPressId);
+      assert.ok(!parcels[0]!.path.includes(midPressId), '未获派的中路不得出现货物');
+      assert.ok(!parcels[0]!.path.includes(botPressId), '未获派的下路不得出现货物');
+      assert.ok(!parcels[0]!.path.includes('5,2'), '未获派的中路履带不得出现货物');
+      assert.ok(!parcels[0]!.path.includes('4,3'), '未获派的下路履带不得出现货物');
+      assert.ok(!parcels[0]!.path.includes('5,3'), '未获派的下路履带不得出现货物');
+      assert.ok(sampleCellPathPoint(parcels[0]!.path, parcels[0]!.progress) !== null);
+
+      // 推进至到货（共 3000ms），进料货物到达后消失
+      advance(s, 2_100);
+      tracker.sync(s, 2_100);
+      assert.equal(
+        tracker.getParcels().filter((p) => p.kind === 'ingot').length,
+        0,
+        '唯一一批到货后不得再残留进料货物',
+      );
+    } finally {
+      unsub();
+    }
+  }
+
+  // 场景 C：1:3 混配方，上台(步枪弹 3 料/批，关自动买料)缺料，中/下台(手枪弹 2 料/批，开自动买料)正常生产 20 秒
+  // -> 上台进出口 20 秒内零货物，中/下台正常产生进料与出料成品货物
+  {
+    const { s, topPressId, midPressId, botPressId } = setupThreeWaySplitterState();
+    s.learned.rifle1 = true;
+    s.materials = 0;
+    s.money = 500;
+    s.workshop.layout[topPressId]!.recipe = 'rifle1';
+    s.workshop.layout[topPressId]!.autoBuyMaterials = false;
+    s.workshop.layout[midPressId]!.recipe = 'pistol1';
+    s.workshop.layout[midPressId]!.autoBuyMaterials = true;
+    s.workshop.layout[botPressId]!.recipe = 'pistol1';
+    s.workshop.layout[botPressId]!.autoBuyMaterials = true;
+
+    const topCells = new Set(['4,1', '5,1', topPressId, '7,1', '8,1']);
+    const tracker = new WorkshopCargoTracker();
+    let topCargoHits = 0;
+    let midBotIngotSeen = 0;
+    let midBotRoundsSeen = 0;
+
+    const unsub = subscribeWorkshopFlowEvents((ev) => {
+      tracker.onFlowEvent(s.workshop, ev);
+    });
+    try {
+      for (let i = 0; i < 100; i++) {
+        advance(s, 200);
+        tracker.sync(s, 200);
+        for (const p of tracker.getParcels()) {
+          if (p.fromId === topPressId || p.toId === topPressId || p.path.some((id) => topCells.has(id))) {
+            topCargoHits += 1;
+          }
+          if (p.kind === 'ingot' && (p.toId === midPressId || p.toId === botPressId)) {
+            midBotIngotSeen += 1;
+          }
+          if (p.kind === 'rounds' && (p.fromId === midPressId || p.fromId === botPressId)) {
+            midBotRoundsSeen += 1;
+          }
+        }
+      }
+      assert.equal(topCargoHits, 0, '缺料上台 20 秒内进出口与支路严禁出现任何货物');
+      assert.ok(midBotIngotSeen > 0, '正常生产的中/下台应观测到真实进料货物');
+      assert.ok(midBotRoundsSeen > 0, '正常生产的中/下台完工后应观测到真实出料成品货物');
+    } finally {
+      unsub();
+    }
+  }
+});
+
+// ---------- SD-7846002861 ③：弹药不足研发与区域图同口径（12 发 / 24 发配套 + 在途态） ----------
+
+test('SD-7846002861 ③ 12发/24发配套与在途态下研发树与区域图出征口径完全一致', () => {
+  const s = setupBaseWorkshopState();
+  s.workers = 1;
+  s.pistols = 1;
+  s.rifles = 0;
+  s.ammo.rifle1 = 0;
+  const navIds = ['nav-wreck', 'nav-salvage', 'nav-lighthouse', 'nav-tanker'] as const;
+
+  // 1) 默认 12 发手枪配套：1 发、11 发均不足且不推荐攻占，12 发就绪
+  for (const [rounds, expectReady, expectMissing] of [
+    [1, false, 11],
+    [11, false, 1],
+    [12, true, 0],
+  ] as const) {
+    s.ammo.pistol1 = rounds;
+    const readiness = evaluateMapDispatchReadiness(s);
+    const mapValid = validateLoadout(s, [{ weapon: 'pistol', ammo: 12 }]);
+    const tree = evaluateResearchTree(s);
+    assert.equal(readiness.ready, expectReady, `12发配套下 ${rounds} 发就绪态`);
+    assert.equal(mapValid.length === 0, expectReady, `12发配套下区域图校验与研发口径一致 (${rounds}发)`);
+    for (const id of navIds) {
+      const node = tree.nodes.find((n) => n.id === id)!;
+      assert.equal(node.state, expectReady ? 'next' : 'short', `12发配套 ${rounds} 发节点 ${id} 状态`);
+      if (!expectReady) {
+        assert.equal(readiness.missingAmmo, expectMissing);
+        assert.match(node.costText, new RegExp(`缺 ${expectMissing} 发`));
+        assert.doesNotMatch(node.actionLabel, /攻占|首探/);
+      } else {
+        assert.match(node.actionLabel, /攻占|首探/);
+      }
+    }
+  }
+
+  // 2) 修改为 24 发手枪配套：1、11、12 发均不足，24 发才就绪
+  assert.equal(updateLoadoutPreset(s, 'preset-pistol', { ammo: 24 }).ok, true);
+  for (const [rounds, expectReady, expectMissing] of [
+    [1, false, 23],
+    [11, false, 13],
+    [12, false, 12],
+    [24, true, 0],
+  ] as const) {
+    s.ammo.pistol1 = rounds;
+    const readiness = evaluateMapDispatchReadiness(s);
+    const mapValid = validateLoadout(s, [{ weapon: 'pistol', ammo: 24 }]);
+    const tree = evaluateResearchTree(s);
+    assert.equal(readiness.ready, expectReady, `24发配套下 ${rounds} 发就绪态`);
+    assert.equal(mapValid.length === 0, expectReady, `24发配套下区域图校验与研发口径一致 (${rounds}发)`);
+    for (const id of navIds) {
+      const node = tree.nodes.find((n) => n.id === id)!;
+      assert.equal(node.state, expectReady ? 'next' : 'short', `24发配套 ${rounds} 发节点 ${id} 状态`);
+      if (!expectReady) {
+        assert.equal(readiness.missingAmmo, expectMissing);
+        assert.match(node.costText, new RegExp(`缺 ${expectMissing} 发`));
+        assert.doesNotMatch(node.actionLabel, /攻占|首探/);
+      }
+    }
+  }
+
+  // 3) 出征在途态（即使仓库还有充足弹药与闲置船员）：研发与区域图均明确报在途不可再派
+  s.workers = 2;
+  s.pistols = 2;
+  s.ammo.pistol1 = 100;
+  assert.equal(dispatchExpedition(s, MAP_TILE_IDS.tutorialWreck, [{ weapon: 'pistol', ammo: 24 }]).ok, true);
+  const enRouteReadiness = evaluateMapDispatchReadiness(s);
+  assert.equal(enRouteReadiness.ready, false);
+  assert.equal(enRouteReadiness.reasonKind, 'expedition');
+  const enRouteTree = evaluateResearchTree(s);
+  for (const id of navIds) {
+    const node = enRouteTree.nodes.find((n) => n.id === id)!;
+    assert.equal(node.state, 'short');
+    assert.match(node.costText, /在途/);
+    assert.doesNotMatch(node.actionLabel, /攻占|首探/);
+  }
 });

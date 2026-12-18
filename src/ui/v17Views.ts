@@ -195,12 +195,16 @@ export function v17HeaderView(
 /** A2 工坊甲板全宽场景与 4 个可点击热点 */
 export function v17DeckView(
   s: GameState,
-  opts: { deckLabelsOn: boolean; pulseCls: (t: string) => string },
+  opts: {
+    deckLabelsOn: boolean;
+    pulseCls: (t: string) => string;
+    expeditionPresetCounts?: Readonly<Record<string, number>>;
+  },
 ): string {
   const alerts = evaluateWorkshopAlerts(s);
   const snap = getWorkshopStaffSnapshot(s);
   const bal = evaluateWorkshopBalance(s, snap);
-  const tech = evaluateResearchTree(s);
+  const tech = evaluateResearchTree(s, opts.expeditionPresetCounts);
   const totalAmmo = s.ammo.pistol1 + s.ammo.rifle1;
 
   const badgeInfo: Record<DeckHotspotId, { status: string; color: string }> = {
@@ -657,8 +661,12 @@ function researchActionBtn(node: ResearchNodeView): string {
 }
 
 /** 研发室三分支视图（4×3 器械图集 + 4 态样式 + 真实工程解锁能力） */
-export function v17ResearchView(s: GameState, selectedIdx: number): string {
-  const tree = evaluateResearchTree(s);
+export function v17ResearchView(
+  s: GameState,
+  selectedIdx: number,
+  expeditionPresetCounts?: Readonly<Record<string, number>>,
+): string {
+  const tree = evaluateResearchTree(s, expeditionPresetCounts);
   const idx = Math.max(0, Math.min(tree.nodes.length - 1, selectedIdx));
   const cur = tree.nodes[idx]!;
   const curCol = cur.index % 4;

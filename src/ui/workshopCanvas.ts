@@ -8,11 +8,14 @@ import {
 } from '../core/workshopGrid.ts';
 import {
   TILE_UNIT,
+  WorkshopCargoTracker,
   buildBeltVisualGraph,
   dirToAngle,
   extractSplitterPassesOnPath,
   findConnectedCellPath,
   sampleBeltChain,
+  sampleCellPathPoint,
+  type ActiveCargoParcel,
   type BeltChain,
   type CouplerSpec,
   type SplitterVisualSpec,
@@ -157,7 +160,6 @@ function drawBeltChain(
   c: CanvasRenderingContext2D,
   chain: BeltChain,
   travel: number,
-  showParcels: boolean,
 ): void {
   const lo = 0;
   const hi = chain.totalLength;
@@ -273,17 +275,6 @@ function drawBeltChain(
     }
   }
 
-  if (showParcels && !chain.halted) {
-    const parcelStep = 152;
-    const pOff = ((move + 64) % parcelStep + parcelStep) % parcelStep;
-    for (let u = pOff - parcelStep; u < hi + 24; u += parcelStep) {
-      if (u < lo + 18 || u > hi - 18) continue;
-      at(u, 0, () => {
-        if (chain.cargoKind === 'rounds') drawRounds(c, 0, 0);
-        else drawIngot(c, 0, 0);
-      });
-    }
-  }
   c.restore();
 
   // 4. 双侧铜护轨（#b87b32 / #f7d28b）与内外独立累计卡箍间距（避免内弯扎堆）
@@ -436,6 +427,7 @@ export class WorkshopCanvasController {
   private travel = 0;
   private lastTs = 0;
   private flashes = new Map<string, number>();
+  private cargo = new WorkshopCargoTracker();
   private getState: () => GameState | null;
   private isVisible: () => boolean;
 
@@ -444,10 +436,17 @@ export class WorkshopCanvasController {
     this.isVisible = opts.isVisible;
   }
 
-  /** 由真实工坊分配/改派/到达事件触发，点亮沿途分流器对应出口过料灯 480ms */
+  /** 读取当前真实在途货物列表（供调试与测试校验） */
+  getActiveCargoParcels(): readonly ActiveCargoParcel[] {
+    return this.cargo.getParcels();
+  }
+
+  /** 由真实工坊分配/改派/到达/完工事件驱动：更新真实在途货物并点亮沿途分流器对应出口过料灯 480ms */
   onFlowEvent(ev: WorkshopFlowEvent): void {
     const s = this.getState();
-    if (!s || !ev.toId || (ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
+    if (!s) return;
+    this.cargo.onFlowEvent(s.workshop, ev);
+    if (!ev.toId || (ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
     const path = findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
     if (!path) return;
     const passes = extractSplitterPassesOnPath(s.workshop, path);
@@ -558,9 +557,24 @@ export class WorkshopCanvasController {
       drawMachineShadow(c, ((cx ?? 0) + 0.5) * TILE_UNIT, ((cy ?? 0) + 0.5) * TILE_UNIT);
     }
 
-    // 2. 连续履带链（含直段、90° 缓和弯道、连续反弯与短接头）
+    // 同步真实在途货物（严禁空带周期性虚构假货）
+    this.cargo.sync(s, dt * 1000);
+
+    // 2. 连续履带链（含直段、90° 缓和弯道、连续反弯与短接头；仅画履带本体，不画假货）
     for (const chain of graph.chains) {
-      drawBeltChain(c, chain, this.travel, flowing && !chain.halted);
+      drawBeltChain(c, chain, this.travel);
+    }
+
+    // 2.5 真实事件驱动货物（进料段仅画真实分配在途批次，出料段仅画真实完工产弹批次）
+    for (const parcel of this.cargo.getParcels()) {
+      const pt = sampleCellPathPoint(parcel.path, parcel.progress);
+      if (!pt) continue;
+      c.save();
+      c.translate(pt.x, pt.y);
+      c.rotate(pt.angle);
+      if (parcel.kind === 'rounds') drawRounds(c, 0, 0);
+      else drawIngot(c, 0, 0);
+      c.restore();
     }
 
     // 3. 设备与分流器套口
