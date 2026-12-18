@@ -127,6 +127,12 @@ export interface BattleSettlement {
   lootGranted: BattleLoot;
   capturedControl: boolean;
   mechanicLeveledUp: boolean;
+  yieldMaterialsPerMin?: number;
+  yieldMoneyPerMin?: number;
+  mechanicLevelFrom?: number;
+  mechanicLevelTo?: number;
+  workerCapFrom?: number;
+  workerCapTo?: number;
   enemiesKilled: number;
   remainingGarrison: number;
   garrisonMax: number;

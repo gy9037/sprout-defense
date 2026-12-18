@@ -137,6 +137,15 @@ export function sellAmmoBatch(s: GameState, recipe: RecipeId, batches = 1): Resu
   return res.ok ? ok : fail(res.reason);
 }
 
+/** RC8-fix1：按执行瞬间最新库存计算可清仓批数，避免与同刻自动卖弹并发导致多卖一批 */
+export function sellAmmoKeepRounds(s: GameState, recipe: RecipeId, keepRounds = 24): Result {
+  const keep = Math.max(0, Math.floor(Number.isFinite(keepRounds) ? keepRounds : 0));
+  const perBatch = RECIPES[recipe].roundsPerBatch;
+  const batches = Math.floor(Math.max(0, s.ammo[recipe] - keep) / perBatch);
+  if (batches <= 0) return fail(`当前库存已不超过 ${keep} 发，无需清仓`);
+  return sellAmmoBatch(s, recipe, batches);
+}
+
 export function buyRecipe(s: GameState, recipe: RecipeId): Result {
   const r = RECIPES[recipe];
   if (s.learned[recipe]) return fail('已学会该配方');
