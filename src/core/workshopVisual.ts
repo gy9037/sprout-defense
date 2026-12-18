@@ -691,46 +691,155 @@ export function findConnectedPathToBin(
   return null;
 }
 
-/** 沿网格单元路径插值计算真实货物在画布坐标系中的位置与朝向 */
+/** 判断网格路径上相邻两格的行进方向（0=E, 1=S, 2=W, 3=N），非正交相邻返回 null */
+function stepDirBetween(fromId: string, toId: string): Dir | null {
+  const [x0, y0] = parseCellId(fromId);
+  const [x1, y1] = parseCellId(toId);
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const idx = DIR_DELTAS.findIndex(([ox, oy]) => ox === dx && oy === dy);
+  return idx >= 0 ? (idx as Dir) : null;
+}
+
+/**
+ * 将网格单元路径转换为与 buildBeltVisualGraph 完全同几何的连续段列（直段 + 90° 缓和弯道圆弧）：
+ * - 中间每个弯道格严格采用与履带渲染一致的 QUARTER_TABLE / radius / leadIn / leadOut / turnSign；
+ * - 覆盖全部 8 种转向（N→E, N→W, S→E, S→W, E→N, E→S, W→N, W→S），中心线偏离为 0，切线连续无 90° 跳变。
+ */
+export function buildCellPathSegments(
+  path: readonly string[],
+  ws?: WorkshopGridState,
+): { segments: BeltSegment[]; totalLength: number } {
+  if (path.length < 2) return { segments: [], totalLength: 0 };
+  const segments: BeltSegment[] = [];
+  let sAcc = 0;
+
+  // 起点机台出口短直段（从套口内侧 28 单位滑出至格边中点）
+  const firstDir = stepDirBetween(path[0]!, path[1]!);
+  if (firstDir !== null) {
+    const [fx, fy] = parseCellId(path[0]!);
+    const [dx, dy] = DIR_DELTAS[firstDir]!;
+    const cx = (fx + 0.5) * TILE_UNIT;
+    const cy = (fy + 0.5) * TILE_UNIT;
+    const stub = 28;
+    segments.push({
+      kind: 'straight',
+      cellId: path[0]!,
+      x0: cx + dx * (HALF_TILE - stub),
+      y0: cy + dy * (HALF_TILE - stub),
+      x1: cx + dx * HALF_TILE,
+      y1: cy + dy * HALF_TILE,
+      angle: dirToAngle(firstDir),
+      length: stub,
+      sStart: sAcc,
+    });
+    sAcc += stub;
+  }
+
+  // 中间每个网格单元（输送带或分流器）
+  for (let i = 1; i < path.length - 1; i++) {
+    const prevId = path[i - 1]!;
+    const cid = path[i]!;
+    const nextId = path[i + 1]!;
+    const inTravel = stepDirBetween(prevId, cid);
+    const outDir = stepDirBetween(cid, nextId);
+    if (inTravel === null || outDir === null) continue;
+
+    const [cx, cy] = parseCellId(cid);
+    const centerX = (cx + 0.5) * TILE_UNIT;
+    const centerY = (cy + 0.5) * TILE_UNIT;
+    const [idx, idy] = DIR_DELTAS[inTravel]!;
+    const [odx, ody] = DIR_DELTAS[outDir]!;
+    const entryX = centerX - idx * HALF_TILE;
+    const entryY = centerY - idy * HALF_TILE;
+    const exitX = centerX + odx * HALF_TILE;
+    const exitY = centerY + ody * HALF_TILE;
+
+    if (inTravel === outDir) {
+      const len = TILE_UNIT;
+      segments.push({
+        kind: 'straight',
+        cellId: cid,
+        x0: entryX,
+        y0: entryY,
+        x1: exitX,
+        y1: exitY,
+        angle: dirToAngle(outDir),
+        length: len,
+        sStart: sAcc,
+      });
+      sAcc += len;
+    } else {
+      // 90° 转向：与 buildBeltVisualGraph 完全一致的半径与缓和弧长参数
+      const turnSign: 1 | -1 = ((inTravel + 1) % 4) === outDir ? 1 : -1;
+      const prevIsPort = ws ? ws.layout[prevId]?.type !== 'belt' : i === 1;
+      const nextIsPort = ws ? ws.layout[nextId]?.type !== 'belt' : i === path.length - 2;
+      const tight = prevIsPort || nextIsPort;
+      const radius = tight ? 72 : HALF_TILE;
+      const lead = HALF_TILE - radius;
+      const arcLength = radius * QUARTER_ARC_UNIT_LEN;
+      const len = lead + arcLength + lead;
+      segments.push({
+        kind: 'curve',
+        cellId: cid,
+        entryX,
+        entryY,
+        entryAngle: dirToAngle(inTravel),
+        turnSign,
+        radius,
+        leadIn: lead,
+        leadOut: lead,
+        arcLength,
+        length: len,
+        sStart: sAcc,
+      });
+      sAcc += len;
+    }
+  }
+
+  // 终点机台入口短直段（从格边中点滑入套口内侧 28 单位后消失）
+  const lastDir = stepDirBetween(path[path.length - 2]!, path[path.length - 1]!);
+  if (lastDir !== null) {
+    const [lx, ly] = parseCellId(path[path.length - 1]!);
+    const [dx, dy] = DIR_DELTAS[lastDir]!;
+    const cx = (lx + 0.5) * TILE_UNIT;
+    const cy = (ly + 0.5) * TILE_UNIT;
+    const stub = 28;
+    segments.push({
+      kind: 'straight',
+      cellId: path[path.length - 1]!,
+      x0: cx - dx * HALF_TILE,
+      y0: cy - dy * HALF_TILE,
+      x1: cx - dx * (HALF_TILE - stub),
+      y1: cy - dy * (HALF_TILE - stub),
+      angle: dirToAngle(lastDir),
+      length: stub,
+      sStart: sAcc,
+    });
+    sAcc += stub;
+  }
+
+  return { segments, totalLength: sAcc };
+}
+
+/** 沿网格单元路径（含 90° 缓和弯道中心线）按进度 0..1 采样真实货物位置与连续切线朝向 */
 export function sampleCellPathPoint(
   path: readonly string[],
   progress: number,
+  ws?: WorkshopGridState,
 ): { x: number; y: number; angle: number } | null {
-  if (path.length < 2) return null;
-  const pts = path.map((id) => {
-    const [cx, cy] = parseCellId(id);
-    return { x: (cx + 0.5) * TILE_UNIT, y: (cy + 0.5) * TILE_UNIT };
-  });
-  const segLens: number[] = [];
-  let totalLen = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const len = Math.hypot(pts[i + 1]!.x - pts[i]!.x, pts[i + 1]!.y - pts[i]!.y);
-    segLens.push(len);
-    totalLen += len;
-  }
-  if (totalLen <= 1e-3) return null;
-
-  // 起点/终点各内缩一段距离，使货物从套口滑出并在到达目标套口处消失
-  const margin = Math.min(48, totalLen * 0.18);
-  const usable = Math.max(1, totalLen - margin * 2);
+  const { segments, totalLength } = buildCellPathSegments(path, ws);
+  if (segments.length === 0 || totalLength <= 1e-3) return null;
   const p = Math.max(0, Math.min(1, progress));
-  let targetDist = margin + p * usable;
-
-  for (let i = 0; i < segLens.length; i++) {
-    const len = segLens[i]!;
-    if (targetDist <= len || i === segLens.length - 1) {
-      const t = len > 1e-3 ? Math.max(0, Math.min(1, targetDist / len)) : 0;
-      const a = pts[i]!;
-      const b = pts[i + 1]!;
-      return {
-        x: a.x + (b.x - a.x) * t,
-        y: a.y + (b.y - a.y) * t,
-        angle: Math.atan2(b.y - a.y, b.x - a.x),
-      };
+  const targetS = p * totalLength;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    if (targetS <= seg.sStart + seg.length || i === segments.length - 1) {
+      return sampleSegment(seg, targetS - seg.sStart);
     }
-    targetDist -= len;
   }
-  return null;
+  const last = segments[segments.length - 1]!;
+  return sampleSegment(last, last.length);
 }
 
 export interface ActiveCargoParcel {
@@ -743,20 +852,33 @@ export interface ActiveCargoParcel {
   progress: number;
   elapsedMs?: number;
   durationMs?: number;
+  /** 产生该成品动画时的游戏时钟（毫秒），用于离开生产间/推进后按时间戳即时过期 */
+  createdClockMs?: number;
+  /** 产生该成品动画时的单调墙钟（毫秒），用于暂停/隐藏期间即时过期 */
+  createdWallMs?: number;
 }
 
 /**
  * 真实事件驱动的工坊在途货物追踪器：
  * - 严格区分「空带转动」与「真实货物移动」，绝不按 travel 周期性虚构假货；
- * - 进料段（loader -> splitter -> targetPress）：仅由真实 assign / inProgress(targetPressId) 驱动，deliver/取消即移除，撤人改派同步切路；
- * - 出料段（press -> bin）：仅在真实 produce 完工事件发生时生成一箱成品，滑入收货箱后消失。
+ * - 进料段（loader -> splitter -> targetPress）：每帧按实时有效网格校验并重算路径，同目标改道立即切走绕路、断路立即隐藏、复接后恢复，与读档完全一致；
+ * - 出料段（press -> bin）：仅在真实 produce 完工事件发生时生成，严格按游戏时钟与墙钟双时间戳过期（离开生产间/超时绝不补播），切档时自动清零。
  */
 export class WorkshopCargoTracker {
   private feedParcels = new Map<string, ActiveCargoParcel>();
   private outputParcels: ActiveCargoParcel[] = [];
   private seq = 0;
+  private lastStateRef: GameState | null = null;
 
-  onFlowEvent(ws: WorkshopGridState, ev: WorkshopFlowEvent): void {
+  /** 绑定/检测状态实例切换：切档、读档、重置新档时自动清空全部在途与成品缓冲 */
+  private ensureStateRef(s: GameState): void {
+    if (this.lastStateRef !== null && this.lastStateRef !== s) {
+      this.clear();
+    }
+    this.lastStateRef = s;
+  }
+
+  onFlowEvent(ws: WorkshopGridState, ev: WorkshopFlowEvent, nowMs?: number): void {
     if (ev.kind === 'assign' && ev.toId) {
       const path = findConnectedCellPath(ws, ev.fromId, ev.toId);
       if (!path) {
@@ -784,7 +906,8 @@ export class WorkshopCargoTracker {
       const path = findConnectedPathToBin(ws, ev.fromId);
       if (!path) return;
       const toId = path[path.length - 1]!;
-      const durationMs = Math.max(650, (path.length - 1) * 320);
+      // 成品入仓动画严格限制在 <= 1200ms，确保离开切回或超时后绝不补播已入库成品
+      const durationMs = Math.min(1200, Math.max(600, (path.length - 1) * 260));
       this.outputParcels.push({
         id: `out:${++this.seq}`,
         kind: 'rounds',
@@ -794,12 +917,15 @@ export class WorkshopCargoTracker {
         progress: 0,
         elapsedMs: 0,
         durationMs,
+        createdClockMs: ev.clockMs,
+        createdWallMs: nowMs,
       });
     }
   }
 
-  /** 与真实工坊状态同步（支持读档恢复在途批次、撤人/改派/拆机即时收敛，并推进成品出料动画） */
-  sync(s: GameState, dtMs: number): void {
+  /** 与真实工坊状态同步（自动检测切档清零、每帧重算有效路径、按游戏时钟与墙钟即时过期成品动画） */
+  sync(s: GameState, dtMs: number, nowMs?: number): void {
+    this.ensureStateRef(s);
     const ws = s.workshop;
     const snap = getWorkshopStaffSnapshot(s);
     const activeLoaderIds = new Set<string>();
@@ -807,27 +933,23 @@ export class WorkshopCargoTracker {
     for (const [id, cell] of Object.entries(ws.layout)) {
       if (cell.type !== 'loader') continue;
       if (cell.inProgress && cell.targetPressId) {
+        // 每帧按实时有效网格重算有效连通路径：同目标改向立刻切绕路，断路立刻隐藏，复接后恢复
+        const livePath = findConnectedCellPath(ws, id, cell.targetPressId);
+        if (!livePath) {
+          this.feedParcels.delete(id);
+          continue;
+        }
         activeLoaderIds.add(id);
         const target = loaderTargetMs(snap.loaderStaff[id] ?? 1);
         const progress = Math.max(0, Math.min(1, (cell.progressMs ?? 0) / Math.max(1, target)));
-        const existing = this.feedParcels.get(id);
-        if (existing && existing.toId === cell.targetPressId) {
-          existing.progress = progress;
-        } else {
-          const path = findConnectedCellPath(ws, id, cell.targetPressId);
-          if (path) {
-            this.feedParcels.set(id, {
-              id: `feed:${id}`,
-              kind: 'ingot',
-              fromId: id,
-              toId: cell.targetPressId,
-              path,
-              progress,
-            });
-          } else {
-            this.feedParcels.delete(id);
-          }
-        }
+        this.feedParcels.set(id, {
+          id: `feed:${id}`,
+          kind: 'ingot',
+          fromId: id,
+          toId: cell.targetPressId,
+          path: livePath,
+          progress,
+        });
       } else {
         this.feedParcels.delete(id);
       }
@@ -844,8 +966,28 @@ export class WorkshopCargoTracker {
       const nextOut: ActiveCargoParcel[] = [];
       for (const p of this.outputParcels) {
         if (!ws.layout[p.fromId] || !ws.layout[p.toId]) continue;
+        // 校验出料路径是否仍连通；若改道则切至最新有效路径，断路则立即丢弃
+        const liveOutPath = findConnectedPathToBin(ws, p.fromId);
+        if (!liveOutPath) continue;
+        p.path = liveOutPath;
+        p.toId = liveOutPath[liveOutPath.length - 1]!;
+
         const dur = Math.max(1, p.durationMs ?? 800);
-        const elapsed = (p.elapsedMs ?? 0) + stepMs;
+        const gameElapsed =
+          typeof p.createdClockMs === 'number' ? s.clockMs - p.createdClockMs : -1;
+        // 若游戏时钟回退（说明切换至更早存档），立即丢弃
+        if (typeof p.createdClockMs === 'number' && gameElapsed < 0) continue;
+
+        const wallElapsed =
+          nowMs !== undefined && typeof p.createdWallMs === 'number'
+            ? Math.max(0, nowMs - p.createdWallMs)
+            : 0;
+        const stepElapsed = (p.elapsedMs ?? 0) + stepMs;
+        const elapsed = Math.max(
+          stepElapsed,
+          typeof p.createdClockMs === 'number' ? gameElapsed : 0,
+          wallElapsed,
+        );
         const progress = elapsed / dur;
         if (progress < 1) {
           p.elapsedMs = elapsed;
@@ -864,6 +1006,11 @@ export class WorkshopCargoTracker {
   clear(): void {
     this.feedParcels.clear();
     this.outputParcels = [];
+  }
+
+  reset(nextState: GameState | null = null): void {
+    this.clear();
+    this.lastStateRef = nextState;
   }
 }
 
@@ -1073,7 +1220,7 @@ export function projectCoverHotspot(
 
 // ---------- 三分支研发视图（严格映射到工程真实解锁能力） ----------
 
-export type ResearchStateKind = 'good' | 'next' | 'short' | 'lock';
+export type ResearchStateKind = 'good' | 'next' | 'short' | 'busy' | 'lock';
 
 export interface ResearchNodeView {
   index: number; // 0..11，对应 research-atlas.webp 4x3 格位
@@ -1081,6 +1228,8 @@ export interface ResearchNodeView {
   id: string;
   name: string;
   state: ResearchStateKind;
+  /** 节点详情与提示使用的精确状态标题（区分「出征中/交战中」与「缺材料/缺弹药」） */
+  statusLabel?: string;
   desc: string;
   costText: string;
   actionLabel: string;
@@ -1270,20 +1419,31 @@ export function evaluateResearchTree(
       iconGapNote: '图集第 8 格为瞄准镜图标（样稿称「精密校准」），工程真实能力为「整备台部署与升 Ⅱ 级」，待后续补独立整备台部署图标',
     },
 
-    // 分支 03：方舟航行（与区域图共用 evaluateMapDispatchReadiness 唯一口径，严格按配套弹药/武器/人力/在途核对）
+    // 分支 03：方舟航行（与区域图共用 evaluateMapDispatchReadiness 唯一口径，严格区分在途/交战中(busy)与真实缺弹/缺人/缺枪(short)）
     ...(() => {
       const dispatch = evaluateMapDispatchReadiness(s, expeditionPresetCounts);
       const canDispatchAny = dispatch.ready;
-      const blockedActionLabel =
-        dispatch.reasonKind === 'expedition' || dispatch.reasonKind === 'battle'
-          ? '查看出征进度 →'
-          : dispatch.reasonKind === 'ammo'
-            ? '去工坊补弹 →'
-            : '去备战整备 →';
+      const isBusy = dispatch.reasonKind === 'expedition' || dispatch.reasonKind === 'battle';
+      const navBlockedState: ResearchStateKind = isBusy ? 'busy' : 'short';
+      const navStatusLabel = (done: boolean, doneText: string): string => {
+        if (done) return doneText;
+        if (canDispatchAny) return '可派遣';
+        if (dispatch.reasonKind === 'expedition') return '出征中';
+        if (dispatch.reasonKind === 'battle') return '交战中';
+        if (dispatch.reasonKind === 'ammo') return '缺弹药';
+        if (dispatch.reasonKind === 'worker') return '缺人力';
+        if (dispatch.reasonKind === 'weapon') return '缺武器';
+        return '缺配置';
+      };
+      const blockedActionLabel = isBusy
+        ? '查看出征进度 →'
+        : dispatch.reasonKind === 'ammo'
+          ? '去工坊补弹 →'
+          : '去备战整备 →';
       const blockedJump = (
         regionTarget: 'region-wreck' | 'region-salvage' | 'region-lighthouse' | 'region-tanker',
       ): ResearchNodeView['jumpTarget'] => {
-        if (dispatch.reasonKind === 'expedition' || dispatch.reasonKind === 'battle') return regionTarget;
+        if (isBusy) return regionTarget;
         if (dispatch.reasonKind === 'ammo') return 'production';
         return 'loadout';
       };
@@ -1294,7 +1454,8 @@ export function evaluateResearchTree(
           branchIndex: 2,
           id: 'nav-wreck',
           name: '近海漂浮残骸首探',
-          state: s.world.tutorialWreckClaimed ? 'good' : canDispatchAny ? 'next' : 'short',
+          state: s.world.tutorialWreckClaimed ? 'good' : canDispatchAny ? 'next' : navBlockedState,
+          statusLabel: navStatusLabel(s.world.tutorialWreckClaimed, '已完成'),
           desc: '派遣 1 名队员安全探索近海漂浮残骸（无战斗、10 秒必返），带回整备台图纸、设备零件与待修 AK-47。',
           costText: s.world.tutorialWreckClaimed
             ? '已回收残骸物资'
@@ -1319,7 +1480,8 @@ export function evaluateResearchTree(
           branchIndex: 2,
           id: 'nav-salvage',
           name: '沿岸回收场补给线',
-          state: yardOwned ? 'good' : canDispatchAny ? 'next' : 'short',
+          state: yardOwned ? 'good' : canDispatchAny ? 'next' : navBlockedState,
+          statusLabel: navStatusLabel(yardOwned, '已占领'),
           desc: '攻占 6 守军据点「沿岸回收场」，开启每分钟 +3 份原料自动入仓，并晋升机械师至 Ⅲ 级（10×5 主舱）。',
           costText: yardOwned
             ? '已建立补给线（+3 料/分）'
@@ -1335,7 +1497,8 @@ export function evaluateResearchTree(
           branchIndex: 2,
           id: 'nav-lighthouse',
           name: '废弃灯塔哨所航道',
-          state: lighthouseOwned ? 'good' : canDispatchAny ? 'next' : 'short',
+          state: lighthouseOwned ? 'good' : canDispatchAny ? 'next' : navBlockedState,
+          statusLabel: navStatusLabel(lighthouseOwned, '已占领'),
           desc: '攻占 8 守军据点「废弃灯塔哨所」，开启每分钟 +2 料 +1 金补给，并解锁高阶机械师晋升。',
           costText: lighthouseOwned
             ? '已建立航道（+2 料 +1 金/分）'
@@ -1351,7 +1514,8 @@ export function evaluateResearchTree(
           branchIndex: 2,
           id: 'nav-tanker',
           name: '近海油轮残骸航路',
-          state: tankerOwned ? 'good' : canDispatchAny ? 'next' : 'short',
+          state: tankerOwned ? 'good' : canDispatchAny ? 'next' : navBlockedState,
+          statusLabel: navStatusLabel(tankerOwned, '已占领'),
           desc: '攻占 10 守军据点「近海油轮残骸」，开启每分钟 +4 料 +2 金最高阶补给线，并解锁高阶机械师晋升。',
           costText: tankerOwned
             ? '已开通航路（+4 料 +2 金/分）'

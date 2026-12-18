@@ -19,9 +19,11 @@ import {
 import {
   WorkshopCargoTracker,
   buildBeltVisualGraph,
+  buildCellPathSegments,
   evaluateMainlineGoal,
   evaluateResearchTree,
   evaluateWorkshopAlerts,
+  sampleBeltChain,
   sampleCellPathPoint,
 } from '../src/core/workshopVisual.ts';
 import { findTile } from '../src/core/world.ts';
@@ -643,8 +645,361 @@ test('SD-7846002861 ③ 12发/24发配套与在途态下研发树与区域图出
   const enRouteTree = evaluateResearchTree(s);
   for (const id of navIds) {
     const node = enRouteTree.nodes.find((n) => n.id === id)!;
-    assert.equal(node.state, 'short');
+    assert.equal(node.state, 'busy');
+    assert.equal(node.statusLabel, '出征中');
     assert.match(node.costText, /在途/);
     assert.doesNotMatch(node.actionLabel, /攻占|首探/);
+  }
+});
+
+// ---------- SD-7848347038 4.1：在途改向、断路、复接与读档一致 ----------
+
+test('SD-7848347038 4.1 同目标在途改向立刻切走绕路、断路隐藏不穿空格、复接恢复且与读档完全一致', () => {
+  // 复现 A：直道与上绕道通往同一加工台 (6,1)，开批 500ms 后将 (4,1) 转向南，1500ms 实时与读档均走 (4,0)
+  {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 10;
+    s.workshop.rows = 5;
+    s.workers = 2;
+    s.materials = 2;
+    s.money = 0;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1 },
+      '3,1': { type: 'splitter', dir: 0 },
+      // 直道
+      '4,1': { type: 'belt', dir: 0 },
+      '5,1': { type: 'belt', dir: 0 },
+      // 上绕道（经 4,0 汇回 5,1）
+      '3,0': { type: 'belt', dir: 0 },
+      '4,0': { type: 'belt', dir: 0 },
+      '5,0': { type: 'belt', dir: 1 },
+      '6,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      '7,1': { type: 'belt', dir: 0 },
+      '8,1': { type: 'bin', dir: 0 },
+    };
+
+    const tracker = new WorkshopCargoTracker();
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, s.clockMs));
+    try {
+      advance(s, 500);
+      tracker.sync(s, 500, s.clockMs);
+      const p500 = tracker.getParcels();
+      assert.equal(p500.length, 1);
+      assert.ok(p500[0]!.path.includes('4,1'), '改向前应沿直道 (4,1) 运输');
+
+      // 500ms 时将 (4,1) 转向南
+      s.workshop.layout['4,1']!.dir = 1;
+      advance(s, 1_000); // 总计 1500ms
+      tracker.sync(s, 1_000, s.clockMs);
+      const p1500 = tracker.getParcels();
+      assert.equal(p1500.length, 1);
+      assert.ok(p1500[0]!.path.includes('4,0'), '1500ms 有效路径已改走上绕道 (4,0)');
+      assert.ok(!p1500[0]!.path.includes('4,1'), '1500ms 不得继续画在已转向的 (4,1)');
+
+      // 同一时刻读档校验：实时与读档逐帧路径和坐标完全一致
+      const reloaded = deserialize(serialize(s))!;
+      const reloadTracker = new WorkshopCargoTracker();
+      reloadTracker.sync(reloaded, 0, reloaded.clockMs);
+      const pr = reloadTracker.getParcels();
+      assert.equal(pr.length, 1);
+      assert.deepEqual(pr[0]!.path, p1500[0]!.path);
+      assert.equal(pr[0]!.progress, p1500[0]!.progress);
+      assert.deepEqual(
+        sampleCellPathPoint(pr[0]!.path, pr[0]!.progress, reloaded.workshop),
+        sampleCellPathPoint(p1500[0]!.path, p1500[0]!.progress, s.workshop),
+      );
+
+      // 推进至整批完工，验证单次真实入仓 12 发
+      const ammoBefore = s.ammo.pistol1;
+      advance(s, 8_000);
+      assert.equal(s.ammo.pistol1 - ammoBefore, 12);
+    } finally {
+      unsub();
+    }
+  }
+
+  // 复现 B：从 (2,1) 到 (5,1)，开批 100ms 收回 (4,1)，2100ms 不穿空格，复接后恢复有效路径
+  {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 8;
+    s.workshop.rows = 4;
+    s.workers = 2;
+    s.materials = 2;
+    s.money = 0;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1 },
+      '3,1': { type: 'belt', dir: 0 },
+      '4,1': { type: 'belt', dir: 0 },
+      '5,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      '6,1': { type: 'belt', dir: 0 },
+      '7,1': { type: 'bin', dir: 0 },
+    };
+
+    const tracker = new WorkshopCargoTracker();
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, s.clockMs));
+    try {
+      advance(s, 100);
+      tracker.sync(s, 100, s.clockMs);
+      assert.equal(tracker.getParcels().length, 1);
+
+      // 收回 (4,1) 断路
+      delete s.workshop.layout['4,1'];
+      advance(s, 2_000); // 总计 2100ms
+      tracker.sync(s, 2_000, s.clockMs);
+      assert.equal(tracker.getParcels().length, 0, '断路后严禁在空格 (4,1) 上继续绘制货物');
+
+      // 复接 (4,1) 后若仍在途，立即按有效路径恢复显示
+      s.workshop.layout['4,1'] = { type: 'belt', dir: 0 };
+      tracker.sync(s, 16, s.clockMs + 16);
+      if (s.workshop.layout['2,1']?.inProgress && s.workshop.layout['2,1']?.targetPressId) {
+        assert.equal(tracker.getParcels().length, 1);
+        assert.ok(tracker.getParcels()[0]!.path.includes('4,1'));
+      }
+    } finally {
+      unsub();
+    }
+  }
+});
+
+// ---------- SD-7848347038 4.2：离开切回无已入库成品重播 + 切零产出档零残留 ----------
+
+test('SD-7848347038 4.2 甲板 15s+1.75s 返回不补播已入库成品，切零产出档零事件残留', () => {
+  // 复现 A：单批 2 料，在甲板隐藏 15s + 1.75s 后切回生产间 -> 已入库 12 发、无在制、0 补播成品动画
+  {
+    const s = setupBaseWorkshopState();
+    s.materials = 2;
+    s.money = 0;
+    for (const c of Object.values(s.workshop.layout)) {
+      if (c.type === 'press') c.autoBuyMaterials = false;
+    }
+
+    const tracker = new WorkshopCargoTracker();
+    let wallNow = 10_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, wallNow));
+    try {
+      // 模拟停留在甲板（期间不调用 tracker.sync），推进 15 游戏秒 + 1.75 秒
+      for (let i = 0; i < 150; i++) {
+        wallNow += 100;
+        advance(s, 100);
+      }
+      wallNow += 1_750;
+      advance(s, 1_750);
+      assert.equal(s.ammo.pistol1, 12, '单批 2 料应已入库 12 发');
+
+      // 切回生产间首帧同步：不得补播任何已入库成品动画
+      tracker.sync(s, 16, wallNow);
+      assert.equal(tracker.getParcels().length, 0, '从甲板返回生产间不得补播已入库成品动画');
+    } finally {
+      unsub();
+    }
+  }
+
+  // 复现 B：前档连续生产后切入 1 料 0 金 0 弹零产出档 -> 零残留成品绘制
+  {
+    const prevSave = setupBaseWorkshopState();
+    prevSave.materials = 40;
+    prevSave.money = 200;
+    const tracker = new WorkshopCargoTracker();
+    let wallNow = 50_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(prevSave.workshop, ev, wallNow));
+    try {
+      // 前档运行产生真实成品事件（刚刚完工，尚未超时）
+      advance(prevSave, 9_100);
+      assert.ok(prevSave.ammo.pistol1 >= 12);
+    } finally {
+      unsub();
+    }
+
+    // 切入零产出档（1 料 0 金 0 弹，无在制）
+    const zeroSave = setupBaseWorkshopState();
+    zeroSave.materials = 1;
+    zeroSave.money = 0;
+    zeroSave.ammo.pistol1 = 0;
+    for (const c of Object.values(zeroSave.workshop.layout)) {
+      if (c.type === 'press') {
+        c.autoBuyMaterials = false;
+        c.inProgress = false;
+        c.inputBuffer = 0;
+      }
+      if (c.type === 'loader') {
+        c.inProgress = false;
+        c.targetPressId = undefined;
+      }
+    }
+
+    for (let i = 0; i < 20; i++) {
+      advance(zeroSave, 100);
+      wallNow += 100;
+      tracker.sync(zeroSave, 100, wallNow);
+      assert.equal(tracker.getParcels().length, 0, '切入零产出档后不得残留任何前档成品或进料绘制');
+    }
+    assert.equal(zeroSave.ammo.pistol1, 0);
+  }
+});
+
+// ---------- SD-7848347038 4.3：全部 8 种弯道转向零偏离中心线 + 连续切线无突转 ----------
+
+test('SD-7848347038 4.3 八向弯道(N/S/E/W 全部 8 种转向)中心线偏离为 0 且切线角连续无 90° 突转', () => {
+  type DirNum = 0 | 1 | 2 | 3; // 0=E, 1=S, 2=W, 3=N
+  const DIRS: Record<DirNum, [number, number]> = {
+    0: [1, 0],
+    1: [0, 1],
+    2: [-1, 0],
+    3: [0, -1],
+  };
+  const turnPairs: Array<[string, DirNum, DirNum]> = [
+    ['N→E', 3, 0],
+    ['N→W', 3, 2],
+    ['S→E', 1, 0],
+    ['S→W', 1, 2],
+    ['E→N', 0, 3],
+    ['E→S', 0, 1],
+    ['W→N', 2, 3],
+    ['W→S', 2, 1],
+  ];
+
+  let globalMaxDev = 0;
+  let globalMaxStepDeg = 0;
+
+  const angleDiffDeg = (a: number, b: number): number => {
+    let d = Math.abs(a - b) % (Math.PI * 2);
+    if (d > Math.PI) d = Math.PI * 2 - d;
+    return (d * 180) / Math.PI;
+  };
+
+  for (const [label, inDir, outDir] of turnPairs) {
+    const [ix, iy] = DIRS[inDir];
+    const [ox, oy] = DIRS[outDir];
+    // 弯道格放在中心 (3,3)，构造 [loader -> straight1 -> bend(3,3) -> straight2 -> press]
+    const cx = 3;
+    const cy = 3;
+    const prev1 = `${cx - ix},${cy - iy}`;
+    const loader = `${cx - ix * 2},${cy - iy * 2}`;
+    const bend = `${cx},${cy}`;
+    const next1 = `${cx + ox},${cy + oy}`;
+    const press = `${cx + ox * 2},${cy + oy * 2}`;
+
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 8;
+    s.workshop.rows = 8;
+    s.workshop.layout = {
+      [loader]: { type: 'loader', dir: inDir, staff: 1 },
+      [prev1]: { type: 'belt', dir: inDir },
+      [bend]: { type: 'belt', dir: outDir },
+      [next1]: { type: 'belt', dir: outDir },
+      [press]: { type: 'press', dir: outDir, staff: 1, recipe: 'pistol1' },
+    };
+
+    const path = [loader, prev1, bend, next1, press];
+    const graph = buildBeltVisualGraph(s.workshop);
+    const chain = graph.chains.find((ch) => ch.cellIds.includes(bend));
+    assert.ok(chain, `${label} 应生成包含弯道格的履带链`);
+    const bendChainSeg = chain.segments.find((seg) => seg.cellId === bend && seg.kind === 'curve');
+    assert.ok(bendChainSeg, `${label} 弯道格在履带链中应为 curve 段`);
+
+    const pathGeom = buildCellPathSegments(path, s.workshop);
+    const bendPathSeg = pathGeom.segments.find((seg) => seg.cellId === bend && seg.kind === 'curve');
+    assert.ok(bendPathSeg, `${label} 货物路径在弯道格中应为 curve 段`);
+
+    // 预采样履带弯道中心线 240 点用于计算真实中心线偏离
+    const beltSamples = Array.from({ length: 241 }, (_, k) =>
+      sampleBeltChain(chain, bendChainSeg.sStart + (bendChainSeg.length * k) / 240),
+    );
+
+    // 在弯道段（含入弯前 10%、中点 50%、出弯后 10%）密集采样 200 步
+    const sFrom = Math.max(0, bendPathSeg.sStart - 12);
+    const sTo = Math.min(pathGeom.totalLength, bendPathSeg.sStart + bendPathSeg.length + 12);
+    let prevAng: number | null = null;
+
+    for (let k = 0; k <= 200; k++) {
+      const sPos = sFrom + ((sTo - sFrom) * k) / 200;
+      const prog = sPos / pathGeom.totalLength;
+      const pt = sampleCellPathPoint(path, prog, s.workshop)!;
+      assert.ok(pt);
+
+      if (prevAng !== null) {
+        const stepDeg = angleDiffDeg(pt.angle, prevAng);
+        if (stepDeg > globalMaxStepDeg) globalMaxStepDeg = stepDeg;
+        assert.ok(stepDeg < 3.0, `${label} 逐帧切线跳变过大: ${stepDeg.toFixed(3)}°`);
+      }
+      prevAng = pt.angle;
+
+      // 仅对落在弯道格弧长范围内的点计算到履带弯道中心线的最小距离
+      if (sPos >= bendPathSeg.sStart && sPos <= bendPathSeg.sStart + bendPathSeg.length) {
+        let minDist = Infinity;
+        for (const bs of beltSamples) {
+          const d = Math.hypot(pt.x - bs.x, pt.y - bs.y);
+          if (d < minDist) minDist = d;
+        }
+        if (minDist > globalMaxDev) globalMaxDev = minDist;
+        assert.ok(minDist < 0.5, `${label} 弯道中心线偏离过大: ${minDist.toFixed(4)}`);
+      }
+    }
+  }
+
+  assert.ok(globalMaxDev < 0.5, `八向最大中心线偏离=${globalMaxDev.toFixed(4)}`);
+  assert.ok(globalMaxStepDeg < 3.0, `八向最大逐帧角度变化=${globalMaxStepDeg.toFixed(3)}°`);
+});
+
+// ---------- SD-7848347038 第 7 项：3人3枪36发重访残骸 2s 刷新后研发标题/状态/正文/地图一致 ----------
+
+test('SD-7848347038 第 7 项 3人3枪36发派1人带12发在途与2s刷新后，灯塔/油轮报出征中(非缺材料)，归队恢复可派', () => {
+  const s = setupBaseWorkshopState();
+  s.workers = 3;
+  s.pistols = 3;
+  s.rifles = 0;
+  s.ammo.pistol1 = 36;
+  s.ammo.rifle1 = 0;
+
+  // 派 1 人带 12 发前往近海漂浮残骸（余 2 人、2 枪、24 发，远超单人 12 发需求）
+  const disp = dispatchExpedition(s, MAP_TILE_IDS.tutorialWreck, [{ weapon: 'pistol', ammo: 12 }]);
+  assert.equal(disp.ok, true);
+  assert.equal(s.ammo.pistol1, 24);
+
+  const checkInTransit = (st: GameState, tag: string, expectRemPattern: RegExp) => {
+    const readiness = evaluateMapDispatchReadiness(st);
+    assert.equal(readiness.ready, false, `${tag} 就绪态`);
+    assert.equal(readiness.reasonKind, 'expedition', `${tag} 禁派原因应为 expedition`);
+
+    const tree = evaluateResearchTree(st);
+    for (const nodeId of ['nav-lighthouse', 'nav-tanker'] as const) {
+      const node = tree.nodes.find((n) => n.id === nodeId)!;
+      assert.equal(node.state, 'busy', `${tag} ${nodeId} 状态应为 busy 而非 short`);
+      assert.equal(node.statusLabel, '出征中', `${tag} ${nodeId} 标题应为「出征中」而非「缺材料」`);
+      assert.match(node.costText, expectRemPattern, `${tag} ${nodeId} 正文应准确显示剩余归队时间`);
+      assert.equal(node.actionLabel, '查看出征进度 →');
+
+
+    }
+
+    const mapPv = previewExpedition(st, MAP_TILE_IDS.lighthouseOutpost, [{ weapon: 'pistol', ammo: 12 }]);
+    assert.equal(mapPv.canDispatch, false);
+    assert.match(mapPv.blockReason ?? '', /出征|进行中|归队/);
+  };
+
+  // 阶段 1：出发瞬间
+  checkInTransit(s, '出发瞬间', /剩余 10s/);
+
+  // 阶段 2：推进 2 秒后刷新重读
+  advance(s, 2_000);
+  const reloaded = deserialize(serialize(s))!;
+  checkInTransit(reloaded, '2s 刷新重读', /剩余 8s/);
+
+  // 阶段 3：推进 8.5 秒归队后恢复可派（余 24 发 >= 12 发）
+  advance(reloaded, 8_500);
+  assert.equal(reloaded.expedition, null);
+  const afterReturn = evaluateResearchTree(reloaded);
+  for (const nodeId of ['nav-lighthouse', 'nav-tanker'] as const) {
+    const node = afterReturn.nodes.find((n) => n.id === nodeId)!;
+    assert.equal(node.state, 'next');
+    assert.equal(node.statusLabel, '可派遣');
+    assert.equal(node.actionLabel, '去区域图攻占 →');
   }
 });

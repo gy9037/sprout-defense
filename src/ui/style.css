@@ -3082,6 +3082,10 @@ body {
   --c: #f4b35e;
 }
 
+.v17-tnode.busy {
+  --c: #72b8e8;
+}
+
 .v17-tnode + .v17-tnode::before {
   position: absolute;
   right: calc(50% + 52px);

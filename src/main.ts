@@ -540,6 +540,7 @@ function loadPreset(id: string): void {
   const p = findPreset(id);
   if (!p) return;
   state = p.make(Date.now());
+  wsCanvas.reset();
   kv.setItem(PRESET_KEY, id);
   ledger.length = 0;
   toast = '';
@@ -2862,6 +2863,7 @@ function onClick(b: HTMLButtonElement): void {
   switch (d.act) {
     case 'register':
       state = register(kv, Date.now(), saveKey());
+      wsCanvas.reset();
       state.workshop.active = true;
       syncWorkshopStaffToBaseLine(state);
       persist();
@@ -2897,6 +2899,8 @@ function onClick(b: HTMLButtonElement): void {
       kv.removeItem(saveKey());
       if (mode === 'test') kv.removeItem(PRESET_KEY);
       state = null;
+  wsCanvas.reset();
+      wsCanvas.reset();
       battleSettlement = null;
       ledger.length = 0;
       tab = 'workshop';
@@ -2931,6 +2935,8 @@ function onClick(b: HTMLButtonElement): void {
       const loaded = loadAndSync(kv, Date.now(), saveKey());
       if (loaded) {
         state = loaded.state;
+      wsCanvas.reset();
+        wsCanvas.reset();
         offlineReport = loaded.report;
         record(loaded.report, { silentToast: true });
       }

@@ -428,12 +428,28 @@ export class WorkshopCanvasController {
   private lastTs = 0;
   private flashes = new Map<string, number>();
   private cargo = new WorkshopCargoTracker();
+  private lastStateRef: GameState | null = null;
   private getState: () => GameState | null;
   private isVisible: () => boolean;
 
   constructor(opts: { getState: () => GameState | null; isVisible: () => boolean }) {
     this.getState = opts.getState;
     this.isVisible = opts.isVisible;
+  }
+
+  /** 切档/读档/重置时彻底清空在途货物、已入库成品动画与分流灯残留 */
+  reset(): void {
+    this.cargo.reset(null);
+    this.flashes.clear();
+    this.lastStateRef = null;
+  }
+
+  private ensureStateBound(s: GameState): void {
+    if (this.lastStateRef !== null && this.lastStateRef !== s) {
+      this.cargo.reset(s);
+      this.flashes.clear();
+    }
+    this.lastStateRef = s;
   }
 
   /** 读取当前真实在途货物列表（供调试与测试校验） */
@@ -445,13 +461,15 @@ export class WorkshopCanvasController {
   onFlowEvent(ev: WorkshopFlowEvent): void {
     const s = this.getState();
     if (!s) return;
-    this.cargo.onFlowEvent(s.workshop, ev);
+    this.ensureStateBound(s);
+    const now = performance.now();
+    this.cargo.onFlowEvent(s.workshop, ev, now);
     if (!ev.toId || (ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
     const path = findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
     if (!path) return;
     const passes = extractSplitterPassesOnPath(s.workshop, path);
     if (passes.length === 0) return;
-    const until = performance.now() + 480;
+    const until = now + 480;
     for (const p of passes) {
       this.flashes.set(`${p.splitterId}:${p.outDir as Dir}`, until);
     }
@@ -557,17 +575,18 @@ export class WorkshopCanvasController {
       drawMachineShadow(c, ((cx ?? 0) + 0.5) * TILE_UNIT, ((cy ?? 0) + 0.5) * TILE_UNIT);
     }
 
-    // 同步真实在途货物（严禁空带周期性虚构假货）
-    this.cargo.sync(s, dt * 1000);
+    // 检测切档并同步真实在途货物（每帧重算有效路径 + 按时钟/墙钟即时过期，严禁假货与补播）
+    this.ensureStateBound(s);
+    this.cargo.sync(s, dt * 1000, now);
 
     // 2. 连续履带链（含直段、90° 缓和弯道、连续反弯与短接头；仅画履带本体，不画假货）
     for (const chain of graph.chains) {
       drawBeltChain(c, chain, this.travel);
     }
 
-    // 2.5 真实事件驱动货物（进料段仅画真实分配在途批次，出料段仅画真实完工产弹批次）
+    // 2.5 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
     for (const parcel of this.cargo.getParcels()) {
-      const pt = sampleCellPathPoint(parcel.path, parcel.progress);
+      const pt = sampleCellPathPoint(parcel.path, parcel.progress, ws);
       if (!pt) continue;
       c.save();
       c.translate(pt.x, pt.y);

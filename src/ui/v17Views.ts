@@ -624,6 +624,7 @@ const STATE_LABEL: Record<ResearchStateKind, string> = {
   good: '已研发',
   next: '可研发',
   short: '缺材料',
+  busy: '出征中',
   lock: '前置未开',
 };
 
@@ -631,12 +632,14 @@ const STATE_COLOR: Record<ResearchStateKind, string> = {
   good: '#85d3aa',
   next: '#7acbff',
   short: '#f4b35e',
+  busy: '#72b8e8',
   lock: '#71808b',
 };
 
 function researchSeal(state: ResearchStateKind): string {
   if (state === 'good') return '✓';
   if (state === 'next') return '★';
+  if (state === 'busy') return '↻';
   if (state === 'short') return '!';
   return '×';
 }
@@ -684,7 +687,8 @@ export function v17ResearchView(
           .map((n) => {
             const col = n.index % 4;
             const row = Math.floor(n.index / 4);
-            return `<button class="v17-tnode ${n.state}${n.index === cur.index ? ' selected' : ''}" data-tech-idx="${n.index}" aria-pressed="${n.index === cur.index}">
+            const nLabel = n.statusLabel ?? STATE_LABEL[n.state];
+            return `<button class="v17-tnode ${n.state}${n.index === cur.index ? ' selected' : ''}" data-tech-idx="${n.index}" data-state="${n.state}" title="${esc(`${n.name} · ${nLabel}`)}" aria-pressed="${n.index === cur.index}">
               <span class="v17-ring">
                 <span class="v17-art" style="background-image:url('${SCENE_BGS.researchAtlas}');--x:${(col * 33.3333).toFixed(4)}%;--y:${(row * 50).toFixed(2)}%"></span>
                 <span class="v17-seal" aria-hidden="true">${researchSeal(n.state)}</span>
@@ -720,7 +724,7 @@ export function v17ResearchView(
 
       <aside class="v17-spec" data-k="research-spec" style="--c:${STATE_COLOR[cur.state]}">
         <div class="v17-spec-top">
-          <b>${STATE_LABEL[cur.state]}</b>
+          <b>${esc(cur.statusLabel ?? STATE_LABEL[cur.state])}</b>
           <small>NODE ${String(cur.index + 1).padStart(2, '0')} / 12</small>
         </div>
         <h3>${esc(cur.name)}</h3>
@@ -743,7 +747,8 @@ export function v17ResearchView(
     <div class="v17-tech-legend">
       <span><i class="v17-dot" style="background:#85d3aa"></i>已研发</span>
       <span><i class="v17-dot" style="background:#7acbff"></i>可研发</span>
-      <span><i class="v17-dot" style="background:#f4b35e"></i>缺材料</span>
+      <span><i class="v17-dot" style="background:#f4b35e"></i>缺材料/缺弹</span>
+      <span><i class="v17-dot" style="background:#72b8e8"></i>出征中</span>
       <span><i class="v17-dot" style="background:#71808b"></i>前置未开</span>
     </div>
   </section>`;
