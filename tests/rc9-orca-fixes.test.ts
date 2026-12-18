@@ -12,6 +12,8 @@ import {
   PRESS_BUFFER_CAP,
   getWorkshopStaffSnapshot,
   adjustMachineStaff,
+  placeWorkshopCell,
+  removeWorkshopCell,
   setPressAutomation,
   subscribeWorkshopFlowEvents,
   type WorkshopFlowEvent,
@@ -748,19 +750,44 @@ test('SD-7848347038 4.1 同目标在途改向立刻切走绕路、断路隐藏�
       tracker.sync(s, 100, s.clockMs);
       assert.equal(tracker.getParcels().length, 1);
 
-      // 收回 (4,1) 断路
-      delete s.workshop.layout['4,1'];
+      // 100ms 时使用真实操作收回 (4,1) 断路
+      assert.equal(s.workshop.layout['2,1']?.inProgress, true);
+      assert.equal(s.workshop.layout['2,1']?.targetPressId, '5,1');
+      assert.equal(removeWorkshopCell(s, '4,1').ok, true);
       advance(s, 2_000); // 总计 2100ms
       tracker.sync(s, 2_000, s.clockMs);
-      assert.equal(tracker.getParcels().length, 0, '断路后严禁在空格 (4,1) 上继续绘制货物');
+      assert.equal(tracker.getParcels().length, 0, '断路后 2100ms 严禁在空格 (4,1) 上继续绘制货物');
 
-      // 复接 (4,1) 后若仍在途，立即按有效路径恢复显示
-      s.workshop.layout['4,1'] = { type: 'belt', dir: 0 };
-      tracker.sync(s, 16, s.clockMs + 16);
-      if (s.workshop.layout['2,1']?.inProgress && s.workshop.layout['2,1']?.targetPressId) {
-        assert.equal(tracker.getParcels().length, 1);
-        assert.ok(tracker.getParcels()[0]!.path.includes('4,1'));
-      }
+      // 2100ms 使用真实操作复接 (4,1) 并推进 100ms（至 2200ms）：硬断言立即回填目标与恢复可见货物
+      assert.equal(placeWorkshopCell(s, '4,1', 'belt', 0).ok, true);
+      advance(s, 100); // 2200ms
+      tracker.sync(s, 100, s.clockMs);
+      const loader2200 = s.workshop.layout['2,1']!;
+      assert.equal(loader2200.inProgress, true, '复接后 2200ms 装料台仍在途');
+      assert.equal(loader2200.targetPressId, '5,1', '复接后必须立即回填 targetPressId=5,1');
+      const feed2200 = tracker.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(feed2200.length, 1, '复接后进料段必须恢复显示 1 件在途货物');
+      assert.deepEqual(feed2200[0]!.path, ['2,1', '3,1', '4,1', '5,1']);
+      const pt2200 = sampleCellPathPoint(feed2200[0]!.path, feed2200[0]!.progress, s.workshop);
+      assert.ok(pt2200 !== null);
+
+      // 同一时刻重读档：路径、进度与采样点完全一致
+      const reloadedB = deserialize(serialize(s))!;
+      const reloadTrackerB = new WorkshopCargoTracker();
+      reloadTrackerB.sync(reloadedB, 0, reloadedB.clockMs);
+      const feedReloadB = reloadTrackerB.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(feedReloadB.length, 1);
+      assert.deepEqual(feedReloadB[0]!.path, feed2200[0]!.path);
+      assert.equal(feedReloadB[0]!.progress, feed2200[0]!.progress);
+      assert.deepEqual(
+        sampleCellPathPoint(feedReloadB[0]!.path, feedReloadB[0]!.progress, reloadedB.workshop),
+        pt2200,
+      );
+
+      // 继续推进至完工：最终严格单次入仓 12 发
+      const ammoBeforeB = s.ammo.pistol1;
+      advance(s, 10_000);
+      assert.equal(s.ammo.pistol1 - ammoBeforeB, 12, '拆带复接后最终须严格单次入仓 12 发');
     } finally {
       unsub();
     }

@@ -1256,7 +1256,12 @@ function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot)
   }
 }
 
-/** 若装料台在途目标加工台已被撤人或换配方不可接收，立即改派给可用邻台或释放无效预留 */
+/**
+ * 校验并回填所有在途装料台的目标加工台：
+ * - 若原目标被撤人、换配方或断路不可达，尝试改派给可用邻台或释放无效预留；
+ * - 若此前因断路/满载清空了 targetPressId，一旦复接并存在可接收下游加工台，立即回填 targetPressId，
+ *   保证在途货物恢复沿有效路径显示且与最终 deliver 目标完全一致（无重复扣料、无双次入仓）。
+ */
 function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnapshot): void {
   const runningPressSet = new Set(snap.runningPressIds);
   const loaderIds = Object.keys(s.workshop.layout)
@@ -1264,18 +1269,22 @@ function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnaps
     .sort();
   for (const lid of loaderIds) {
     const cell = s.workshop.layout[lid]!;
-    if (!cell.inProgress || !cell.targetPressId) continue;
+    if (!cell.inProgress) continue;
     const rec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
-    const curTarget = s.workshop.layout[cell.targetPressId];
-    const stillValid =
-      runningPressSet.has(cell.targetPressId) &&
-      curTarget &&
-      curTarget.type === 'press' &&
-      (curTarget.recipe ?? 'pistol1') === rec;
+    const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
+    const curTarget = cell.targetPressId ? s.workshop.layout[cell.targetPressId] : undefined;
+    const stillValid = Boolean(
+      cell.targetPressId &&
+        reachable.includes(cell.targetPressId) &&
+        runningPressSet.has(cell.targetPressId) &&
+        curTarget &&
+        curTarget.type === 'press' &&
+        (curTarget.recipe ?? 'pistol1') === rec,
+    );
     if (stillValid) continue;
 
-    // 尝试改派给沿输送带可达、在岗且配方匹配、未满预留上限的邻台
-    const candidates = (snap.diagnosis.loaderToPresses[lid] ?? []).filter((pid) => {
+    // 尝试改派或回填沿输送带可达、在岗且配方匹配、未满预留上限的目标加工台
+    const candidates = reachable.filter((pid) => {
       if (!runningPressSet.has(pid)) return false;
       const pc = s.workshop.layout[pid];
       if (!pc || pc.type !== 'press' || (pc.recipe ?? 'pistol1') !== rec) return false;
@@ -1568,6 +1577,7 @@ export function placeWorkshopCell(
 
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
+  reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
   return { ok: true, message: `${WORKSHOP_TILE_META[type].name}已部署` };
 }
 
@@ -1582,6 +1592,7 @@ export function rotateWorkshopCell(s: GameState, id: string, dir?: Dir): Worksho
   cell.dir = nextDir;
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
+  reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
   return { ok: true, message: `${WORKSHOP_TILE_META[cell.type].name}出料口已转向${DIR_NAMES[nextDir]}` };
 }
 
@@ -1594,6 +1605,7 @@ export function removeWorkshopCell(s: GameState, id: string): WorkshopOpResult {
   delete ws.layout[id];
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
+  reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
   return { ok: true, message: `${WORKSHOP_TILE_META[cell.type].name}已收回` };
 }
 
