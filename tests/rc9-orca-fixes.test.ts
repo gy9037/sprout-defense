@@ -14,6 +14,7 @@ import {
   adjustMachineStaff,
   placeWorkshopCell,
   removeWorkshopCell,
+  rotateWorkshopCell,
   setPressAutomation,
   subscribeWorkshopFlowEvents,
   type WorkshopFlowEvent,
@@ -1028,5 +1029,392 @@ test('SD-7848347038 第 7 项 3人3枪36发派1人带12发在途与2s刷新后�
     assert.equal(node.state, 'next');
     assert.equal(node.statusLabel, '可派遣');
     assert.equal(node.actionLabel, '去区域图攻占 →');
+  }
+});
+
+// ---------- SD-7861220843 ①②③：汇流格全入口轨道、建造覆盖复接 0ms 恢复、单步 5000ms 快进成品绘制 ----------
+
+test('SD-7861220843 ① 汇流格所有实际入口均生成可见轨道，增删邻带前后原料与成品零偏离、零切线差', () => {
+  const angleDiffDeg = (a: number, b: number): number => {
+    let d = Math.abs(a - b) % (Math.PI * 2);
+    if (d > Math.PI) d = Math.PI * 2 - d;
+    return (d * 180) / Math.PI;
+  };
+
+  const measureCellAlignment = (
+    ws: GameState['workshop'],
+    path: readonly string[],
+    mergeCellId: string,
+  ): { maxDist: number; maxDeg: number } => {
+    const graph = buildBeltVisualGraph(ws);
+    const cellBeltSamples: Array<{ x: number; y: number; angle: number }> = [];
+    for (const ch of graph.chains) {
+      for (const seg of ch.segments) {
+        if (seg.cellId !== mergeCellId) continue;
+        for (let k = 0; k <= 240; k++) {
+          cellBeltSamples.push(sampleBeltChain(ch, seg.sStart + (seg.length * k) / 240));
+        }
+      }
+    }
+    assert.ok(cellBeltSamples.length > 0, `汇流格 ${mergeCellId} 必须有可见轨道采样点`);
+
+    const geom = buildCellPathSegments(path, ws);
+    const pathSeg = geom.segments.find((seg) => seg.cellId === mergeCellId)!;
+    assert.ok(pathSeg, `路径应包含汇流格 ${mergeCellId}`);
+
+    let maxDist = 0;
+    let maxDeg = 0;
+    for (let k = 0; k <= 120; k++) {
+      const sPos = pathSeg.sStart + (pathSeg.length * k) / 120;
+      const pt = sampleCellPathPoint(path, sPos / geom.totalLength, ws)!;
+      assert.ok(pt);
+      let bestDist = Infinity;
+      let bestDeg = Infinity;
+      for (const bs of cellBeltSamples) {
+        const dist = Math.hypot(pt.x - bs.x, pt.y - bs.y);
+        const deg = angleDiffDeg(pt.angle, bs.angle);
+        if (dist < bestDist - 1e-6 || (Math.abs(dist - bestDist) <= 1e-6 && deg < bestDeg)) {
+          bestDist = dist;
+          bestDeg = deg;
+        }
+      }
+      if (bestDist > maxDist) maxDist = bestDist;
+      if (bestDeg > maxDeg) maxDeg = bestDeg;
+    }
+    return { maxDist, maxDeg };
+  };
+
+  // 复现 A：8×4 舱，2 料 0 金，(2,1) 经 (3,1) 向南送到 (3,2)；1500ms 时给 (3,0) 加向南空带
+  {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 8;
+    s.workshop.rows = 4;
+    s.workers = 2;
+    s.materials = 2;
+    s.money = 0;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1 },
+      '3,1': { type: 'belt', dir: 1 },
+      '3,2': { type: 'press', dir: 1, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      '3,3': { type: 'belt', dir: 0 },
+      '4,3': { type: 'bin', dir: 0 },
+    };
+
+    const tracker = new WorkshopCargoTracker();
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, s.clockMs));
+    try {
+      advance(s, 1_500);
+      tracker.sync(s, 1_500, s.clockMs);
+      const beforeAdd = tracker.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(beforeAdd.length, 1);
+      const mBefore = measureCellAlignment(s.workshop, beforeAdd[0]!.path, '3,1');
+      assert.ok(mBefore.maxDist < 0.05, `加带前偏离过大: ${mBefore.maxDist}`);
+      assert.ok(mBefore.maxDeg < 0.5, `加带前切线差过大: ${mBefore.maxDeg}`);
+
+      // 1500ms 时给 (3,0) 加一段向南空带，(3,1) 变为北+西双入南出汇流格
+      assert.equal(placeWorkshopCell(s, '3,0', 'belt', 1).ok, true);
+      tracker.sync(s, 0, s.clockMs);
+      const afterAdd = tracker.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(afterAdd.length, 1);
+
+      const gAfter = buildBeltVisualGraph(s.workshop);
+      const segs31 = gAfter.chains.flatMap((ch) => ch.segments.filter((seg) => seg.cellId === '3,1'));
+      assert.ok(segs31.some((seg) => seg.kind === 'straight'), '(3,1) 汇流格应保留南北直带');
+      assert.ok(segs31.some((seg) => seg.kind === 'curve'), '(3,1) 汇流格必须同时生成西入南出弯道支轨');
+
+      const mAfter = measureCellAlignment(s.workshop, afterAdd[0]!.path, '3,1');
+      assert.ok(mAfter.maxDist < 0.05, `加带后西入南出偏离应趋近 0，实测 ${mAfter.maxDist}`);
+      assert.ok(mAfter.maxDeg < 0.5, `加带后西入南出切线差应趋近 0°，实测 ${mAfter.maxDeg}`);
+
+      // 同刻重读校验
+      const reloaded = deserialize(serialize(s))!;
+      const rTracker = new WorkshopCargoTracker();
+      rTracker.sync(reloaded, 0, reloaded.clockMs);
+      const rFeed = rTracker.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(rFeed.length, 1);
+      const mReload = measureCellAlignment(reloaded.workshop, rFeed[0]!.path, '3,1');
+      assert.ok(mReload.maxDist < 0.05);
+      assert.ok(mReload.maxDeg < 0.5);
+
+      // 删除 (3,0) 后保持连续，最终单次入仓 12 发
+      assert.equal(removeWorkshopCell(s, '3,0').ok, true);
+      const mRemoved = measureCellAlignment(s.workshop, afterAdd[0]!.path, '3,1');
+      assert.ok(mRemoved.maxDist < 0.05);
+      assert.ok(mRemoved.maxDeg < 0.5);
+
+      const ammo0 = s.ammo.pistol1;
+      advance(s, 10_000);
+      assert.equal(s.ammo.pistol1 - ammo0, 12, '复现 A 单批须严格入仓 12 发');
+    } finally {
+      unsub();
+    }
+  }
+
+  // 复现 B：三出口共用收货箱、只派上台 (5,0)，成品经 (6,0) 进入 (6,1) 再向东
+  {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 10;
+    s.workshop.rows = 5;
+    s.workers = 4;
+    s.materials = 2;
+    s.money = 0;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1 },
+      '3,1': { type: 'splitter', dir: 0 },
+      // 上路
+      '3,0': { type: 'belt', dir: 0 },
+      '4,0': { type: 'belt', dir: 0 },
+      '5,0': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      '6,0': { type: 'belt', dir: 1 },
+      // 中路
+      '4,1': { type: 'belt', dir: 0 },
+      '5,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      // 下路
+      '3,2': { type: 'belt', dir: 0 },
+      '4,2': { type: 'belt', dir: 0 },
+      '5,2': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      '6,2': { type: 'belt', dir: 3 },
+      // 汇流格 (6,1) 东西直带 + 北入东出 + 南入东出 -> 共用收货箱 (7,1)
+      '6,1': { type: 'belt', dir: 0 },
+      '7,1': { type: 'bin', dir: 0 },
+    };
+
+    const tracker = new WorkshopCargoTracker();
+    const wallNow = 50_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, wallNow));
+    try {
+      const ammo0 = s.ammo.pistol1;
+      // 3000ms 装料送到上台 (5,0)，再 6000ms 完工产出（总 9000ms）
+      advance(s, 9_000);
+      tracker.sync(s, 16, wallNow + 16);
+      assert.equal(s.ammo.pistol1 - ammo0, 12, '复现 B 单批须严格入仓 12 发');
+      const outParcels = tracker.getParcels().filter((p) => p.kind === 'rounds');
+      assert.equal(outParcels.length, 1, '上台完工后应产生 1 份成品动画');
+      assert.deepEqual(outParcels[0]!.path, ['5,0', '6,0', '6,1', '7,1']);
+
+      const g = buildBeltVisualGraph(s.workshop);
+      const segs61 = g.chains.flatMap((ch) => ch.segments.filter((seg) => seg.cellId === '6,1'));
+      assert.equal(segs61.length, 3, '(6,1) 三入一出会流格应生成 1 条直带 + 2 条侧向弯道支轨');
+
+      const mOut = measureCellAlignment(s.workshop, outParcels[0]!.path, '6,1');
+      assert.ok(mOut.maxDist < 0.05, `复现 B 北入东出成品偏离应趋近 0，实测 ${mOut.maxDist}`);
+      assert.ok(mOut.maxDeg < 0.5, `复现 B 北入东出成品切线差应趋近 0°，实测 ${mOut.maxDeg}`);
+    } finally {
+      unsub();
+    }
+  }
+});
+
+test('SD-7861220843 ② 建造工具覆盖已有带改向复接与右击旋回、拆放一致：0ms 推进当刻恢复目标与原料', () => {
+  const makeDisconnectedAt1500 = (): GameState => {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 10;
+    s.workshop.rows = 5;
+    s.workers = 2;
+    s.materials = 2;
+    s.money = 0;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1 },
+      '3,1': { type: 'belt', dir: 0 },
+      '4,1': { type: 'belt', dir: 0 },
+      '5,1': { type: 'belt', dir: 0 },
+      '6,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false },
+      '7,1': { type: 'belt', dir: 0 },
+      '8,1': { type: 'bin', dir: 0 },
+    };
+    advance(s, 1_500);
+    assert.equal(s.workshop.layout['2,1']?.inProgress, true);
+    assert.equal(s.workshop.layout['2,1']?.progressMs, 1_500);
+    assert.equal(s.workshop.layout['2,1']?.targetPressId, '6,1');
+    // 右击 (4,1) 转向南断路
+    assert.equal(rotateWorkshopCell(s, '4,1', 1).ok, true);
+    assert.equal(s.workshop.layout['2,1']?.targetPressId, undefined);
+    return s;
+  };
+
+  const modes: Array<{ name: string; reconnect: (s: GameState) => void }> = [
+    {
+      name: '建造工具向东覆盖已有带',
+      reconnect: (s) => assert.equal(placeWorkshopCell(s, '4,1', 'belt', 0).ok, true),
+    },
+    {
+      name: '右击旋回向东',
+      reconnect: (s) => assert.equal(rotateWorkshopCell(s, '4,1', 0).ok, true),
+    },
+    {
+      name: '拆除再放向东带',
+      reconnect: (s) => {
+        assert.equal(removeWorkshopCell(s, '4,1').ok, true);
+        assert.equal(placeWorkshopCell(s, '4,1', 'belt', 0).ok, true);
+      },
+    },
+  ];
+
+  for (const mode of modes) {
+    const s = makeDisconnectedAt1500();
+    const tracker = new WorkshopCargoTracker();
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, s.clockMs));
+    try {
+      tracker.sync(s, 0, s.clockMs);
+      assert.equal(tracker.getParcels().length, 0, `${mode.name}: 断路时应为 0 件货物`);
+
+      // 执行复接操作，0ms 推进（暂停态）即须立即恢复
+      mode.reconnect(s);
+      const loader = s.workshop.layout['2,1']!;
+      assert.equal(loader.inProgress, true, `${mode.name}: 0ms 装料台应保持在途`);
+      assert.equal(loader.progressMs, 1_500, `${mode.name}: 0ms 应保留 1500ms 原进度`);
+      assert.equal(loader.targetPressId, '6,1', `${mode.name}: 0ms 必须立即恢复 targetPressId=6,1`);
+
+      tracker.sync(s, 0, s.clockMs);
+      const feed = tracker.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(feed.length, 1, `${mode.name}: 0ms 推进即须恢复可见原料`);
+      assert.deepEqual(feed[0]!.path, ['2,1', '3,1', '4,1', '5,1', '6,1']);
+      assert.equal(feed[0]!.progress, 0.5);
+
+      // 同刻重读完全一致
+      const reloaded = deserialize(serialize(s))!;
+      assert.equal(reloaded.workshop.layout['2,1']?.targetPressId, '6,1');
+      assert.equal(reloaded.workshop.layout['2,1']?.progressMs, 1_500);
+      const rTracker = new WorkshopCargoTracker();
+      rTracker.sync(reloaded, 0, reloaded.clockMs);
+      const rFeed = rTracker.getParcels().filter((p) => p.kind === 'ingot');
+      assert.equal(rFeed.length, 1);
+      assert.deepEqual(rFeed[0]!.path, feed[0]!.path);
+      assert.equal(rFeed[0]!.progress, feed[0]!.progress);
+
+      // 推进至完工：单次入仓 12 发，库存守恒
+      const ammo0 = s.ammo.pistol1;
+      advance(s, 10_000);
+      assert.equal(s.ammo.pistol1 - ammo0, 12, `${mode.name}: 最终须严格单次入仓 12 发`);
+    } finally {
+      unsub();
+    }
+  }
+});
+
+test('SD-7861220843 ③ 单步 5000ms / 快进 5 秒恰在 34000ms 完工时正常绘制刚完成成品，且离屏超时仍 0 补播', () => {
+  const make29000Save = (): GameState => {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 10;
+    s.workshop.rows = 5;
+    s.workers = 2;
+    s.materials = 0;
+    s.money = 0;
+    s.clockMs = 29_000;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
+      '3,1': { type: 'belt', dir: 0 },
+      '4,1': { type: 'belt', dir: 0 },
+      '5,0': {
+        type: 'press',
+        dir: 0,
+        recipe: 'pistol1',
+        staff: 1,
+        inputBuffer: 0,
+        inProgress: true,
+        inProgressRecipe: 'pistol1',
+        progressMs: 1_000, // 6000ms 批耗时，恰剩 5000ms 完工
+        autoBuyMaterials: false,
+      },
+      '3,0': { type: 'belt', dir: 0 },
+      '4,0': { type: 'belt', dir: 0 },
+      '2,0': { type: 'belt', dir: 0 },
+      '6,0': { type: 'belt', dir: 1 },
+      '6,1': { type: 'belt', dir: 0 },
+      '7,1': { type: 'bin', dir: 0 },
+    };
+    // 用分流器连到上台 (5,0) 确保连通
+    s.workshop.layout['3,1'] = { type: 'splitter', dir: 0 };
+    delete s.workshop.layout['2,0'];
+    delete s.workshop.layout['4,1'];
+    return s;
+  };
+
+  // 路径 1：单步 advance(s, 5000)（即生产间点击「快进 5 秒」data-act="ff" data-ms="5000"）
+  {
+    const s = make29000Save();
+    const tracker = new WorkshopCargoTracker();
+    const producedEvents: WorkshopFlowEvent[] = [];
+    const wallNow = 100_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => {
+      if (ev.kind === 'produce') producedEvents.push(ev);
+      tracker.onFlowEvent(s.workshop, ev, wallNow);
+    });
+    try {
+      const ammo0 = s.ammo.pistol1;
+      advance(s, 5_000);
+      assert.equal(s.clockMs, 34_000);
+      assert.equal(s.ammo.pistol1 - ammo0, 12, '单步 5000ms 仅完工一次入仓 12 发');
+      assert.equal(producedEvents.length, 1);
+      assert.equal(producedEvents[0]!.atClockMs, 34_000, 'produce 事件须记录真实完工时刻 atClockMs=34000');
+      assert.equal(producedEvents[0]!.clockMs, 34_000);
+
+      // 留在生产间首帧（dt=0，对应 renderNow）与下一帧（dt=16）均须绘制该成品
+      tracker.sync(s, 0, wallNow);
+      const out0 = tracker.getParcels().filter((p) => p.kind === 'rounds');
+      assert.equal(out0.length, 1, '快进 5 秒刚完工时必须在生产间正常绘制成品动画');
+      assert.ok(sampleCellPathPoint(out0[0]!.path, out0[0]!.progress, s.workshop) !== null);
+
+      tracker.sync(s, 16, wallNow + 16);
+      const out1 = tracker.getParcels().filter((p) => p.kind === 'rounds');
+      assert.equal(out1.length, 1);
+      assert.ok(out1[0]!.progress > 0 && out1[0]!.progress < 1);
+    } finally {
+      unsub();
+    }
+  }
+
+  // 路径 2：对照 4900ms + 100ms 分步推进，同样仅完工 1 次且正常绘制
+  {
+    const s = make29000Save();
+    const tracker = new WorkshopCargoTracker();
+    let wallNow = 200_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, wallNow));
+    try {
+      const ammo0 = s.ammo.pistol1;
+      advance(s, 4_900);
+      wallNow += 4_900;
+      tracker.sync(s, 16, wallNow);
+      assert.equal(s.ammo.pistol1 - ammo0, 0);
+      assert.equal(tracker.getParcels().filter((p) => p.kind === 'rounds').length, 0);
+
+      advance(s, 100);
+      wallNow += 100;
+      tracker.sync(s, 16, wallNow);
+      assert.equal(s.clockMs, 34_000);
+      assert.equal(s.ammo.pistol1 - ammo0, 12);
+      assert.equal(tracker.getParcels().filter((p) => p.kind === 'rounds').length, 1);
+    } finally {
+      unsub();
+    }
+  }
+
+  // 路径 3：若完工后继续离屏推进 >= 1200ms，已过期成品仍绝对不补播
+  {
+    const s = make29000Save();
+    const tracker = new WorkshopCargoTracker();
+    const wallNow = 300_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, wallNow));
+    try {
+      advance(s, 5_000); // 34000ms 完工
+      advance(s, 1_750); // 35750ms（超过 1200ms 动画窗口）
+      tracker.sync(s, 16, wallNow + 1_750);
+      assert.equal(s.ammo.pistol1, 12);
+      assert.equal(tracker.getParcels().filter((p) => p.kind === 'rounds').length, 0, '超时成品不得补播');
+    } finally {
+      unsub();
+    }
   }
 });

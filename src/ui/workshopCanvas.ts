@@ -579,9 +579,12 @@ export class WorkshopCanvasController {
     this.ensureStateBound(s);
     this.cargo.sync(s, dt * 1000, now);
 
-    // 2. 连续履带链（含直段、90° 缓和弯道、连续反弯与短接头；仅画履带本体，不画假货）
+    // 2. 连续履带链与汇流支轨（停滞支路先绘，活动支路压覆其上；仅画履带本体，不画假货）
     for (const chain of graph.chains) {
-      drawBeltChain(c, chain, this.travel);
+      if (chain.halted) drawBeltChain(c, chain, this.travel);
+    }
+    for (const chain of graph.chains) {
+      if (!chain.halted) drawBeltChain(c, chain, this.travel);
     }
 
     // 2.5 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）

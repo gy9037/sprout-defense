@@ -37,6 +37,8 @@ export interface WorkshopFlowEvent {
   recipe: RecipeId;
   reassigned?: boolean;
   clockMs: number;
+  /** 事件实际发生/完工时的真实游戏时刻（毫秒），避免单步大 dt 推进时误用推进前时钟 */
+  atClockMs?: number;
 }
 
 type WorkshopFlowListener = (ev: WorkshopFlowEvent) => void;
@@ -1073,6 +1075,7 @@ function tryDeliverFromLoader(
   recipe: RecipeId,
   preferredPressId: string | undefined,
   snap: WorkshopStaffSnapshot,
+  eventClockMs?: number,
 ): boolean {
   const runningPressSet = new Set(snap.runningPressIds);
   const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
@@ -1107,13 +1110,15 @@ function tryDeliverFromLoader(
   if (!chosenId) return false;
   const target = s.workshop.layout[chosenId]!;
   target.inputBuffer = Math.min(PRESS_BUFFER_CAP, Math.max(0, Math.floor(target.inputBuffer ?? 0)) + 1);
+  const atClockMs = eventClockMs ?? s.clockMs;
   emitWorkshopFlowEvent({
     kind: 'deliver',
     fromId: lid,
     toId: chosenId,
     recipe,
     reassigned: Boolean(preferredPressId && preferredPressId !== chosenId),
-    clockMs: s.clockMs,
+    clockMs: atClockMs,
+    atClockMs,
   });
   return true;
 }
@@ -1214,6 +1219,7 @@ function tryStartLoaderBatch(
       toId: pid,
       recipe: rec,
       clockMs: s.clockMs,
+      atClockMs: s.clockMs,
     });
     return true;
   }
@@ -1311,6 +1317,7 @@ function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnaps
         recipe: rec,
         reassigned: true,
         clockMs: s.clockMs,
+        atClockMs: s.clockMs,
       });
     } else {
       cell.targetPressId = undefined;
@@ -1353,12 +1360,14 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
     const target = loaderTargetMs(snap.loaderStaff[lid] ?? 1);
     cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
+      const overshoot = Math.max(0, cell.progressMs - target);
+      const atClockMs = s.clockMs + Math.max(0, dt - overshoot);
       const rec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
       const pref = cell.targetPressId;
       cell.inProgress = false;
       cell.progressMs = 0;
       cell.inProgressRecipe = undefined;
-      if (tryDeliverFromLoader(s, lid, rec, pref, snap)) {
+      if (tryDeliverFromLoader(s, lid, rec, pref, snap, atClockMs)) {
         cell.pendingDeliveryRecipe = null;
         cell.targetPressId = undefined;
       } else if (
@@ -1381,6 +1390,8 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
+      const overshoot = Math.max(0, cell.progressMs - target);
+      const atClockMs = s.clockMs + Math.max(0, dt - overshoot);
       const r = RECIPES[recipe];
       cell.inProgress = false;
       cell.progressMs = 0;
@@ -1395,7 +1406,8 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
         kind: 'produce',
         fromId: id,
         recipe,
-        clockMs: s.clockMs,
+        clockMs: atClockMs,
+        atClockMs,
       });
       if (!s.flags.firstAmmoTaskPaid) {
         s.flags.firstAmmoTaskPaid = true;
@@ -1506,6 +1518,7 @@ export function placeWorkshopCell(
     existing.dir = dir;
     ws.active = true;
     syncWorkshopStaffToBaseLine(s);
+    reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
     return { ok: true, message: `输送带已转向${DIR_NAMES[dir]}` };
   }
 

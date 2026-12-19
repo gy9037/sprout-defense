@@ -247,6 +247,71 @@ function incomingFeederDirs(ws: WorkshopGridState, id: string): Dir[] {
   return res;
 }
 
+/** 构造单格输送带（直行或 90° 缓和弯道）几何段，供履带可视化与货物路径采样严格共享同一中心线 */
+function buildBeltCellSegment(
+  ws: WorkshopGridState | undefined,
+  cid: string,
+  inTravel: Dir,
+  outDir: Dir,
+  sStart: number,
+  fallbackTight?: { prevIsPort: boolean; nextIsPort: boolean },
+): BeltSegment {
+  const [cx, cy] = parseCellId(cid);
+  const centerX = (cx + 0.5) * TILE_UNIT;
+  const centerY = (cy + 0.5) * TILE_UNIT;
+  const [idx, idy] = DIR_DELTAS[inTravel]!;
+  const [odx, ody] = DIR_DELTAS[outDir]!;
+  const entryX = centerX - idx * HALF_TILE;
+  const entryY = centerY - idy * HALF_TILE;
+  const exitX = centerX + odx * HALF_TILE;
+  const exitY = centerY + ody * HALF_TILE;
+
+  if (inTravel === outDir) {
+    return {
+      kind: 'straight',
+      cellId: cid,
+      x0: entryX,
+      y0: entryY,
+      x1: exitX,
+      y1: exitY,
+      angle: dirToAngle(outDir),
+      length: TILE_UNIT,
+      sStart,
+    };
+  }
+
+  const turnSign: 1 | -1 = ((inTravel + 1) % 4) === outDir ? 1 : -1;
+  const prevId = nextCellId(cid, oppositeDir(inTravel));
+  const nextId = nextCellId(cid, outDir);
+  const prevCell = ws && inBounds(ws, prevId) ? ws.layout[prevId] : undefined;
+  const nextCell = ws && inBounds(ws, nextId) ? ws.layout[nextId] : undefined;
+  const prevIsPort = ws
+    ? Boolean(prevCell && prevCell.type !== 'belt')
+    : Boolean(fallbackTight?.prevIsPort);
+  const nextIsPort = ws
+    ? Boolean(nextCell && nextCell.type !== 'belt')
+    : Boolean(fallbackTight?.nextIsPort);
+  const tight = prevIsPort || nextIsPort;
+  const radius = tight ? 72 : HALF_TILE;
+  const lead = HALF_TILE - radius;
+  const arcLength = radius * QUARTER_ARC_UNIT_LEN;
+  const length = lead + arcLength + lead;
+  return {
+    kind: 'curve',
+    cellId: cid,
+    entryX,
+    entryY,
+    entryAngle: dirToAngle(inTravel),
+    turnSign,
+    radius,
+    leadIn: lead,
+    leadOut: lead,
+    arcLength,
+    length,
+    sStart,
+  };
+}
+
 /** 判定单格输送带的进入行进方向（与 cell.dir 相同=直行，±90°=弯道） */
 function resolveBeltEntryTravelDir(ws: WorkshopGridState, id: string): Dir {
   const cell = ws.layout[id];
@@ -481,61 +546,11 @@ export function buildBeltVisualGraph(
     for (let i = 0; i < seq.length; i++) {
       const cid = seq[i]!;
       const cell = ws.layout[cid]!;
-      const [cx, cy] = parseCellId(cid);
-      const centerX = (cx + 0.5) * TILE_UNIT;
-      const centerY = (cy + 0.5) * TILE_UNIT;
       const inTravel = beltEntryDir.get(cid)!;
       const outDir = cell.dir;
-
-      const [idx, idy] = DIR_DELTAS[inTravel]!;
-      const [odx, ody] = DIR_DELTAS[outDir]!;
-
-      // 入口边中点 & 出口边中点
-      const entryX = centerX - idx * HALF_TILE;
-      const entryY = centerY - idy * HALF_TILE;
-      const exitX = centerX + odx * HALF_TILE;
-      const exitY = centerY + ody * HALF_TILE;
-
-      // 首末若接设备/分流器，保持到格边中点，由套口自然压覆接缝（零缝隙、短接头稳定）
-      if (inTravel === outDir) {
-        const len = TILE_UNIT;
-        segments.push({
-          kind: 'straight',
-          cellId: cid,
-          x0: entryX,
-          y0: entryY,
-          x1: exitX,
-          y1: exitY,
-          angle: dirToAngle(outDir),
-          length: len,
-          sStart: sAcc,
-        });
-        sAcc += len;
-      } else {
-        // 90° 转向：判断左转 (-1) 还是右转 (+1)
-        const turnSign: 1 | -1 = ((inTravel + 1) % 4) === outDir ? 1 : -1;
-        // 近邻空间收紧：单格内使用 radius = HALF_TILE (83)，若首尾直接连设备可微收至 74 留出套口直喉
-        const tight = (i === 0 && startsAtPort) || (i === seq.length - 1 && endsAtPort);
-        const radius = tight ? 72 : HALF_TILE;
-        const lead = HALF_TILE - radius;
-        const arcLength = radius * QUARTER_ARC_UNIT_LEN;
-        const len = lead + arcLength + lead;
-        segments.push({
-          kind: 'curve',
-          cellId: cid,
-          entryX,
-          entryY,
-          entryAngle: dirToAngle(inTravel),
-          turnSign,
-          radius,
-          leadIn: lead,
-          leadOut: lead,
-          arcLength,
-          length: len,
-          sStart: sAcc,
-        });
-        sAcc += len;
-      }
+      const seg = buildBeltCellSegment(ws, cid, inTravel, outDir, sAcc);
+      segments.push(seg);
+      sAcc += seg.length;
     }
 
     const anyConnected = seq.some((cid) => connected.has(cid));
@@ -555,6 +570,63 @@ export function buildBeltVisualGraph(
       halted: chainHalted,
       speedScale: 1,
     });
+  }
+
+  // 汇流格支轨：为每一个额外指向该输送带格的邻格入口生成对应弯道/直带可见轨道，
+  // 与 buildCellPathSegments 共享 buildBeltCellSegment 中心线几何（零偏离、零切线差）
+  const hasStaffFilter = Boolean(opts?.runningPressIds || opts?.runningLoaderIds);
+  for (const cid of beltIds) {
+    const cell = ws.layout[cid]!;
+    const primaryInTravel = beltEntryDir.get(cid)!;
+    const outDir = cell.dir;
+    const feeders = incomingFeederDirs(ws, cid);
+    if (feeders.length <= 1) continue;
+
+    const downstreamId = nextCellId(cid, outDir);
+    const downstreamCell = inBounds(ws, downstreamId) ? ws.layout[downstreamId] : undefined;
+    const endsAtPort = Boolean(
+      downstreamCell &&
+        downstreamCell.type !== 'belt' &&
+        downstreamCell.type !== 'source',
+    );
+    const activeDown = !hasStaffFilter || hasActiveDownstream(ws, downstreamId, cid, runningPresses, runningLoaders);
+
+    for (const fromDir of feeders) {
+      const inTravel = oppositeDir(fromDir);
+      if (inTravel === primaryInTravel) continue;
+      const upstreamId = nextCellId(cid, fromDir);
+      const upstreamCell = inBounds(ws, upstreamId) ? ws.layout[upstreamId] : undefined;
+      const startsAtPort = Boolean(
+        upstreamCell &&
+          upstreamCell.type !== 'belt' &&
+          upstreamCell.type !== 'bin' &&
+          outgoingDirs(ws, upstreamId).includes(inTravel),
+      );
+
+      let cargoKind: 'ingot' | 'semi' | 'rounds' = 'ingot';
+      if (upstreamCell?.type === 'press' || downstreamCell?.type === 'bin') {
+        cargoKind = 'rounds';
+      } else if (upstreamCell?.type === 'loader' || downstreamCell?.type === 'press') {
+        cargoKind = 'semi';
+      }
+
+      const seg = buildBeltCellSegment(ws, cid, inTravel, outDir, 0);
+      const branchConnected = connected.has(cid) && connected.has(upstreamId);
+      const activeUp = !hasStaffFilter || hasActiveUpstream(ws, upstreamId, cid, runningPresses, runningLoaders);
+      const branchHalted = globalHalt || (connected.size > 0 && !branchConnected) || !activeUp || !activeDown;
+
+      chains.push({
+        id: `${cid}:merge:${inTravel}->${outDir}`,
+        cellIds: [cid],
+        segments: [seg],
+        totalLength: seg.length,
+        startsAtPort,
+        endsAtPort,
+        cargoKind,
+        halted: branchHalted,
+        speedScale: 1,
+      });
+    }
   }
 
   // 构建所有设备与分流器的套口（coupler）及分流器描述
@@ -745,56 +817,12 @@ export function buildCellPathSegments(
     const outDir = stepDirBetween(cid, nextId);
     if (inTravel === null || outDir === null) continue;
 
-    const [cx, cy] = parseCellId(cid);
-    const centerX = (cx + 0.5) * TILE_UNIT;
-    const centerY = (cy + 0.5) * TILE_UNIT;
-    const [idx, idy] = DIR_DELTAS[inTravel]!;
-    const [odx, ody] = DIR_DELTAS[outDir]!;
-    const entryX = centerX - idx * HALF_TILE;
-    const entryY = centerY - idy * HALF_TILE;
-    const exitX = centerX + odx * HALF_TILE;
-    const exitY = centerY + ody * HALF_TILE;
-
-    if (inTravel === outDir) {
-      const len = TILE_UNIT;
-      segments.push({
-        kind: 'straight',
-        cellId: cid,
-        x0: entryX,
-        y0: entryY,
-        x1: exitX,
-        y1: exitY,
-        angle: dirToAngle(outDir),
-        length: len,
-        sStart: sAcc,
-      });
-      sAcc += len;
-    } else {
-      // 90° 转向：与 buildBeltVisualGraph 完全一致的半径与缓和弧长参数
-      const turnSign: 1 | -1 = ((inTravel + 1) % 4) === outDir ? 1 : -1;
-      const prevIsPort = ws ? ws.layout[prevId]?.type !== 'belt' : i === 1;
-      const nextIsPort = ws ? ws.layout[nextId]?.type !== 'belt' : i === path.length - 2;
-      const tight = prevIsPort || nextIsPort;
-      const radius = tight ? 72 : HALF_TILE;
-      const lead = HALF_TILE - radius;
-      const arcLength = radius * QUARTER_ARC_UNIT_LEN;
-      const len = lead + arcLength + lead;
-      segments.push({
-        kind: 'curve',
-        cellId: cid,
-        entryX,
-        entryY,
-        entryAngle: dirToAngle(inTravel),
-        turnSign,
-        radius,
-        leadIn: lead,
-        leadOut: lead,
-        arcLength,
-        length: len,
-        sStart: sAcc,
-      });
-      sAcc += len;
-    }
+    const seg = buildBeltCellSegment(ws, cid, inTravel, outDir, sAcc, {
+      prevIsPort: i === 1,
+      nextIsPort: i === path.length - 2,
+    });
+    segments.push(seg);
+    sAcc += seg.length;
   }
 
   // 终点机台入口短直段（从格边中点滑入套口内侧 28 单位后消失）
@@ -908,6 +936,7 @@ export class WorkshopCargoTracker {
       const toId = path[path.length - 1]!;
       // 成品入仓动画严格限制在 <= 1200ms，确保离开切回或超时后绝不补播已入库成品
       const durationMs = Math.min(1200, Math.max(600, (path.length - 1) * 260));
+      const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
       this.outputParcels.push({
         id: `out:${++this.seq}`,
         kind: 'rounds',
@@ -917,7 +946,7 @@ export class WorkshopCargoTracker {
         progress: 0,
         elapsedMs: 0,
         durationMs,
-        createdClockMs: ev.clockMs,
+        createdClockMs: eventClockMs,
         createdWallMs: nowMs,
       });
     }
