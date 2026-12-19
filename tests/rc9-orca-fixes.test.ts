@@ -1726,3 +1726,277 @@ test('SD-7863130738 三路共箱(6,1)汇流格：上/中/下三路货箱经过�
     }
   }
 });
+
+// ---------- SD-7863760205：双箱/多箱并发同进汇流格(6,1)逐箱 Voronoi 半平面裁剪独立可见链板 ----------
+
+test('SD-7863760205 双箱并发(调岗上+中、135ms/50ms/250ms错峰上+下)同进(6,1)各自脚下链板独立无串向无突变', () => {
+  const railColors = new Set(['#805025', '#b87b32', '#daa957', '#f7d28b', '#5b391a']);
+  const angleDiffDeg = (a: number, b: number): number => {
+    let d = Math.abs(a - b) % (Math.PI * 2);
+    if (d > Math.PI) d = Math.PI * 2 - d;
+    return (d * 180) / Math.PI;
+  };
+  const pointInConvexPoly = (px: number, py: number, poly: Array<[number, number]>): boolean => {
+    if (poly.length < 3) return true;
+    let sign = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const [x0, y0] = poly[i]!;
+      const [x1, y1] = poly[(i + 1) % poly.length]!;
+      const cross = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
+      if (Math.abs(cross) < 1e-6) continue;
+      const sgn = cross > 0 ? 1 : -1;
+      if (sign === 0) sign = sgn;
+      else if (sign !== sgn) return false;
+    }
+    return true;
+  };
+
+  /** 录制带精确裁剪栈的 drawBeltGraphMultiPass，返回在 (px, py) 处未被裁剪且最后落盘的链板角度 */
+  const verifyFrameVoronoi = (
+    s: GameState,
+    graph: ReturnType<typeof buildBeltVisualGraph>,
+    parcels: ReturnType<WorkshopCargoTracker['getParcels']>,
+    tag: string,
+  ): { maxMidDeg: number; maxCurveSlatDeg: number } => {
+    let lastRailIdx = -1;
+    let firstBedIdx = Infinity;
+    let fillIdx = 0;
+    let curFill: unknown = '';
+    type FrameState = { x: number; y: number; angle: number; clips: Array<Array<[number, number]>> };
+    const stack: FrameState[] = [];
+    let tf: FrameState = { x: 0, y: 0, angle: 0, clips: [] };
+    let curPath: Array<[number, number]> = [];
+    const bedCalls: Array<{ idx: number; clips: Array<Array<[number, number]>> }> = [];
+    const slatDraws: Array<{
+      x: number;
+      y: number;
+      angle: number;
+      idx: number;
+      clips: Array<Array<[number, number]>>;
+    }> = [];
+
+    const noop = () => {};
+    const mockCtx = {
+      get fillStyle() {
+        return curFill;
+      },
+      set fillStyle(v: unknown) {
+        curFill = v;
+      },
+      save: () => stack.push({ x: tf.x, y: tf.y, angle: tf.angle, clips: [...tf.clips] }),
+      restore: () => {
+        tf = stack.pop() ?? { x: 0, y: 0, angle: 0, clips: [] };
+      },
+      translate: (x: number, y: number) => {
+        tf.x += x;
+        tf.y += y;
+      },
+      rotate: (a: number) => {
+        tf.angle += a;
+      },
+      scale: noop,
+      beginPath: () => {
+        curPath = [];
+      },
+      closePath: noop,
+      moveTo: (x: number, y: number) => {
+        curPath.push([x, y]);
+      },
+      lineTo: (x: number, y: number) => {
+        curPath.push([x, y]);
+      },
+      arc: noop,
+      rect: noop,
+      roundRect: noop,
+      clip: () => {
+        // 仅记录四点 Voronoi 半平面多边形（履面多边形点数 > 4）
+        if (curPath.length === 4) {
+          tf.clips = [...tf.clips, [...curPath]];
+        }
+      },
+      createLinearGradient: () => ({ addColorStop: noop }),
+      fill: () => {
+        if (typeof curFill === 'string') {
+          if (railColors.has(curFill)) {
+            lastRailIdx = fillIdx;
+          } else if (curFill === '#0e1a21') {
+            if (fillIdx < firstBedIdx) firstBedIdx = fillIdx;
+            bedCalls.push({ idx: fillIdx, clips: [...tf.clips] });
+          } else if (curFill === '#111b2070') {
+            slatDraws.push({ x: tf.x, y: tf.y, angle: tf.angle, idx: fillIdx, clips: [...tf.clips] });
+          }
+        }
+        fillIdx += 1;
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    drawBeltGraphMultiPass(mockCtx, graph, 120, parcels, s.workshop);
+    assert.ok(lastRailIdx < firstBedIdx, `${tag}: 护轨必须严格早于履面绘制`);
+
+    let maxMidDeg = 0;
+    let maxCurveSlatDeg = 0;
+
+    for (const p of parcels) {
+      if (p.kind !== 'rounds') continue;
+      const pt = sampleCellPathPoint(p.path, p.progress, s.workshop)!;
+      assert.ok(pt);
+      // 仅对正在 (6,1) 内的货箱做箱下可见链板角度检验
+      const in61 = pt.x >= 6 * 166 && pt.x <= 7 * 166 && pt.y >= 1 * 166 && pt.y <= 2 * 166;
+      if (!in61) continue;
+
+      // 找出覆盖 (pt.x, pt.y) 且未被 Voronoi 裁剪掉的最后一次局部履面，再在其后的同裁剪区内找最近链板
+      const coveringBeds = bedCalls.filter((b) => b.clips.every((poly) => pointInConvexPoly(pt.x, pt.y, poly)));
+      assert.ok(coveringBeds.length > 0, `${tag}: 货箱中心下方应存在未裁剪履面`);
+      const lastBed = coveringBeds[coveringBeds.length - 1]!;
+      const visibleTopSlats = slatDraws.filter(
+        (sd) => sd.idx > lastBed.idx && sd.clips.every((poly) => pointInConvexPoly(pt.x, pt.y, poly)),
+      );
+      assert.ok(visibleTopSlats.length > 0, `${tag}: 货箱中心下方应存在未裁剪顶层链板`);
+
+      let bestD = Infinity;
+      let bestDeg = 180;
+      for (const sd of visibleTopSlats) {
+        const d = Math.hypot(sd.x - pt.x, sd.y - pt.y);
+        if (d < bestD) {
+          bestD = d;
+          bestDeg = angleDiffDeg(sd.angle, pt.angle);
+        }
+      }
+      assert.ok(bestD <= 14, `${tag}: 顶层链板应覆盖箱心附近 (bestD=${bestD.toFixed(2)})`);
+      const isMid = p.path[0] === '5,1';
+      if (isMid) {
+        if (bestDeg > maxMidDeg) maxMidDeg = bestDeg;
+        assert.ok(bestDeg < 0.01, `${tag}: 中路箱下可见链板切线差必须为 0°，实测 ${bestDeg.toFixed(3)}°`);
+      } else {
+        if (bestDeg > maxCurveSlatDeg) maxCurveSlatDeg = bestDeg;
+        assert.ok(bestDeg < 9.0, `${tag}: 弯道箱下可见链板切线差过大: ${bestDeg.toFixed(2)}°`);
+      }
+    }
+
+    return { maxMidDeg, maxCurveSlatDeg };
+  };
+
+  const makeThreeBatchState = (): GameState => {
+    const s = setupBaseWorkshopState();
+    s.mechanicLevel = 4;
+    s.workshop.cols = 8;
+    s.workshop.rows = 4;
+    s.workers = 4;
+    s.materials = 6;
+    s.money = 0;
+    s.ammo.pistol1 = 0;
+    s.clockMs = 25_000;
+    s.workshop.layout = {
+      '0,1': { type: 'source', dir: 0 },
+      '1,1': { type: 'belt', dir: 0 },
+      '2,1': { type: 'loader', dir: 0, staff: 1 },
+      '3,1': { type: 'splitter', dir: 0 },
+      '3,0': { type: 'belt', dir: 0 },
+      '4,0': { type: 'belt', dir: 0 },
+      '5,0': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+      '6,0': { type: 'belt', dir: 1 },
+      '4,1': { type: 'belt', dir: 0 },
+      '5,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+      '3,2': { type: 'belt', dir: 0 },
+      '4,2': { type: 'belt', dir: 0 },
+      '5,2': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+      '6,2': { type: 'belt', dir: 3 },
+      '6,1': { type: 'belt', dir: 0 },
+      '7,1': { type: 'bin', dir: 0 },
+    };
+    return s;
+  };
+
+  // 复现 1：调岗重合并发（+6018ms 撤上台 1 人，+8422ms 复员，约 12.2s 上+中双箱同进 (6,1)）
+  {
+    const s = makeThreeBatchState();
+    const graph = buildBeltVisualGraph(s.workshop);
+    const tracker = new WorkshopCargoTracker();
+    let wallNow = 600_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(s.workshop, ev, wallNow));
+    let concurrentFrames = 0;
+    let maxMidDegAll = 0;
+    let maxTopDegAll = 0;
+    const ammoMilestones: number[] = [0];
+
+    try {
+      const stepTo = (targetElapsedMs: number, stepMs = 20) => {
+        while (s.clockMs - 25_000 < targetElapsedMs) {
+          const dt = Math.min(stepMs, 25_000 + targetElapsedMs - s.clockMs);
+          advance(s, dt);
+          wallNow += dt;
+          tracker.sync(s, dt, wallNow);
+          if (s.ammo.pistol1 !== ammoMilestones[ammoMilestones.length - 1]) {
+            ammoMilestones.push(s.ammo.pistol1);
+          }
+          const parcels = tracker.getParcels();
+          const overlays61 = resolveActiveMergeOverlays(graph, parcels, s.workshop).filter((o) => o.cellId === '6,1');
+          const distinct61 = new Set(overlays61.map((o) => `${o.inTravel}->${o.outDir}`));
+          if (distinct61.size >= 2) {
+            concurrentFrames += 1;
+            const res = verifyFrameVoronoi(s, graph, parcels, `调岗并发@${s.clockMs}`);
+            if (res.maxMidDeg > maxMidDegAll) maxMidDegAll = res.maxMidDeg;
+            if (res.maxCurveSlatDeg > maxTopDegAll) maxTopDegAll = res.maxCurveSlatDeg;
+          }
+        }
+      };
+
+      stepTo(6_018);
+      assert.equal(adjustMachineStaff(s, '5,0', -1).ok, true);
+      stepTo(8_422);
+      assert.equal(adjustMachineStaff(s, '5,0', 1).ok, true);
+      stepTo(18_000);
+
+      assert.ok(concurrentFrames >= 5, `调岗并发应命中多帧双箱同过(6,1)，实测 ${concurrentFrames} 帧`);
+      assert.ok(maxMidDegAll < 0.01, `调岗并发中路最大切线差应为 0°，实测 ${maxMidDegAll}`);
+      assert.ok(maxTopDegAll < 9.0, `调岗并发上路最大离散链板差应 < 9°，实测 ${maxTopDegAll}`);
+      assert.deepEqual(ammoMilestones, [0, 12, 24, 36]);
+      assert.equal(deserialize(serialize(s))!.ammo.pistol1, 36);
+    } finally {
+      unsub();
+    }
+  }
+
+  // 复现 2：135ms（及 50ms / 250ms）错峰，上台 (5,0) 与下台 (5,2) 双箱并发同过 (6,1)
+  for (const offsetMs of [50, 135, 250]) {
+    const s = makeThreeBatchState();
+    s.materials = 0;
+    s.clockMs = 39_000;
+    // 上台在 39320ms 完工，下台在 39320 + offsetMs 完工（还原重开在制档）
+    s.workshop.layout['5,0']!.inProgress = true;
+    s.workshop.layout['5,0']!.inProgressRecipe = 'pistol1';
+    s.workshop.layout['5,0']!.progressMs = 6_000 - 320;
+    s.workshop.layout['5,2']!.inProgress = true;
+    s.workshop.layout['5,2']!.inProgressRecipe = 'pistol1';
+    s.workshop.layout['5,2']!.progressMs = 6_000 - (320 + offsetMs);
+
+    // 经序列化重读模拟重开在制档
+    const reloaded = deserialize(serialize(s))!;
+    const graph = buildBeltVisualGraph(reloaded.workshop);
+    const tracker = new WorkshopCargoTracker();
+    let wallNow = 700_000;
+    const unsub = subscribeWorkshopFlowEvents((ev) => tracker.onFlowEvent(reloaded.workshop, ev, wallNow));
+    let concurrentFrames = 0;
+
+    try {
+      for (let t = 0; t < 1_800; t += 40) {
+        advance(reloaded, 40);
+        wallNow += 40;
+        tracker.sync(reloaded, 40, wallNow);
+        const parcels = tracker.getParcels();
+        const overlays61 = resolveActiveMergeOverlays(graph, parcels, reloaded.workshop).filter(
+          (o) => o.cellId === '6,1',
+        );
+        const distinct61 = new Set(overlays61.map((o) => `${o.inTravel}->${o.outDir}`));
+        if (distinct61.size >= 2) {
+          concurrentFrames += 1;
+          verifyFrameVoronoi(reloaded, graph, parcels, `${offsetMs}ms错峰@${reloaded.clockMs}`);
+        }
+      }
+      assert.ok(concurrentFrames >= 5, `${offsetMs}ms 错峰应命中多帧上下双箱同过(6,1)，实测 ${concurrentFrames} 帧`);
+      assert.equal(reloaded.ammo.pistol1, 24, `${offsetMs}ms 错峰双台各产 1 批应合计 24 发`);
+    } finally {
+      unsub();
+    }
+  }
+});

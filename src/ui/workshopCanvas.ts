@@ -395,9 +395,14 @@ export interface ActiveMergeOverlay {
   segment: BeltSegment;
   inTravel: Dir;
   outDir: Dir;
+  /** 该货箱当前在 166 格世界空间中的真实中心坐标（多箱并发时用于 Voronoi 半平面裁剪） */
+  parcelX: number;
+  parcelY: number;
+  /** 2 = 货箱当前位于该汇流格内；1 = 货箱紧邻入格或刚出格 */
+  priority: 1 | 2;
 }
 
-/** 识别当前帧在汇流格内（或紧邻入/出格）通行的载货支路，用于在 Pass 3 顶层清洁覆绘本路履面与链板 */
+/** 识别当前帧在各汇流格内（或紧邻入/出格）通行的全部活跃载货支路实例（支持多箱并发并存） */
 export function resolveActiveMergeOverlays(
   graph: Pick<WorkshopVisualGraph, 'chains'>,
   activeParcels?: readonly ActiveCargoParcel[],
@@ -413,14 +418,31 @@ export function resolveActiveMergeOverlays(
     }
   }
 
-  // 每个汇流格选出最高优先级载货支路（prio=2: 货箱正在该格内; prio=1: 货箱紧邻入格或刚出格）
-  const bestByCell = new Map<string, { prio: number; inTravel: Dir; outDir: Dir }>();
+  const findSegment = (
+    cid: string,
+    inTravel: Dir,
+    outDir: Dir,
+  ): { chain: BeltChain; segment: BeltSegment } | null => {
+    for (const ch of graph.chains) {
+      for (const seg of ch.segments) {
+        if (seg.cellId === cid && segmentMatchesTravel(seg, inTravel, outDir)) {
+          return { chain: ch, segment: seg };
+        }
+      }
+    }
+    return null;
+  };
+
+  const overlays: ActiveMergeOverlay[] = [];
 
   for (const parcel of activeParcels) {
     const path = parcel.path;
     if (path.length < 3) continue;
     const geom = buildCellPathSegments(path, ws);
     if (geom.segments.length === 0 || geom.totalLength <= 1e-3) continue;
+    const pt = sampleCellPathPoint(path, parcel.progress, ws);
+    if (!pt) continue;
+
     const targetS = Math.max(0, Math.min(1, parcel.progress)) * geom.totalLength;
     let curSegIdx = geom.segments.length - 1;
     for (let i = 0; i < geom.segments.length; i++) {
@@ -437,44 +459,31 @@ export function resolveActiveMergeOverlays(
     for (let i = 1; i < path.length - 1; i++) {
       const cid = path[i]!;
       if ((cellSegCount.get(cid) ?? 0) < 2) continue;
-      let prio = 0;
-      if (cid === curCellId) prio = 2;
-      else if (cid === nextCellId || cid === prevCellId) prio = 1;
-      if (prio === 0) continue;
+      let priority: 0 | 1 | 2 = 0;
+      if (cid === curCellId) priority = 2;
+      else if (cid === nextCellId || cid === prevCellId) priority = 1;
+      if (priority === 0) continue;
 
       const inTravel = stepDirBetweenCells(path[i - 1]!, cid);
       const outDir = stepDirBetweenCells(cid, path[i + 1]!);
       if (inTravel === null || outDir === null) continue;
 
-      const prev = bestByCell.get(cid);
-      if (!prev || prio > prev.prio) {
-        bestByCell.set(cid, { prio, inTravel, outDir });
-      }
-    }
-  }
+      const matched = findSegment(cid, inTravel, outDir);
+      if (!matched) continue;
 
-  const overlays: ActiveMergeOverlay[] = [];
-  for (const [cid, info] of bestByCell.entries()) {
-    let matched: { chain: BeltChain; segment: BeltSegment } | null = null;
-    for (const ch of graph.chains) {
-      for (const seg of ch.segments) {
-        if (seg.cellId === cid && segmentMatchesTravel(seg, info.inTravel, info.outDir)) {
-          matched = { chain: ch, segment: seg };
-          break;
-        }
-      }
-      if (matched) break;
-    }
-    if (matched) {
       overlays.push({
         cellId: cid,
         chain: matched.chain,
         segment: matched.segment,
-        inTravel: info.inTravel,
-        outDir: info.outDir,
+        inTravel,
+        outDir,
+        parcelX: pt.x,
+        parcelY: pt.y,
+        priority,
       });
     }
   }
+
   return overlays;
 }
 
@@ -482,8 +491,9 @@ export function resolveActiveMergeOverlays(
  * 全局多 Pass 分层绘制整张工坊的连续履带与汇流支轨（停滞支路先于活动支路）：
  * - Pass 1：所有链的底座阴影、钢壳外框、侧边滚轮、铜护轨卡箍与状态灯；
  * - Pass 2：所有链的连续履面（在汇流格内将各支路履面融通，彻底消除任意护轨横切有效通路）；
- * - Pass 3：所有链的流动链板与方向箭头，随后在 Pass 3 顶层为当前载货通行的汇流支路执行局部干净履面+链板覆绘
- *   （绝不重画护轨），保证货箱正下方最上层可见链板方向与货箱轨道切线 100% 一致。
+ * - Pass 3：所有链的流动链板与方向箭头，随后在 Pass 3 顶层为当前载货通行的汇流支路执行局部干净履面+链板覆绘：
+ *   - 单支路通行：整格干净覆绘该支路履面与链板；
+ *   - 多支路并发：采用逐箱 Voronoi 半平面裁剪，使每只货箱及其邻域严格归属自身支路，互不覆盖、零突变、绝不重画护轨。
  */
 export function drawBeltGraphMultiPass(
   c: CanvasRenderingContext2D,
@@ -503,17 +513,66 @@ export function drawBeltGraphMultiPass(
   for (const chain of ordered) drawBeltBedSurface(c, chain);
   for (const chain of ordered) drawBeltSlatsAndChevrons(c, chain, travel);
 
-  // Pass 3 顶层：当前载货汇流支路局部干净履面 + 本路链板与箭头（严禁重画护轨）
+  // Pass 3 顶层：按汇流格分组；单支路整格覆绘，多支路并发逐箱 Voronoi 半平面裁剪（严禁重画护轨）
   const overlays = resolveActiveMergeOverlays(graph, activeParcels, ws);
+  const byCell = new Map<string, ActiveMergeOverlay[]>();
   for (const ov of overlays) {
-    const localChain: BeltChain = {
-      ...ov.chain,
-      cellIds: [ov.cellId],
-      segments: [{ ...ov.segment, sStart: 0 }],
-      totalLength: ov.segment.length,
-    };
-    drawBeltBedSurface(c, localChain);
-    drawBeltSlatsAndChevrons(c, localChain, travel, ov.segment.sStart);
+    const list = byCell.get(ov.cellId);
+    if (list) list.push(ov);
+    else byCell.set(ov.cellId, [ov]);
+  }
+
+  for (const cellOverlays of byCell.values()) {
+    const distinctBranches = new Set(cellOverlays.map((o) => `${o.inTravel}->${o.outDir}`));
+    if (distinctBranches.size <= 1) {
+      const ov = cellOverlays[0]!;
+      const localChain: BeltChain = {
+        ...ov.chain,
+        cellIds: [ov.cellId],
+        segments: [{ ...ov.segment, sStart: 0 }],
+        totalLength: ov.segment.length,
+      };
+      drawBeltBedSurface(c, localChain);
+      drawBeltSlatsAndChevrons(c, localChain, travel, ov.segment.sStart);
+      continue;
+    }
+
+    // 多支路并发：prio=1 先绘、prio=2 后绘，每只货箱严格裁剪在距自身更近的 Voronoi 半平面交集内
+    const sorted = [...cellOverlays].sort((a, b) => a.priority - b.priority);
+    for (const a of sorted) {
+      c.save();
+      for (const b of sorted) {
+        if (b === a) continue;
+        if (b.inTravel === a.inTravel && b.outDir === a.outDir) continue;
+        const dx = a.parcelX - b.parcelX;
+        const dy = a.parcelY - b.parcelY;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 1) continue;
+        const mx = (a.parcelX + b.parcelX) * 0.5;
+        const my = (a.parcelY + b.parcelY) * 0.5;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const tx = -ny;
+        const ty = nx;
+        const R = 2000;
+        c.beginPath();
+        c.moveTo(mx + tx * R, my + ty * R);
+        c.lineTo(mx - tx * R, my - ty * R);
+        c.lineTo(mx - tx * R + nx * R, my - ty * R + ny * R);
+        c.lineTo(mx + tx * R + nx * R, my + ty * R + ny * R);
+        c.closePath();
+        c.clip();
+      }
+      const localChain: BeltChain = {
+        ...a.chain,
+        cellIds: [a.cellId],
+        segments: [{ ...a.segment, sStart: 0 }],
+        totalLength: a.segment.length,
+      };
+      drawBeltBedSurface(c, localChain);
+      drawBeltSlatsAndChevrons(c, localChain, travel, a.segment.sStart);
+      c.restore();
+    }
   }
 }
 
