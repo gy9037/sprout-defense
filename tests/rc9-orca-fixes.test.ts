@@ -30,6 +30,7 @@ import {
   sampleCellPathPoint,
 } from '../src/core/workshopVisual.ts';
 import { findTile } from '../src/core/world.ts';
+import { drawBeltGraphMultiPass } from '../src/ui/workshopCanvas.ts';
 
 function setupBaseWorkshopState(): GameState {
   const s = newGame(1_700_000_000_000);
@@ -1416,5 +1417,135 @@ test('SD-7861220843 ③ 单步 5000ms / 快进 5 秒恰在 34000ms 完工时正�
     } finally {
       unsub();
     }
+  }
+});
+
+// ---------- SD-7862239216：三路汇流格多 Pass 分层绘制零护轨遮挡 + 16.6s 连续结算 0→12→24→36 ----------
+
+test('SD-7862239216 三路汇流格多Pass分层绘制：全部护轨严禁晚于履面绘制，16.6s 连续结算 0→12→24→36 且零偏离', () => {
+  const s = setupBaseWorkshopState();
+  s.mechanicLevel = 4;
+  s.workshop.cols = 8;
+  s.workshop.rows = 4;
+  s.workers = 4;
+  s.materials = 6;
+  s.money = 0;
+  s.ammo.pistol1 = 0;
+  s.clockMs = 25_000;
+  s.workshop.layout = {
+    '0,1': { type: 'source', dir: 0 },
+    '1,1': { type: 'belt', dir: 0 },
+    '2,1': { type: 'loader', dir: 0, staff: 1 },
+    '3,1': { type: 'splitter', dir: 0 },
+    // 上路 (5,0) -> (6,0) -> (6,1)
+    '3,0': { type: 'belt', dir: 0 },
+    '4,0': { type: 'belt', dir: 0 },
+    '5,0': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+    '6,0': { type: 'belt', dir: 1 },
+    // 中路 (5,1) -> (6,1)
+    '4,1': { type: 'belt', dir: 0 },
+    '5,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+    // 下路 (5,2) -> (6,2) -> (6,1)
+    '3,2': { type: 'belt', dir: 0 },
+    '4,2': { type: 'belt', dir: 0 },
+    '5,2': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+    '6,2': { type: 'belt', dir: 3 },
+    // 汇流格 (6,1) 向东入共享收货箱 (7,1)
+    '6,1': { type: 'belt', dir: 0 },
+    '7,1': { type: 'bin', dir: 0 },
+  };
+
+  // 1. 验证多 Pass 图层绘制顺序：所有链的铜护轨(#805025/#b87b32/#daa957/#f7d28b/#5b391a)必须在任意履面(#0e1a21)之前绘制完毕
+  const graph = buildBeltVisualGraph(s.workshop);
+  const railColors = new Set(['#805025', '#b87b32', '#daa957', '#f7d28b', '#5b391a']);
+  let lastRailIdx = -1;
+  let firstBedIdx = Infinity;
+  let railCount = 0;
+  let bedCount = 0;
+  let fillIdx = 0;
+  let curFill: unknown = '';
+
+  const noop = () => {};
+  const mockCtx = {
+    get fillStyle() {
+      return curFill;
+    },
+    set fillStyle(v: unknown) {
+      curFill = v;
+    },
+    save: noop,
+    restore: noop,
+    translate: noop,
+    rotate: noop,
+    scale: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    arc: noop,
+    rect: noop,
+    roundRect: noop,
+    clip: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    fill: () => {
+      if (typeof curFill === 'string') {
+        if (railColors.has(curFill)) {
+          railCount += 1;
+          lastRailIdx = fillIdx;
+        } else if (curFill === '#0e1a21') {
+          bedCount += 1;
+          if (fillIdx < firstBedIdx) firstBedIdx = fillIdx;
+        }
+      }
+      fillIdx += 1;
+    },
+  } as unknown as CanvasRenderingContext2D;
+
+  drawBeltGraphMultiPass(mockCtx, graph, 120);
+  assert.ok(railCount > 0 && bedCount === graph.chains.length, '应完整绘制全部链的护轨与履面');
+  assert.ok(
+    lastRailIdx < firstBedIdx,
+    `所有铜护轨必须在任意履面之前绘制完毕，防止汇流格护轨横切履面（lastRailIdx=${lastRailIdx}, firstBedIdx=${firstBedIdx}）`,
+  );
+
+  // 2. 正常速度推进 16.6 秒（166 × 100ms），验证 0 → 12 → 24 → 36 且三路均产生零偏离成品动画
+  const tracker = new WorkshopCargoTracker();
+  let wallNow = 500_000;
+  const producedFrom: string[] = [];
+  const ammoMilestones: number[] = [s.ammo.pistol1];
+  const seenOutputPaths = new Set<string>();
+  const unsub = subscribeWorkshopFlowEvents((ev) => {
+    if (ev.kind === 'produce') producedFrom.push(ev.fromId);
+    tracker.onFlowEvent(s.workshop, ev, wallNow);
+  });
+
+  try {
+    for (let step = 0; step < 166; step++) {
+      advance(s, 100);
+      wallNow += 100;
+      tracker.sync(s, 100, wallNow);
+      if (s.ammo.pistol1 !== ammoMilestones[ammoMilestones.length - 1]) {
+        ammoMilestones.push(s.ammo.pistol1);
+      }
+      for (const parcel of tracker.getParcels()) {
+        if (parcel.kind === 'rounds') {
+          seenOutputPaths.add(parcel.path.join('->'));
+          const pt = sampleCellPathPoint(parcel.path, parcel.progress, s.workshop);
+          assert.ok(pt !== null, '三路成品货箱采样点不得为空');
+        }
+      }
+    }
+
+    assert.deepEqual(ammoMilestones, [0, 12, 24, 36], '16.6s 内应依次完成 3 批：0 → 12 → 24 → 36');
+    assert.deepEqual(producedFrom, ['5,0', '5,1', '5,2'], '应依次由上、中、下三台加工台各产 1 批');
+    assert.ok(seenOutputPaths.has('5,0->6,0->6,1->7,1'), '上路成品应经过 (6,1) 入箱');
+    assert.ok(seenOutputPaths.has('5,1->6,1->7,1'), '中路成品应经过 (6,1) 入箱');
+    assert.ok(seenOutputPaths.has('5,2->6,2->6,1->7,1'), '下路成品应经过 (6,1) 入箱');
+
+    // 刷新重读仍为 36 发
+    const reloaded = deserialize(serialize(s))!;
+    assert.equal(reloaded.ammo.pistol1, 36, '刷新重读后库存必须保持 36 发');
+  } finally {
+    unsub();
   }
 });

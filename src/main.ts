@@ -437,7 +437,11 @@ battleHost.addEventListener('click', (e) => {
 
 function tick(): void {
   if (!state) return;
-  record(syncToReal(state, Date.now(), { isOffline: false }));
+  const r = syncToReal(state, Date.now(), { isOffline: false });
+  record(r);
+  if (r.batchesCompleted > 0 || r.wagesDue > 0 || r.events.length > 0) {
+    persist();
+  }
   if (document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'SELECT' && !pointerHeld) {
     render();
   }
@@ -3274,6 +3278,7 @@ wsCanvas.start();
 setInterval(tick, 200);
 setInterval(persist, 5_000);
 window.addEventListener('beforeunload', persist);
+window.addEventListener('pagehide', persist);
 window.addEventListener('resize', () => {
   if (tab === 'workshop' && workshopSub === 'deck') syncDeckHotspots(app);
   else if (isInProductionBay()) { wsCanvas.renderNow(); clampWorkshopPopover(app); }

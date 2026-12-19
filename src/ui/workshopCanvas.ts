@@ -19,6 +19,7 @@ import {
   type BeltChain,
   type CouplerSpec,
   type SplitterVisualSpec,
+  type WorkshopVisualGraph,
 } from '../core/workshopVisual.ts';
 
 function box(
@@ -156,14 +157,20 @@ function drawCoupler(c: CanvasRenderingContext2D, spec: CouplerSpec): void {
   c.restore();
 }
 
-function drawBeltChain(
-  c: CanvasRenderingContext2D,
-  chain: BeltChain,
-  travel: number,
-): void {
+interface BeltDrawHelpers {
+  lo: number;
+  hi: number;
+  pt: (s: number, h: number) => [number, number];
+  at: (s: number, h: number, fn: () => void) => void;
+  traceStrip: (l: number, r: number, h0: number, h1: number, dx?: number) => boolean;
+  strip: (l: number, r: number, h0: number, h1: number, col: string | CanvasGradient, dx?: number) => void;
+  ribbon: (h0: number, h1: number, col: string | CanvasGradient, dx?: number) => void;
+}
+
+function makeBeltHelpers(c: CanvasRenderingContext2D, chain: BeltChain): BeltDrawHelpers | null {
   const lo = 0;
   const hi = chain.totalLength;
-  if (hi <= 2) return;
+  if (hi <= 2) return null;
 
   const pt = (s: number, h: number): [number, number] => {
     const p = sampleBeltChain(chain, s);
@@ -179,10 +186,10 @@ function drawBeltChain(
     c.restore();
   };
 
-  const strip = (l: number, r: number, h0: number, h1: number, col: string | CanvasGradient, dx = 8): void => {
+  const traceStrip = (l: number, r: number, h0: number, h1: number, dx = 8): boolean => {
     const sl = Math.max(lo, l);
     const sr = Math.min(hi, r);
-    if (sr <= sl + 0.1) return;
+    if (sr <= sl + 0.1) return false;
     c.beginPath();
     const n = Math.max(1, Math.ceil((sr - sl) / dx));
     for (let i = 0; i <= n; i++) {
@@ -195,12 +202,27 @@ function drawBeltChain(
       c.lineTo(px, py);
     }
     c.closePath();
+    return true;
+  };
+
+  const strip = (l: number, r: number, h0: number, h1: number, col: string | CanvasGradient, dx = 8): void => {
+    if (!traceStrip(l, r, h0, h1, dx)) return;
     c.fillStyle = col;
     c.fill();
   };
 
   const ribbon = (h0: number, h1: number, col: string | CanvasGradient, dx = 10): void =>
     strip(lo, hi, h0, h1, col, dx);
+
+  return { lo, hi, pt, at, traceStrip, strip, ribbon };
+}
+
+/** Pass 1：绘制单条履带的底层阴影、钢壳外框、侧边滚轮、双侧铜护轨卡箍与状态指示灯 */
+function drawBeltOuterHardware(c: CanvasRenderingContext2D, chain: BeltChain, travel: number): void {
+  const h = makeBeltHelpers(c, chain);
+  if (!h) return;
+  const { lo, hi, pt, at, ribbon } = h;
+  const move = chain.halted ? 0 : travel * chain.speedScale;
 
   // 1. 底部投影与履带钢壳
   c.save();
@@ -212,7 +234,6 @@ function drawBeltChain(
   ribbon(32, 46, '#202b30', 12);
 
   // 2. 侧边滚轮
-  const move = chain.halted ? 0 : travel * chain.speedScale;
   for (let z = lo + 14; z < hi - 8; z += 27) {
     at(z, 38, () => {
       dot(c, 0, 0, 9, '#091317');
@@ -223,10 +244,61 @@ function drawBeltChain(
     });
   }
 
-  // 3. 金属链板槽与流动链板、方向箭头、货物
-  ribbon(-33, 30, '#0e1a21', 10);
+  // 3. 双侧铜护轨（#b87b32 / #f7d28b）与内外独立累计卡箍间距（全部在 Pass 1 底层绘制，汇流交汇处由 Pass 2 履面自然打通）
+  for (const sy of [-40, 26]) {
+    ribbon(sy - 2, sy + 12, '#101b20', 10);
+    ribbon(sy, sy + 9, '#805025', 10);
+    ribbon(sy, sy + 6, '#b87b32', 10);
+    ribbon(sy, sy + 3, '#daa957', 10);
+    ribbon(sy + 1, sy + 2.2, '#f7d28b', 10);
+    ribbon(sy + 8, sy + 9, '#5b391a', 10);
+
+    let pitch = 43;
+    const ch = sy + 5;
+    for (let z = lo + 4; z < hi - 12; z += 4) {
+      const p0 = pt(z - 4, ch);
+      const p1 = pt(z, ch);
+      pitch += Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      if (pitch < 96) continue;
+      pitch -= 96;
+      at(z, ch, () => {
+        box(c, -10, -7, 21, 14, '#101b22', 2);
+        box(c, -9, -6, 19, 11, grad(c, 0, -6, 0, 11, '#91a09e', '#435561', '#1b292f'), 2);
+        bolt(c, 0, -1, 3.3);
+      });
+    }
+  }
+
+  // 4. 侧边状态指示灯（绿运行 / 琥珀停滞）
+  for (let z = lo + 56; z < hi - 28; z += 112) {
+    at(z, 42, () => {
+      box(c, -12, -5, 24, 10, '#162328', 3);
+      box(c, -7, -2, 14, 4, chain.halted ? '#ebb058' : '#7dd6ad', 2);
+    });
+  }
+}
+
+/** Pass 2：绘制单条履带的连续内部履面（[-31, 26] 与双侧铜护轨内沿精确贴合，汇流交汇处无缝融通） */
+function drawBeltBedSurface(c: CanvasRenderingContext2D, chain: BeltChain): void {
+  const h = makeBeltHelpers(c, chain);
+  if (!h) return;
+  h.ribbon(-31, 26, '#0e1a21', 10);
+}
+
+/** Pass 3：绘制单条履带的流动金属链板与方向箭头（严格裁剪在内部履面内，不重绘任何护轨边框） */
+function drawBeltSlatsAndChevrons(c: CanvasRenderingContext2D, chain: BeltChain, travel: number): void {
+  const h = makeBeltHelpers(c, chain);
+  if (!h) return;
+  const { lo, hi, pt, at, traceStrip, strip } = h;
+  const move = chain.halted ? 0 : travel * chain.speedScale;
+
   c.save();
+  if (!traceStrip(lo, hi, -31, 26, 10)) {
+    c.restore();
+    return;
+  }
   c.clip();
+
   const slatOffset = ((move % 17) + 17) % 17;
   for (let u = slatOffset - 17; u < hi + 4; u += 17) {
     const mid = sampleBeltChain(chain, Math.max(lo, Math.min(hi, u + 7.85)));
@@ -236,8 +308,8 @@ function drawBeltChain(
       c,
       mid.x - 31 * nx,
       mid.y - 31 * ny,
-      60 * nx,
-      60 * ny,
+      57 * nx,
+      57 * ny,
       '#141e23',
       '#3f515b',
       '#65737a',
@@ -245,9 +317,9 @@ function drawBeltChain(
       '#27333d',
       '#1c272d',
     );
-    strip(u, u + 15.7, -33, 30, bar, 6);
-    strip(u + 1, u + 2.5, -30, 26, '#b1c3c34d', 6);
-    strip(u + 13, u + 15, -30, 26, '#10151c85', 6);
+    strip(u, u + 15.7, -31, 26, bar, 6);
+    strip(u + 1, u + 2.5, -28, 23, '#b1c3c34d', 6);
+    strip(u + 13, u + 15, -28, 23, '#10151c85', 6);
     if (u + 7.85 >= lo && u + 7.85 <= hi) {
       at(u + 7.85, 0, () => {
         for (let j = 0; j < 3; j++) box(c, -2.8, -16 + j * 13, 5.6, 2, '#111b2070', 1);
@@ -276,39 +348,29 @@ function drawBeltChain(
   }
 
   c.restore();
+}
 
-  // 4. 双侧铜护轨（#b87b32 / #f7d28b）与内外独立累计卡箍间距（避免内弯扎堆）
-  for (const sy of [-40, 26]) {
-    ribbon(sy - 2, sy + 12, '#101b20', 10);
-    ribbon(sy, sy + 9, '#805025', 10);
-    ribbon(sy, sy + 6, '#b87b32', 10);
-    ribbon(sy, sy + 3, '#daa957', 10);
-    ribbon(sy + 1, sy + 2.2, '#f7d28b', 10);
-    ribbon(sy + 8, sy + 9, '#5b391a', 10);
-
-    let pitch = 43;
-    const h = sy + 5;
-    for (let z = lo + 4; z < hi - 12; z += 4) {
-      const p0 = pt(z - 4, h);
-      const p1 = pt(z, h);
-      pitch += Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-      if (pitch < 96) continue;
-      pitch -= 96;
-      at(z, h, () => {
-        box(c, -10, -7, 21, 14, '#101b22', 2);
-        box(c, -9, -6, 19, 11, grad(c, 0, -6, 0, 11, '#91a09e', '#435561', '#1b292f'), 2);
-        bolt(c, 0, -1, 3.3);
-      });
-    }
+/**
+ * 全局多 Pass 分层绘制整张工坊的连续履带与汇流支轨（停滞支路先于活动支路）：
+ * - Pass 1：所有链的底座阴影、钢壳外框、侧边滚轮、铜护轨卡箍与状态灯；
+ * - Pass 2：所有链的连续履面（在汇流格内将各支路履面融通，彻底消除任意护轨横切有效通路）；
+ * - Pass 3：所有链的流动链板与方向箭头（绝不重画护轨边框）。
+ */
+export function drawBeltGraphMultiPass(
+  c: CanvasRenderingContext2D,
+  graph: Pick<WorkshopVisualGraph, 'chains'>,
+  travel: number,
+): void {
+  const ordered: BeltChain[] = [];
+  for (const chain of graph.chains) {
+    if (chain.halted) ordered.push(chain);
   }
-
-  // 5. 侧边状态指示灯（绿运行 / 琥珀停滞）
-  for (let z = lo + 56; z < hi - 28; z += 112) {
-    at(z, 42, () => {
-      box(c, -12, -5, 24, 10, '#162328', 3);
-      box(c, -7, -2, 14, 4, chain.halted ? '#ebb058' : '#7dd6ad', 2);
-    });
+  for (const chain of graph.chains) {
+    if (!chain.halted) ordered.push(chain);
   }
+  for (const chain of ordered) drawBeltOuterHardware(c, chain, travel);
+  for (const chain of ordered) drawBeltBedSurface(c, chain);
+  for (const chain of ordered) drawBeltSlatsAndChevrons(c, chain, travel);
 }
 
 function drawSplitter(
@@ -579,13 +641,8 @@ export class WorkshopCanvasController {
     this.ensureStateBound(s);
     this.cargo.sync(s, dt * 1000, now);
 
-    // 2. 连续履带链与汇流支轨（停滞支路先绘，活动支路压覆其上；仅画履带本体，不画假货）
-    for (const chain of graph.chains) {
-      if (chain.halted) drawBeltChain(c, chain, this.travel);
-    }
-    for (const chain of graph.chains) {
-      if (!chain.halted) drawBeltChain(c, chain, this.travel);
-    }
+    // 2. 全局多 Pass 分层绘制连续履带链与汇流支轨（Pass 1 护轨外框 -> Pass 2 融通履面 -> Pass 3 链板箭头）
+    drawBeltGraphMultiPass(c, graph, this.travel);
 
     // 2.5 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
     for (const parcel of this.cargo.getParcels()) {
