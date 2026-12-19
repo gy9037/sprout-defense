@@ -101,7 +101,7 @@ export function createInitialWorld(): WorldState {
       if (id === MAP_TILE_IDS.ark) {
         tiles.push({ id, x, y, kind: 'ark', name: '方舟', revealed: true });
       } else if (id === MAP_TILE_IDS.tutorialWreck) {
-        tiles.push({ id, x, y, kind: 'tutorial_wreck', name: '教学残骸', revealed: true });
+        tiles.push({ id, x, y, kind: 'tutorial_wreck', name: '近海漂浮残骸', revealed: true });
       } else if (rpSpec) {
         tiles.push({
           id,
@@ -150,6 +150,9 @@ export function createInitialWorld(): WorldState {
 /** 老存档迁移补齐 RC4 新增高阶占领点（不影响已占领的沿岸回收场及其他节点） */
 export function patchWorldResourcePoints(world: WorldState): void {
   for (const tile of world.tiles) {
+    if (tile.id === MAP_TILE_IDS.tutorialWreck || tile.kind === 'tutorial_wreck') {
+      tile.name = '近海漂浮残骸';
+    }
     const spec = RESOURCE_POINT_SPECS[tile.id];
     if (!spec) continue;
     if (tile.kind !== 'resource_point' || !tile.resourcePoint) {

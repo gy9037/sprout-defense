@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { BATTLE_ASSETS } from '../assets/battle.ts';
+import { BATTLE_ASSETS, battleBgForTile } from '../assets/battle.ts';
 import {
   commandAttackEnemy,
   commandMove,
@@ -44,7 +44,7 @@ class SalvageYardScene extends Phaser.Scene {
   }
 
   preload(): void {
-    this.load.image('bg-yard', BATTLE_ASSETS.bgSalvageYard);
+    this.load.image('bg-yard', battleBgForTile(this.cb.getBattle()?.targetTileId ?? ''));
     this.load.image('unit-pistol', BATTLE_ASSETS.unitPistol);
     this.load.image('unit-rifle', BATTLE_ASSETS.unitRifle);
     this.load.image('enemy-mutant', BATTLE_ASSETS.enemyMutant);
@@ -311,6 +311,13 @@ class SalvageYardScene extends Phaser.Scene {
       if (selected) {
         this.gfx.lineStyle(2.5, 0xd9a441, 1);
         this.gfx.strokeEllipse(px, py + 2, 36, 16);
+        // RC8 战术可视化：选中单位显示武器射程圈（手枪 5.5 格 vs AK-47 7.2 格）
+        const rangePx = BATTLE.weapons[u.activeWeapon].range * TILE_PX;
+        const rangeColor = u.activeWeapon === 'ak47' ? 0x86b3d1 : 0xf6c16a;
+        this.gfx.lineStyle(2, rangeColor, 0.58);
+        this.gfx.fillStyle(rangeColor, 0.06);
+        this.gfx.fillCircle(px, py, rangePx);
+        this.gfx.strokeCircle(px, py, rangePx);
       }
 
       // 移动目标标记
@@ -328,10 +335,15 @@ class SalvageYardScene extends Phaser.Scene {
 
       const ammoNow = u.activeWeapon === u.primaryWeapon ? u.ammo : u.backupPistolAmmo;
       const wTag = u.activeWeapon === 'ak47' ? 'AK' : '手枪';
+      const isMoving = b.phase === 'active' && (u.isMoving || u.moveTarget !== null);
+      const lowAmmo = ammoNow <= 6;
+      const moveTag = isMoving ? ' 移55%' : '';
+      const ammoTag = ammoNow === 0 ? ' 空弹' : lowAmmo ? ' 弹紧' : '';
       lbl!
         .setVisible(true)
         .setPosition(px, py - 66)
-        .setText(`#${u.squadIndex + 1} ${wTag}:${ammoNow}`);
+        .setColor(ammoNow === 0 ? '#ff7b6b' : lowAmmo ? '#f6c16a' : isMoving ? '#f2c094' : '#e6e4dc')
+        .setText(`#${u.squadIndex + 1} ${wTag}:${ammoNow}${ammoTag}${moveTag}`);
     }
 
     // 变异怪敌人
