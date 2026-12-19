@@ -329,3 +329,157 @@ export function evaluateDispatchAddShortage(
     reasonText: canAdd ? '' : `${prefix}${parts.join('；')}`,
   };
 }
+
+export interface MapDispatchReadiness {
+  ready: boolean;
+  reasonKind: 'ready' | 'expedition' | 'battle' | 'worker' | 'weapon' | 'ammo' | 'preset';
+  /** 区域图与研发室共用的可读状态/缺口说明 */
+  summary: string;
+  missingAmmo?: number;
+  requiredAmmo?: number;
+  haveAmmo?: number;
+  ammoName?: string;
+  presetName?: string;
+}
+
+/**
+ * 区域图与研发室共用的唯一出征就绪判定：
+ * - 严格按装备配套方案（loadoutPresets / 当前所选方案）核对在途状态、待命人力、武器与带弹量；
+ * - 弹药不足（哪怕有 1 发或 11 发但不满足配套需求 12/24 发）一律判未就绪并给出精确缺口。
+ */
+export function evaluateMapDispatchReadiness(
+  s: GameState,
+  selectedCounts?: Readonly<Record<string, number>>,
+): MapDispatchReadiness {
+  if (s.activeBattle) {
+    return {
+      ready: false,
+      reasonKind: 'battle',
+      summary: '小队正在交战中，战斗结束后才可再次派遣',
+    };
+  }
+  if (s.expedition) {
+    const remSec = Math.max(0, Math.ceil(s.expedition.remainingMs / 1000));
+    return {
+      ready: false,
+      reasonKind: 'expedition',
+      summary: `小队出征在途（剩余 ${remSec}s），返航后才可再次派遣`,
+    };
+  }
+  const idle = idleWorkers(s);
+  if (idle < 1) {
+    return {
+      ready: false,
+      reasonKind: 'worker',
+      summary: '无待命队员（需至少 1 名待命船员）',
+    };
+  }
+
+  // 若调用方传入了当前地图选人方案且已选人数 > 0，优先按该方案核对
+  if (selectedCounts) {
+    const squad = buildSquadFromPresetCounts(s, selectedCounts);
+    if (squad.length > 0) {
+      if (squad.length > idle) {
+        return {
+          ready: false,
+          reasonKind: 'worker',
+          summary: `待命队员不足（现有 ${idle}/${squad.length} 人）`,
+        };
+      }
+      let needPistols = 0;
+      let needRifles = 0;
+      const needAmmo: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+      for (const m of squad) {
+        if (m.weapon === 'pistol') needPistols += 1;
+        else needRifles += 1;
+        needAmmo[WEAPONS[m.weapon].ammoRecipe] += m.ammo;
+      }
+      if (needPistols > s.pistols) {
+        return {
+          ready: false,
+          reasonKind: 'weapon',
+          summary: `手枪不足（现有 ${s.pistols}/${needPistols} 把）`,
+        };
+      }
+      if (needRifles > s.rifles) {
+        return {
+          ready: false,
+          reasonKind: 'weapon',
+          summary: `AK-47 不足（现有 ${s.rifles}/${needRifles} 把）`,
+        };
+      }
+      for (const rec of ['pistol1', 'rifle1'] as const) {
+        if (needAmmo[rec] > s.ammo[rec]) {
+          const missing = needAmmo[rec] - s.ammo[rec];
+          const ammoName = RECIPES[rec].name;
+          return {
+            ready: false,
+            reasonKind: 'ammo',
+            missingAmmo: missing,
+            requiredAmmo: needAmmo[rec],
+            haveAmmo: s.ammo[rec],
+            ammoName,
+            summary: `${ammoName}不足（现有 ${s.ammo[rec]}/${needAmmo[rec]} 发，缺 ${missing} 发）`,
+          };
+        }
+      }
+      return {
+        ready: true,
+        reasonKind: 'ready',
+        summary: '小队与装备配套已就绪，可立即派遣',
+      };
+    }
+  }
+
+  // 未选定具体人数时：按已配置的全部装备配套方案核对是否至少有 1 套可配齐出征
+  if (s.loadoutPresets.length === 0) {
+    return {
+      ready: false,
+      reasonKind: 'preset',
+      summary: '尚未配置可用装备配套',
+    };
+  }
+
+  const infos = s.loadoutPresets.map((preset) => ({
+    preset,
+    info: evaluatePresetStock(s, preset),
+  }));
+
+  if (infos.some((x) => x.info.maxSets >= 1)) {
+    return {
+      ready: true,
+      reasonKind: 'ready',
+      summary: '小队与装备配套已就绪，可立即派遣',
+    };
+  }
+
+  // 无任何配套可配齐：优先报告已有武器但缺弹药的配套（取缺弹最少的方案）
+  const ammoBlocked = infos
+    .filter((x) => x.info.weaponStock >= 1 && x.info.ammoStock < x.preset.ammo)
+    .sort((a, b) => (a.preset.ammo - a.info.ammoStock) - (b.preset.ammo - b.info.ammoStock));
+
+  if (ammoBlocked.length > 0) {
+    const { preset, info } = ammoBlocked[0]!;
+    const missing = preset.ammo - info.ammoStock;
+    const ammoName = RECIPES[info.ammoRecipe].name;
+    return {
+      ready: false,
+      reasonKind: 'ammo',
+      missingAmmo: missing,
+      requiredAmmo: preset.ammo,
+      haveAmmo: info.ammoStock,
+      ammoName,
+      presetName: preset.name,
+      summary: `${ammoName}不足（${preset.name}需 ${preset.ammo} 发，现有 ${info.ammoStock} 发，缺 ${missing} 发）`,
+    };
+  }
+
+  const first = infos[0]!;
+  const wName = WEAPONS[first.preset.weapon].name;
+  return {
+    ready: false,
+    reasonKind: 'weapon',
+    presetName: first.preset.name,
+    summary: first.info.shortageText ?? `缺少可用武器（${wName}不足）`,
+  };
+}

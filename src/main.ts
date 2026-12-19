@@ -1,6 +1,30 @@
 import './ui/style.css';
 import { renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
+import { WorkshopCanvasController } from './ui/workshopCanvas.ts';
+import {
+  clampWorkshopPopover,
+  subCrumb,
+  syncDeckHotspots,
+  v17DeckView,
+  v17HeaderView,
+  v17MachineSpriteHtml,
+  v17OpsFooterView,
+  v17ProductionView,
+  v17ResearchView,
+  v17WorkbenchView,
+  type DeckHotspotId,
+} from './ui/v17Views.ts';
+import { evaluateMainlineGoal, evaluateResearchTree, syncMainlineProgress } from './core/workshopVisual.ts';
+import {
+  evaluateOnboarding,
+  isTipSeen,
+  markTipSeen,
+  resumeOnboardingGuide,
+  skipOnboardingGuide,
+  type OnboardingEvaluation,
+  type OnboardingTipId,
+} from './core/onboarding.ts';
 import {
   DIR_ARROWS,
   DIR_NAMES,
@@ -16,6 +40,7 @@ import {
   pressSpeedMultiplier,
   pressTargetMs,
   remainingQuota,
+  subscribeWorkshopFlowEvents,
   syncWorkshopStaffToBaseLine,
   type Dir,
   type WorkshopTileType,
@@ -37,6 +62,7 @@ import {
   type WeaponId,
 } from './core/config.ts';
 import * as act from './core/actions.ts';
+import { quoteAmmoSale } from './core/market.ts';
 import { evaluateOfflineProfitability, forecast } from './core/preview.ts';
 import {
   apprenticeLinesAllowed,
@@ -65,12 +91,14 @@ import {
   totalQuotaRemaining,
 } from './core/world.ts';
 
-type Tab = 'production' | 'market' | 'loadout' | 'region';
+type Tab = 'workshop' | 'research' | 'market' | 'loadout' | 'region';
+type WorkshopSub = 'deck' | 'line' | 'workbench' | 'warehouse';
 type Mode = 'play' | 'test';
 
 const BUILD = __BUILD_ID__;
 const MODE_KEY = 'sprout-defense/mode';
 const PRESET_KEY = 'sprout-defense/test-preset';
+const DECK_LABELS_KEY = 'sprout-defense/deck-labels';
 const LEVEL_ROMAN = ['', 'Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ'] as const;
 
 const app = document.getElementById('app')!;
@@ -81,9 +109,16 @@ const kv = window.localStorage;
 
 let mode: Mode = kv.getItem(MODE_KEY) === 'test' ? 'test' : 'play';
 let state: GameState | null = null;
-let tab: Tab = 'production';
+let tab: Tab = 'workshop';
+let workshopSub: WorkshopSub = 'deck';
+let deckLabelsOn = kv.getItem(DECK_LABELS_KEY) !== 'off';
+let opsDrawerOpen = false;
+let wsBuildMode = false;
+let selectedTechIdx = 0;
 let toast = '';
+let toastKind: 'ok' | 'warn' | 'info' = 'info';
 let toastTimer = 0;
+let goalBarCollapsed = false;
 let wagePopText = '';
 let wagePopTimer = 0;
 let buyPopText = '';
@@ -108,6 +143,22 @@ let battleSettlement: BattleSettlement | null = null;
 let confirmingReset = false;
 let repayInput: number | null = null;
 let selectedTileId: string = MAP_TILE_IDS.tutorialWreck;
+let activeOnboarding: OnboardingEvaluation = { activeTip: null, pulseTargets: new Set() };
+let milestoneCard: { badge: string; title: string; body: string } | null = null;
+let milestoneTimer = 0;
+
+function pulseCls(target: string): string {
+  return activeOnboarding.pulseTargets.has(target) ? ' guide-pulse' : '';
+}
+
+function showMilestoneCard(badge: string, title: string, body: string): void {
+  milestoneCard = { badge, title, body };
+  clearTimeout(milestoneTimer);
+  milestoneTimer = window.setTimeout(() => {
+    milestoneCard = null;
+    render();
+  }, 4600);
+}
 /** 区域图出征选择的各套装备配套数量（key: presetId） */
 let expeditionPresetCounts: Record<string, number> = {};
 /** 备战页「新增配套」表单暂存 */
@@ -122,9 +173,16 @@ let lastHtml = '';
 let battleView: BattleView | null = null;
 const ledger: string[] = [];
 
+const isInProductionBay = (): boolean => tab === 'workshop' && workshopSub === 'line';
+const wsCanvas = new WorkshopCanvasController({
+  getState: () => state,
+  isVisible: () => Boolean(state && !state.activeBattle && isInProductionBay()),
+});
+subscribeWorkshopFlowEvents((ev) => wsCanvas.onFlowEvent(ev));
+
 const saveKey = (): string => (mode === 'test' ? TEST_SAVE_KEY : SAVE_KEY);
 const persist = (): void => {
-  if (state) save(kv, state, saveKey());
+  if (state) { syncMainlineProgress(state); save(kv, state, saveKey()); }
 };
 
 // 只读战场状态查询接口，便于无头 Chrome 冒烟测试定位真实画布坐标（不修改任何状态）
@@ -178,7 +236,12 @@ function handleBattleEnded(): void {
   const r = emptyReport();
   const res = act.settleActiveBattle(state, r);
   record(r);
-  if (res) battleSettlement = res;
+  if (res) {
+    battleSettlement = res;
+    if (res.outcome === 'victory') {
+      showMilestoneCard('据点光复', `已攻占「${res.targetName}」`, '新补给线已接入潜航方舟仓库，可持续提供战备补给。');
+    }
+  }
   persist();
   syncBattleMount();
   render();
@@ -265,6 +328,7 @@ function renderBattleHud(): void {
   if (!statusBox || !actionsBox) {
     battleHud.innerHTML = `
       <div id="battle-hud-status"></div>
+      <div id="battle-hud-tactic"></div>
       <div id="battle-hud-actions" class="row">
         <button data-battle-act="start-battle" class="btn-primary">开始行动</button>
         <button data-battle-act="retreat">请求撤退（8 秒）</button>
@@ -278,32 +342,54 @@ function renderBattleHud(): void {
 
   const rp = findTile(state!.world, b.targetTileId)?.resourcePoint;
   const gBar = garrisonBarHtml(alivePatrol, aliveNest, rp?.patrolMax ?? BATTLE.patrolMax, rp?.nestMax ?? BATTLE.nestMax);
+  const compactReinf =
+    b.reinforcementsRemaining > 0
+      ? `增援 ${b.reinforcementsRemaining} 只(50%出)`
+      : '无增援';
   statusBox.innerHTML = `
     <div class="battle-hud-bar">
-      <b>2.5D 战场 · ${esc(b.targetName)}</b>
-      <span class="badge ${isDeploy ? 'warn' : 'ok'}" data-k="battle-phase">${isDeploy ? '战前部署暂停中' : '行动中'}</span>
+      <b>${esc(b.targetName)}</b>
+      <span class="badge ${isDeploy ? 'warn' : 'ok'}" data-k="battle-phase">${isDeploy ? '部署中' : '行动中'}</span>
       <div class="capture-bar"><div class="capture-fill" style="width:${pct.toFixed(1)}%"></div></div>
-      <span>占领 <b data-k="battle-capture">${pct.toFixed(0)}%</b>（${(b.captureMs / 1000).toFixed(1)}/20.0 秒）</span>
-      <span class="${statusCls}" data-k="battle-status">${isDeploy ? `场上已明牌 ${b.enemies.length} 只初期巡逻守军，右键部署区调位` : CAPTURE_STATUS_TEXT[b.captureStatus]}</span>
+      <span>占领 <b data-k="battle-capture">${pct.toFixed(0)}%</b>（${(b.captureMs / 1000).toFixed(1)}/20s）</span>
+      <span class="${statusCls}" data-k="battle-status">${isDeploy ? `明牌 ${b.enemies.length} 只巡逻怪 · 右键调位` : CAPTURE_STATUS_TEXT[b.captureStatus]}</span>
       ${
         b.retreatRemainingMs !== null
-          ? `<span class="warn" data-k="battle-retreat">撤离倒计时 ${(b.retreatRemainingMs / 1000).toFixed(1)} 秒（期间仍可移动部署）</span>`
+          ? `<span class="warn" data-k="battle-retreat">撤离倒计时 ${(b.retreatRemainingMs / 1000).toFixed(1)} 秒</span>`
           : ''
       }
     </div>
-    <div class="row">
+    <div class="row battle-hud-sub">
       ${unitTags}
       <span>守军 ${gBar} <b>${alivePatrol + aliveNest}/${b.garrisonMax}</b></span>
-      <span class="badge ${b.reinforcementsRemaining > 0 ? 'warn' : 'info'}" data-k="battle-reinf">${reinfText}</span>
-      <span class="muted" data-k="battle-groups">编组（Ctrl+1/2/3 保存，1/2/3 选中）：${groupInfo}</span>
-      <span class="muted">战利品：原料 ${b.lootCollected.materials}、枪械零件 ${b.lootCollected.gunParts}</span>
+      <span class="badge ${b.reinforcementsRemaining > 0 ? 'warn' : 'info'}" data-k="battle-reinf" title="${esc(reinfText)}">${compactReinf}</span>
+      <span class="muted" data-k="battle-groups" title="Ctrl+1/2/3 保存编组，按 1/2/3 选中">${groupInfo}</span>
+      <span class="muted">战利品 料+${b.lootCollected.materials} 零件+${b.lootCollected.gunParts}</span>
     </div>`;
+
+  const tacticBox = battleHud.querySelector<HTMLElement>('#battle-hud-tactic');
+  const showTacticCard = Boolean(
+    isDeploy && state && !state.flags.guideSkipped && !isTipSeen(state, 'step5_battle_deploy'),
+  );
+  if (tacticBox) {
+    tacticBox.innerHTML = showTacticCard
+      ? `<div class="battle-tactic-legend" data-k="battle-tactic-legend">
+          <div class="btl-items">
+            <span class="btl-item"><b>🖱 左键</b> 点选 / 拖框多选队员</span>
+            <span class="btl-item"><b>🎯 右键</b> 调整部署站位 / 集火目标</span>
+            <span class="btl-item"><b>🛡 站定</b> 静止射击命中率显著高于移动</span>
+          </div>
+          <button data-battle-act="dismiss-tactic" class="btn-subtle" style="font-size:11.5px">知道了</button>
+        </div>`
+      : '';
+  }
 
   const startBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="start-battle"]')!;
   const retreatBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="retreat"]')!;
   const stepBtn = actionsBox.querySelector<HTMLButtonElement>('[data-battle-act="step-10s"]')!;
   const hintSpan = actionsBox.querySelector<HTMLElement>('#battle-hud-hint')!;
   startBtn.hidden = !isDeploy;
+  startBtn.classList.toggle('guide-pulse', showTacticCard);
   retreatBtn.disabled = b.retreatRemainingMs !== null || isDeploy;
   stepBtn.hidden = !(mode === 'test' && !isDeploy);
   hintSpan.textContent = isDeploy
@@ -316,7 +402,15 @@ battleHost.addEventListener('click', (e) => {
   if (!btn || btn.disabled || !state?.activeBattle) return;
   const a = btn.dataset.battleAct;
   if (a === 'start-battle') {
+    if (!isTipSeen(state, 'step5_battle_deploy')) {
+      markTipSeen(state, 'step5_battle_deploy');
+      persist();
+    }
     act.startBattlePhase(state.activeBattle);
+    renderBattleHud();
+  } else if (a === 'dismiss-tactic') {
+    markTipSeen(state, 'step5_battle_deploy');
+    persist();
     renderBattleHud();
   } else if (a === 'retreat') {
     act.requestRetreat(state.activeBattle);
@@ -351,25 +445,22 @@ function tick(): void {
 
 function triggerPressFloatPops(s: GameState, r: Report): void {
   if (!s.workshop.active) return;
-  const totalRounds = (r.ammoProduced.pistol1 ?? 0) + (r.ammoProduced.rifle1 ?? 0);
-  if (totalRounds <= 0) return;
-  const snap = getWorkshopStaffSnapshot(s);
+  const byPress = r.producedByPress;
+  if (!byPress) return;
   const until = Date.now() + 1600;
-  for (const pid of snap.runningPressIds) {
-    const cell = s.workshop.layout[pid];
-    if (!cell) continue;
-    const rec = cell.recipe ?? 'pistol1';
-    const rounds = r.ammoProduced[rec] ?? 0;
-    if (rounds > 0) {
-      wsFloatPops[pid] = { text: `+${RECIPES[rec].roundsPerBatch} 弹`, until };
+  for (const [pid, rounds] of Object.entries(byPress)) {
+    if (rounds > 0 && s.workshop.layout[pid]?.type === 'press') {
+      wsFloatPops[pid] = { text: `+${rounds} 弹`, until };
     }
   }
 }
 
-function record(r: Report): void {
+function record(r: Report, opts?: { silentToast?: boolean }): void {
   if (!state) return;
-  triggerPressFloatPops(state, r);
-  if (r.wagesPaid > 0) triggerWagePop(r.wagesPaid);
+  if (!opts?.silentToast) {
+    triggerPressFloatPops(state, r);
+    if (r.wagesPaid > 0) triggerWagePop(r.wagesPaid);
+  }
   if (r.wagesDue > 0) {
     const minute = Math.floor(state.clockMs / MINUTE_MS);
     let line = `第 ${minute} 分钟工资：应付 ${r.wagesDue}，实付 ${r.wagesPaid}`;
@@ -378,8 +469,23 @@ function record(r: Report): void {
       line += `；遣散待命 ${r.dismissedIdle}、制造 ${r.dismissedProduction}`;
     ledger.unshift(line);
   }
-  for (const e of r.events) if (!e.startsWith('欠付')) ledger.unshift(e);
-  if (r.events.length || r.debtAdded) showToast([...r.events].join('；') || `欠薪 +${r.debtAdded}`);
+  const nonDebtEvents = r.events.filter((e) => !e.startsWith('欠付'));
+  if (nonDebtEvents.length > 6) {
+    const summaryParts: string[] = [];
+    if (r.resourceMaterialsGained > 0) summaryParts.push(`资源点累计入仓 +${fmtNum(r.resourceMaterialsGained)} 份原料`);
+    if (r.resourceMoneyGained > 0) summaryParts.push(`资源点金币 +${fmtNum(r.resourceMoneyGained)}`);
+    if (r.autoSoldIncome > 0) summaryParts.push(`自动卖弹 +${fmtNum(r.autoSoldIncome)} 金`);
+    ledger.unshift(summaryParts.length ? `离线汇总：${summaryParts.join('，')}` : `离线共记录 ${nonDebtEvents.length} 条动态`);
+  } else {
+    for (const e of nonDebtEvents) ledger.unshift(e);
+  }
+  if (!opts?.silentToast && (r.events.length || r.debtAdded)) {
+    const toastText =
+      r.events.length > 2
+        ? `${r.events.slice(0, 2).join('；')} 等 ${r.events.length} 条动态`
+        : [...r.events].join('；') || `欠薪 +${r.debtAdded}`;
+    showToast(toastText, r.debtAdded > 0 ? 'warn' : undefined);
+  }
   ledger.length = Math.min(ledger.length, 16);
 }
 
@@ -390,19 +496,26 @@ function run(fn: (s: GameState) => act.Result, onOkMsg?: string): void {
   record(syncToReal(state, Date.now(), { isOffline: false }));
   const r = fn(state);
   if (!r.ok) {
-    showToast(r.reason);
+    showToast(r.reason, 'warn');
   } else if (onOkMsg) {
     ledger.unshift(onOkMsg);
     ledger.length = Math.min(ledger.length, 16);
-    showToast(onOkMsg);
+    showToast(onOkMsg, 'ok');
   }
   persist();
   syncBattleMount();
   render();
 }
 
-function showToast(msg: string): void {
+function inferToastKind(msg: string): 'ok' | 'warn' | 'info' {
+  if (/(不足|欠薪|欠付|禁止|无法|失败|已锁定|请先|保护|未连通|未找到|不可)/.test(msg)) return 'warn';
+  if (/(获得|完成|解锁|修复|占领|扩建|招募|出售|购入|清零|已开启|已保存|\+\d)/.test(msg)) return 'ok';
+  return 'info';
+}
+
+function showToast(msg: string, kind?: 'ok' | 'warn' | 'info'): void {
   toast = msg;
+  toastKind = kind ?? inferToastKind(msg);
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toast = '';
@@ -427,6 +540,7 @@ function loadPreset(id: string): void {
   const p = findPreset(id);
   if (!p) return;
   state = p.make(Date.now());
+  wsCanvas.reset();
   kv.setItem(PRESET_KEY, id);
   ledger.length = 0;
   toast = '';
@@ -445,15 +559,21 @@ function loadPreset(id: string): void {
     selectedTileId = MAP_TILE_IDS.tutorialWreck;
     expeditionPresetCounts = { 'preset-pistol': 1 };
     tab = 'region';
-  } else if (id === 'A06' || id === 'A18' || id === 'A14') {
+  } else if (id === 'A06' || id === 'A18') {
     selectedTileId = MAP_TILE_IDS.tutorialWreck;
     expeditionPresetCounts = { 'preset-pistol': 1 };
-    marketSubTab = id === 'A14' ? 'goods' : 'workbench';
+    tab = 'workshop';
+    workshopSub = 'workbench';
+  } else if (id === 'A14') {
+    selectedTileId = MAP_TILE_IDS.tutorialWreck;
+    expeditionPresetCounts = { 'preset-pistol': 1 };
     tab = 'market';
   } else if (id === 'A13' || id === 'A17') {
-    tab = 'production';
+    tab = 'workshop';
+    workshopSub = 'line';
   } else {
-    tab = 'production';
+    tab = 'workshop';
+    workshopSub = 'deck';
   }
 
   persist();
@@ -483,41 +603,166 @@ function render(): void {
     return;
   }
   const s = state;
+  const isWorkshopJammed = evaluateWorkshopBalance(s).overallStatus === 'jammed';
+  const onboardingTab =
+    tab === 'workshop' && workshopSub === 'workbench'
+      ? 'market'
+      : tab === 'workshop' || tab === 'research'
+        ? 'production'
+        : tab;
+  const onboardingMkSub: 'goods' | 'workbench' =
+    tab === 'workshop' && workshopSub === 'workbench' ? 'workbench' : 'goods';
+  activeOnboarding = evaluateOnboarding(s, {
+    activeTab: onboardingTab,
+    marketSubTab: onboardingMkSub,
+    isWorkshopJammed,
+  });
+  const techSummary = evaluateResearchTree(s, expeditionPresetCounts);
+  const legacyBlock =
+    mode === 'test' && !s.workshop.active
+      ? `<div style="margin-top:12px">${s.lines.map((l) => lineCardView(s, l, idleWorkers(s), act.recruitBlock(s))).join('')}</div>`
+      : '';
+
+  let bodyHtml = '';
+  if (tab === 'workshop') {
+    if (workshopSub === 'deck') {
+      bodyHtml = v17DeckView(s, { deckLabelsOn, pulseCls, expeditionPresetCounts });
+    } else if (workshopSub === 'line') {
+      bodyHtml = v17ProductionView(s, {
+        wsBuildMode,
+        wsTool,
+        wsSelected,
+        wsQuickBuildCell,
+        wsDragFrom,
+        wsDragOver,
+        wsDir,
+        wsNotice,
+        wsFloatPops,
+        pulseCls,
+        legacyBlock,
+      });
+    } else if (workshopSub === 'workbench') {
+      bodyHtml = v17WorkbenchView(s, { pulseCls });
+    } else {
+      bodyHtml = `${subCrumb('物资仓', `原料 ${s.materials} · 手枪弹 ${s.ammo.pistol1} · 步枪弹 ${s.ammo.rifle1}`)}${warehouseView(s)}`;
+    }
+  } else if (tab === 'research') {
+    bodyHtml = v17ResearchView(s, selectedTechIdx, expeditionPresetCounts);
+  } else if (tab === 'market') {
+    bodyHtml = marketView(s);
+  } else if (tab === 'loadout') {
+    bodyHtml = loadoutView(s);
+  } else {
+    bodyHtml = regionView(s);
+  }
+
   setHtml(`
     ${banner}
-    ${header(s)}
-    <nav class="tabs" data-k="main-nav">
-      ${tabBtn('production', '工坊与仓库')}
-      ${tabBtn('market', '黑市／整备台')}
+    ${v17HeaderView(s, { wagePopText, repayInput, pulseCls })}
+    <nav class="v17-nav" data-k="main-nav">
+      ${tabBtn('workshop', '工坊')}
+      ${tabBtn('research', '研发', techSummary.readyCount > 0)}
+      ${tabBtn('market', '黑市')}
       ${tabBtn('loadout', '备战')}
       ${tabBtn('region', '区域图')}
     </nav>
-    ${
-      tab === 'production'
-        ? productionView(s)
-        : tab === 'market'
-          ? marketView(s)
-          : tab === 'loadout'
-            ? loadoutView(s)
-            : regionView(s)
-    }
-    ${footer()}
+    ${mainlineGuideBar(s)}
+    ${coachmarkBar(s)}
+    ${bodyHtml}
+    ${v17OpsFooterView(s, { opsDrawerOpen, ledger, buildId: BUILD, mode, confirmingReset, pulseCls })}
     ${offlineReport ? offlineView(offlineReport) : ''}
     ${battleSettlement ? battleSettlementView(battleSettlement) : ''}
-    ${toast ? `<div class="toast">${esc(toast)}</div>` : ''}
+    ${
+      milestoneCard
+        ? `<div class="milestone-card" data-k="milestone-card">
+            <div class="mc-head"><span class="badge ok">${esc(milestoneCard.badge)}</span><button data-act="milestone-dismiss" class="mc-close" aria-label="关闭">×</button></div>
+            <strong>${esc(milestoneCard.title)}</strong>
+            <p>${esc(milestoneCard.body)}</p>
+          </div>`
+        : ''
+    }
+    ${toast ? `<div class="toast ${toastKind}" data-k="toast" data-toast-kind="${toastKind}">${esc(toast)}</div>` : ''}
   `);
+
+  if (tab === 'workshop' && workshopSub === 'deck') {
+    syncDeckHotspots(app);
+  } else if (isInProductionBay()) {
+    wsCanvas.renderNow();
+    clampWorkshopPopover(app);
+  }
 }
 
-function tabBtn(id: Tab, label: string): string {
-  return `<button data-tab="${id}" class="${tab === id ? 'on' : ''}">${label}</button>`;
+function tabBtn(id: Tab, label: string, hasDot = false): string {
+  const pulseKey = id === 'workshop' ? 'tab-production' : `tab-${id}`;
+  return `<button data-tab="${id}" class="${tab === id ? 'on' : ''}${pulseCls(pulseKey)}">${label}${hasDot ? '<i class="v17-nav-dot" aria-hidden="true"></i>' : ''}</button>`;
+}
+
+function coachmarkBar(s: GameState): string {
+  if (s.flags.guideSkipped) {
+    return `<div class="coachmark-mini" data-k="guide-skipped-bar">
+      <span class="muted">轻引导已静音</span>
+      <button data-act="guide-resume" class="btn-subtle" style="font-size:11px;padding:2px 8px">恢复引导</button>
+    </div>`;
+  }
+  const tip = activeOnboarding.activeTip;
+  if (!tip || tip.id === 'step5_battle_deploy') return '';
+  const avatarHtml = WORKSHOP_ART.avatarCaptain
+    ? `<img class="cm-avatar" src="${WORKSHOP_ART.avatarCaptain}" alt="副官">`
+    : `<span class="cm-avatar cm-avatar-fallback" aria-hidden="true">⚓</span>`;
+  return `<section class="coachmark-bar" data-k="coachmark" data-tip-id="${tip.id}">
+    ${avatarHtml}
+    <div class="cm-body">
+      <div class="cm-title"><span class="badge info">${esc(tip.stepTag)}</span><b>${esc(tip.title)}</b></div>
+      <div class="cm-text">${esc(tip.body)}</div>
+    </div>
+    <div class="cm-actions">
+      ${tip.ctaLabel && tip.ctaAct ? `<button data-act="${tip.ctaAct}" class="btn-primary">${esc(tip.ctaLabel)}</button>` : ''}
+      <button data-act="tip-dismiss" data-tip="${tip.id}" class="btn-subtle">知道了</button>
+      <button data-act="guide-skip" class="cm-skip" title="关闭全部轻引导脉冲与气泡，可随时恢复">跳过引导</button>
+    </div>
+  </section>`;
+}
+
+function mainlineGuideBar(s: GameState): string {
+  const goal = evaluateMainlineGoal(s, {
+    inProductionBay: isInProductionBay(),
+    onRegionTab: tab === 'region',
+    canRecruitNow: !act.recruitBlock(s),
+  });
+  const { stepIdx, doneAll, text } = goal;
+  const ctaHtml =
+    goal.ctaAct && goal.ctaLabel
+      ? `<button data-act="${goal.ctaAct}" class="${goal.ctaPrimary ? 'btn-primary' : 'btn-subtle'}">${esc(goal.ctaLabel)}</button>`
+      : '';
+
+  if (goalBarCollapsed) {
+    return `<div class="mainline-guide collapsed" data-k="mainline-guide">
+      <span class="muted">主线目标（${doneAll ? '已完成' : `第 ${stepIdx}/5 步`}）</span>
+      <button data-act="toggle-goal-bar" class="btn-subtle">展开目标</button>
+    </div>`;
+  }
+  return `<div class="mainline-guide ${doneAll ? 'done' : ''}" data-k="mainline-guide">
+    <div class="mainline-guide-left">
+      <span class="badge ${doneAll ? 'ok' : 'info'}">${doneAll ? '主线完成' : `目标 ${stepIdx}/5`}</span>
+      <span data-k="mainline-text">${esc(text)}</span>
+    </div>
+    <div class="row" style="margin:0">
+      ${ctaHtml}
+      <button data-act="toggle-goal-bar" class="btn-subtle">收起</button>
+    </div>
+  </div>`;
 }
 
 function registerView(): string {
-  return `<section class="panel">
-    <h2>开始新档</h2>
-    <p>注册后获得初始子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免费核心技师 <b>1</b> 名（默认已在基础线就位）。</p>
-    <p class="muted">在「生产线」选定一级手枪弹即可自动投产，首批完成获得 <b>${ECONOMY.firstAmmoTaskReward}</b> 金任务资金。</p>
-    <button data-act="register" class="btn-primary">开始游戏（新建存档）</button>
+  const heroBg = SCENE_BGS.heroArkTitle ?? SCENE_BGS.workshop;
+  return `<section class="panel register-hero" style="background-image:url('${heroBg}')">
+    <div class="register-hero-inner">
+      <span class="badge info">潜航方舟 · 弹药工坊 × 近海战术夺点</span>
+      <h2>启动方舟弹药舱</h2>
+      <p>修复潜航方舟的弹药产线，武装搜救小队，在 2.5D 近海战场上夺回沿岸补给据点。</p>
+      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入工坊后默认流水线已自动投产一级手枪弹，首批完工即领 <b>${ECONOMY.firstAmmoTaskReward}</b> 金启动资金。</p>
+      <button data-act="register" class="btn-primary register-cta">开始游戏（新建存档）</button>
+    </div>
   </section>`;
 }
 
@@ -595,15 +840,18 @@ function header(s: GameState): string {
   const repayVal = repayInput ?? repayMax;
   const netLoss = Math.max(0, Math.round((prof.wagesPerMin - prof.expectedIncomePerMin) * 10) / 10);
 
+  const recentCashTooltip = `近 ${recentWinSec > 0 ? recentWinSec : 60} 秒真实经营流水：收入 +${fmtNum(recentCash.income)} / 自动买料 −${fmtNum(recentCash.autoBuy)} / 实付工资 −${fmtNum(recentCash.wages)}（未售弹药库存不计入现金）`;
+  const payrollTooltip = `固定现金流 = 代加工 + 资源点金币 − 雇佣工资（每满 60 秒按雇佣工实扣 1 金/人/分；核心技师永久免薪）`;
+
   return `<header class="hud-topbar">
     <div class="hud-row">
       <span class="hud-pill">金币 <b data-k="money">${fmtNum(s.money)}</b>${wagePopText ? `<span class="float-pop wage" data-k="wage-pop">${esc(wagePopText)}</span>` : ''}</span>
       <span class="hud-pill">原料 <b data-k="materials">${s.materials}</b></span>
-      <span class="hud-pill">${renderIcon('pistol_ammo', '手枪弹', 16)} <b data-k="pistol1">${s.ammo.pistol1}</b></span>
-      ${s.learned.rifle1 || s.ammo.rifle1 > 0 ? `<span class="hud-pill">${renderIcon('rifle_ammo', '步枪弹', 16)} <b data-k="rifle1">${s.ammo.rifle1}</b></span>` : ''}
+      <span class="hud-pill">${renderIcon('pistol_ammo', '手枪弹', 16)} 手枪弹 <b data-k="pistol1">${s.ammo.pistol1}</b></span>
+      ${s.learned.rifle1 || s.ammo.rifle1 > 0 ? `<span class="hud-pill">${renderIcon('rifle_ammo', '步枪弹', 16)} 步枪弹 <b data-k="rifle1">${s.ammo.rifle1}</b></span>` : ''}
       <span class="hud-pill">手枪 <b data-k="pistols">${s.pistols}</b></span>
-      ${s.rifles > 0 || s.workbench.deployed ? `<span class="hud-pill">${renderIcon('ak47', 'AK-47', 16)} <b data-k="rifles">${s.rifles}</b></span>` : ''}
-      <span class="hud-pill">基地 <b>机械师 ${LEVEL_ROMAN[s.mechanicLevel]}</b></span>
+      ${s.rifles > 0 || s.workbench.deployed ? `<span class="hud-pill">${renderIcon('ak47', 'AK-47', 16)} AK-47 <b data-k="rifles">${s.rifles}</b></span>` : ''}
+      <span class="hud-pill"><b>机械师 ${LEVEL_ROMAN[s.mechanicLevel]}</b></span>
       <span class="offline-lamp ${offlineHint.status}" data-k="offline-lamp" title="${esc(offlineHint.tooltip)}">
         <span class="dot"></span>${esc(offlineHint.label)}
       </span>
@@ -611,31 +859,32 @@ function header(s: GameState): string {
       ${s.activeBattle ? `<span class="ok">交战中：${esc(s.activeBattle.targetName)}</span>` : s.expedition ? `<span class="ok">出征中：${esc(s.expedition.targetName)}</span>` : ''}
     </div>
 
-    <div class="workforce-bar" data-k="workforce-bar" style="margin-top:8px">
-      <span><b>人力</b>：核心技师 <b>1</b>（免薪·<span data-k="core-post">${corePostText}</span>）＋ 雇佣工 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span>
+    <div class="workforce-bar" data-k="workforce-bar">
+      <span title="核心技师永久免薪，默认自动覆盖首条流水线（不计入雇佣工制造数）">核心技师 <b>1</b>（<span data-k="core-post">${corePostText}</span>）· 雇佣工 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span>
+      <span class="muted" title="雇佣工分布（不含免薪核心技师）">待命 <b data-k="idle">${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span>
       <label class="top-contract-toggle ${isContract ? 'on' : ''}" data-k="top-contract-wrap" title="开启后核心技师暂离工坊执行代加工，稳定赚取 +4 金/分">
         <input type="checkbox" data-top-contract="1" ${isContract ? 'checked' : ''}>
         <span>代加工 +4金/分</span>
       </label>
-      <span class="muted">待命 <b data-k="idle">${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span>
-      <div class="payroll-meter" data-k="payroll-meter" title="固定现金流 = 代加工 + 资源点金币 − 雇佣工资（每满 60 秒按全部雇佣工实扣 1 金/人/分）">
-        <span style="font-size:12px">固定现金流 <b data-k="net">${fmtNet(f.netPerMinute)}</b> 金/分${s.workers > 0 ? ` · ${nextWageSec}s 发薪 ${s.workers}金` : ''}</span>
+      <div class="payroll-meter" data-k="payroll-meter" title="${esc(payrollTooltip)}">
+        <span style="font-size:12px">固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? ` · ${nextWageSec}s发薪` : ''}</span>
         <div class="payroll-bar"><div class="payroll-bar-fill" style="width:${s.workers > 0 ? wagePct.toFixed(1) : '0'}%"></div></div>
       </div>
-      <span class="hud-ws-est" data-k="ws-actual-cash" title="统计范围：近 60 秒滚动窗口内的真实到账收入 − 自动买料支出 − 实付工资（未售弹药库存不计入现金）">
-        近${recentWinSec > 0 ? `${recentWinSec}秒` : '1分'}实收净额 <b class="${recentCash.net > 0 ? 'ok' : recentCash.net < 0 ? 'warn' : ''}">${fmtNet(recentCash.net)} 金</b><small class="muted">（收+${fmtNum(recentCash.income)} / 买−${fmtNum(recentCash.autoBuy)} / 薪−${fmtNum(recentCash.wages)}）</small>
+      <span class="hud-ws-est" data-k="ws-actual-cash" title="${esc(recentCashTooltip)}">
+        实收 <b class="${recentCash.net > 0 ? 'ok' : recentCash.net < 0 ? 'warn' : ''}">${fmtNet(recentCash.net)} 金/分</b>
       </span>
-      <span class="hud-ws-est" data-k="ws-est-gold" title="按当前连通工坊稳态满载推算的预计收益（非已到账实收）；未卖弹或停产时仅作参考">
+      <span class="hud-ws-est" data-k="ws-est-gold" title="按当前连通工坊稳态满载推算的预计收益（悬停查看明细）">
         ${
           offlineHint.workshopStopReason
-            ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b><small class="muted">（稳态预计 +${wsNetRounded} 金/分）</small>`
-            : `稳态预计 <b class="ok">+${wsNetRounded} 金/分</b><small class="muted">${anyAutoSell ? '（已开自动卖弹）' : '（未售暂未折现）'}</small>`
+            ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
+            : `稳态 <b class="ok">+${wsNetRounded}/分</b>${anyAutoSell ? '' : '<small class="muted">（未卖）</small>'}`
         }
       </span>
-      ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss} 金/分</span>` : ''}
-      <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
-      <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名未分配产线且未出征的闲置雇佣工">遣散闲置</button>
-      ${recBlock ? `<span class="muted" data-k="recruit-block">${esc(recBlock)}</span>` : ''}
+      ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
+      <span class="workforce-actions">
+        <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
+        <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名闲置雇佣工">遣散闲置</button>
+      </span>
     </div>
 
     ${
@@ -661,12 +910,21 @@ const BLOCK_TEXT: Partial<Record<Exclude<LineBlock, null>, string>> = {
 function wsMachineVisual(type: WorkshopTileType, dir: Dir = 0, ghost = false): string {
   const gCls = ghost ? ' ghost' : '';
   if (type === 'belt') {
+    if (WORKSHOP_ART.machineBelt) {
+      return `<span class="ws-machine belt${gCls}" aria-hidden="true"><img src="${WORKSHOP_ART.machineBelt}" alt="" style="transform:rotate(${dir * 90}deg)"></span>`;
+    }
     return `<span class="ws-machine belt${gCls}" aria-hidden="true"><i class="ws-beltface" style="--turn:${dir * 90}deg"><em>››</em></i></span>`;
   }
   if (type === 'splitter') {
+    if (WORKSHOP_ART.machineSplitter) {
+      return `<span class="ws-machine splitter${gCls}" aria-hidden="true"><img src="${WORKSHOP_ART.machineSplitter}" alt="" style="transform:rotate(${dir * 90}deg)"></span>`;
+    }
     return `<span class="ws-machine splitter${gCls}" aria-hidden="true"><i class="ws-splitface" style="--turn:${dir * 90}deg"><em>1:3</em></i></span>`;
   }
   if (type === 'loader') {
+    if (WORKSHOP_ART.machineLoader) {
+      return `<span class="ws-machine loader${gCls}" aria-hidden="true"><img src="${WORKSHOP_ART.machineLoader}" alt=""></span>`;
+    }
     return `<span class="ws-machine loader${gCls}" aria-hidden="true"><i class="ws-loaderface"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 8H33L27 21H13L7 8Z" fill="#d98c3a" stroke="#ffe1a8" stroke-width="2" stroke-linejoin="round"/><rect x="13" y="21" width="14" height="7" rx="1.5" fill="#9c5a22" stroke="#f5c678" stroke-width="1.8"/><path d="M16 28V33H24V28" fill="#5e3819" stroke="#f5c678" stroke-width="1.6"/><circle cx="12" cy="12" r="1.5" fill="#fff2cc"/><circle cx="28" cy="12" r="1.5" fill="#fff2cc"/><path d="M15 14H25" stroke="#5c3111" stroke-width="2" stroke-linecap="round"/></svg></i></span>`;
   }
   const art =
@@ -857,7 +1115,8 @@ function productionView(s: GameState): string {
       const meta = WORKSHOP_TILE_META[key];
       const rem = remainingQuota(ws, key);
       const nextCls = diag.expected === key ? ' nextpick' : '';
-      return `<button class="ws-pick${nextCls}" data-ws-pick="${key}" aria-pressed="${wsTool === key && !wsMoving}" ${rem <= 0 ? 'disabled' : ''}>
+      const guideCls = key === 'splitter' ? pulseCls('ws-pick-splitter') : '';
+      return `<button class="ws-pick${nextCls}${guideCls}" data-ws-pick="${key}" aria-pressed="${wsTool === key && !wsMoving}" ${rem <= 0 ? 'disabled' : ''}>
         ${wsMachineVisual(key, key === 'belt' || key === 'splitter' ? wsDir : 0, false)}
         <span><b>${meta.name}</b><small>待装 ×${rem}</small></span>
       </button>`;
@@ -883,8 +1142,8 @@ function productionView(s: GameState): string {
         .map((key) => {
           const rem = remainingQuota(ws, key);
           return `<button class="ws-quick-btn" data-ws-quick-place="${key}" ${rem <= 0 ? 'disabled' : ''}>
-            <b>${WORKSHOP_TILE_META[key].name}</b>
-            <small>余 ${rem}</small>
+            ${wsMachineVisual(key, key === 'belt' || key === 'splitter' ? wsDir : 0, false)}
+            <span><b>${WORKSHOP_TILE_META[key].name}</b><small>余 ${rem}</small></span>
           </button>`;
         })
         .join('');
@@ -1036,7 +1295,7 @@ function productionView(s: GameState): string {
 
 
   const roomColsCls = ws.cols >= 12 ? 'cols-12' : ws.cols >= 10 ? 'cols-10' : ws.cols >= 8 ? 'cols-8' : '';
-  const doorLabel = canExpand ? `扩至<br><b>${capNow.cols}×${capNow.rows}</b>` : `下级舱<br><b>${LEVEL_ROMAN[nextLv]}</b>`;
+  const doorLabel = canExpand ? `扩至<br><b>${capNow.cols}×${capNow.rows}</b>` : `下级舱 ${LEVEL_ROMAN[nextLv]}<br><small>需${LEVEL_ROMAN[nextLv]}级</small>`;
 
   const legacyBlock =
     mode === 'test' && !ws.active
@@ -1056,11 +1315,11 @@ function productionView(s: GameState): string {
           <div class="ws-floor">
             <div class="ws-room ${roomColsCls}">
               <div class="ws-frame" style="border-image-source:url('${WORKSHOP_ART.frameBulkhead}')">
-                <div class="ws-board" data-k="ws-board" style="--cols:${ws.cols};--rows:${ws.rows}">${cellsHtml.join('')}${popoverHtml}</div>
+                <div class="ws-board${pulseCls('ws-board-default')}" data-k="ws-board" style="--cols:${ws.cols};--rows:${ws.rows}">${cellsHtml.join('')}${popoverHtml}</div>
               </div>
               ${
                 ws.cols < 12 || ws.rows < 5
-                  ? `<button class="ws-door" data-ws-act="expand" title="${canExpand ? `开启扩展舱至 ${capNow.cols}×${capNow.rows}` : `机械师达 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${doorLabel}</button>`
+                  ? `<button class="ws-door ${canExpand ? 'can-expand' : 'locked'}${pulseCls('ws-expand-door')}" data-ws-act="expand" title="${canExpand ? `开启扩展舱至 ${capNow.cols}×${capNow.rows}` : `${s.mechanicLevel === 1 ? '部署回收整备台' : s.mechanicLevel === 2 ? '攻占沿岸回收场' : '攻占灯塔哨所或油轮残骸'}晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${canExpand ? '<i class="ws-door-dot" aria-hidden="true"></i>' : ''}${doorLabel}</button>`
                   : ''
               }
             </div>
@@ -1114,7 +1373,10 @@ function productionView(s: GameState): string {
             稳态产量：手枪弹 <b>${Math.round(wf.roundsPerMin.pistol1)}</b> 发/分${wf.roundsPerMin.rifle1 > 0 ? ` · 步枪弹 <b>${Math.round(wf.roundsPerMin.rifle1)}</b> 发/分` : ''}<br>
             工坊预计净产金：<b class="ok">+${Math.round(wf.netGoldPerMin * 10) / 10} 金/分</b> · 耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分
           </div>
-          <div class="muted" style="font-size:11.5px">提示：每台加工台可在上方列表或点击机台单独开关自动买料 / 自动卖弹；核心技师代加工已移至顶栏人力条。</div>
+          <div class="row" style="margin:6px 0 0;justify-content:space-between">
+            <span class="muted" style="font-size:11.5px">点棋盘机台可切配方 / 转向 / 收回</span>
+            <button data-ws-act="enable-all-auto" class="btn-subtle${pulseCls('enable-all-auto')}" style="font-size:11.5px" ${deployedPresses.length === 0 ? 'disabled' : ''}>一键全开自动买卖</button>
+          </div>
         </div>
       </aside>
     </div>
@@ -1247,7 +1509,7 @@ function warehouseView(s: GameState): string {
     { id: 'rifle1', slot: 'rifle_ammo', name: '一级步枪弹', qty: s.ammo.rifle1, unit: '发', desc: '适配 AK-47；1 批 = 12 发，当日独立阶梯收购（11 / 9 / 8 金/批）。' },
     { id: 'pistols', slot: 'pistol', name: '完好手枪', qty: s.pistols, unit: '把', desc: '基础副/主武器，黑市可购（12 金/把）。' },
     { id: 'rifles', slot: 'ak47', name: '完好 AK-47', qty: s.rifles, unit: '把', desc: '主力步枪，于回收整备台修复教学待修 AK-47 获得。' },
-    { id: 'damaged-ak47', slot: 'damaged_weapon', name: '待修 AK-47', qty: s.damagedTutorialAk47, unit: '把', desc: '教学残骸固定获得；首修需 2 枪械零件 + 4 金，首修前受 A18 保护。', dataK: 'damaged-ak47' },
+    { id: 'damaged-ak47', slot: 'damaged_weapon', name: '待修 AK-47', qty: s.damagedTutorialAk47, unit: '把', desc: '近海漂浮残骸固定获得；首修需 2 枪械零件 + 4 金，首修前受防误拆保护。', dataK: 'damaged-ak47' },
     { id: 'damaged-weapons', slot: 'damaged_weapon', name: '待拆损坏件', qty: s.damagedWeapons, unit: '件', desc: '可在回收整备台拆解为 2 个枪械零件。', dataK: 'damaged-weapons' },
     { id: 'blueprint', slot: 'workbench', name: '整备台图纸', qty: s.workbenchBlueprint, unit: '张', desc: '用于研究回收整备台（图纸×1 + 4 金）。', dataK: 'blueprint' },
     { id: 'device-parts', slot: 'workbench', name: '设备零件', qty: s.deviceParts, unit: '个', desc: '用于部署回收整备台（需 3 个，不可替代枪械零件）。', dataK: 'device-parts' },
@@ -1336,9 +1598,16 @@ function marketView(s: GameState): string {
       name: '一级手枪弹（12 发/批）',
       stockText: `库存 ${s.ammo.pistol1} 发`,
       priceText: `买入 ${RECIPES.pistol1.buyBatchPrice} 金 · 收购 <b>${pTier.unitPrice} 金/批</b> <span class="tier-badge">第 ${pTier.tierIndex} 档·${pRem}</span>`,
-      opsHtml: `
-        <button data-act="buy-ammo" data-recipe="pistol1" ${s.money < RECIPES.pistol1.buyBatchPrice ? 'disabled' : ''}>买 1 批（10 金）</button>
-        <button data-act="sell-ammo" data-recipe="pistol1" ${s.ammo.pistol1 < 12 ? 'disabled' : ''}>卖 1 批（+${pTier.unitPrice} 金）</button>`,
+      opsHtml: (() => {
+        const q5 = quoteAmmoSale(s, 'pistol1', 5);
+        const clearB = Math.floor(Math.max(0, s.ammo.pistol1 - 24) / 12);
+        const qClear = quoteAmmoSale(s, 'pistol1', clearB);
+        return `
+          <button data-act="buy-ammo" data-recipe="pistol1" ${s.money < RECIPES.pistol1.buyBatchPrice ? 'disabled' : ''}>买 1 批（10 金）</button>
+          <button data-act="sell-ammo" data-recipe="pistol1" ${s.ammo.pistol1 < 12 ? 'disabled' : ''}>卖 1 批（+${pTier.unitPrice} 金）</button>
+          <button data-act="sell-ammo" data-recipe="pistol1" data-batches="5" ${s.ammo.pistol1 < 60 ? 'disabled' : ''}>卖 5 批（+${q5.totalRevenue} 金）</button>
+          <button data-act="sell-ammo" data-recipe="pistol1" data-keep="24" ${clearB < 1 ? 'disabled' : ''} title="售出超出 24 发保留量的全部整批弹药">清仓留24（+${qClear.totalRevenue} 金）</button>`;
+      })(),
     },
     {
       cat: 'ammo_mat',
@@ -1348,9 +1617,16 @@ function marketView(s: GameState): string {
       name: '一级步枪弹（12 发/批）',
       stockText: `库存 ${s.ammo.rifle1} 发`,
       priceText: `买入 ${RECIPES.rifle1.buyBatchPrice} 金 · 收购 <b>${rTier.unitPrice} 金/批</b> <span class="tier-badge">第 ${rTier.tierIndex} 档·${rRem}</span>`,
-      opsHtml: `
-        <button data-act="buy-ammo" data-recipe="rifle1" ${s.money < RECIPES.rifle1.buyBatchPrice ? 'disabled' : ''}>买 1 批（14 金）</button>
-        <button data-act="sell-ammo" data-recipe="rifle1" ${s.ammo.rifle1 < 12 ? 'disabled' : ''}>卖 1 批（+${rTier.unitPrice} 金）</button>`,
+      opsHtml: (() => {
+        const q5 = quoteAmmoSale(s, 'rifle1', 5);
+        const clearB = Math.floor(Math.max(0, s.ammo.rifle1 - 24) / 12);
+        const qClear = quoteAmmoSale(s, 'rifle1', clearB);
+        return `
+          <button data-act="buy-ammo" data-recipe="rifle1" ${s.money < RECIPES.rifle1.buyBatchPrice ? 'disabled' : ''}>买 1 批（14 金）</button>
+          <button data-act="sell-ammo" data-recipe="rifle1" ${s.ammo.rifle1 < 12 ? 'disabled' : ''}>卖 1 批（+${rTier.unitPrice} 金）</button>
+          <button data-act="sell-ammo" data-recipe="rifle1" data-batches="5" ${s.ammo.rifle1 < 60 ? 'disabled' : ''}>卖 5 批（+${q5.totalRevenue} 金）</button>
+          <button data-act="sell-ammo" data-recipe="rifle1" data-keep="24" ${clearB < 1 ? 'disabled' : ''} title="售出超出 24 发保留量的全部整批弹药">清仓留24（+${qClear.totalRevenue} 金）</button>`;
+      })(),
     },
     {
       cat: 'weapon_part',
@@ -1432,9 +1708,20 @@ function marketView(s: GameState): string {
   const dismantleBlock = act.dismantleWeaponBlock(s, 'damaged_weapon');
   const repairBlock = act.repairTutorialRifleBlock(s);
   const tutorialProtected = !wb.firstRifleRepaired && (s.damagedTutorialAk47 > 0 || s.damagedWeapons > 0 || s.gunParts > 0);
+  const wbStep1Done = s.world.tutorialWreckClaimed || s.workbenchBlueprint > 0 || wb.researched;
+  const wbStep2Done = wb.researched;
+  const wbStep3Done = wb.deployed;
+  const wbStep4Done = wb.firstRifleRepaired;
+  const wbStepperHtml = `<ol class="wb-stepper" data-k="wb-stepper" aria-label="整备台进度">
+    <li class="${wbStep1Done ? 'done' : 'active'}"><span>1</span><b>残骸图纸</b></li>
+    <li class="${wbStep2Done ? 'done' : wbStep1Done ? 'active' : ''}"><span>2</span><b>研究整备台</b></li>
+    <li class="${wbStep3Done ? 'done' : wbStep2Done ? 'active' : ''}"><span>3</span><b>部署升Ⅱ级</b></li>
+    <li class="${wbStep4Done ? 'done' : wbStep3Done ? 'active' : ''}"><span>4</span><b>拆修 AK-47</b></li>
+  </ol>`;
   const wbHtml = `
     <section class="panel" data-panel="workbench">
       <h3>${renderIcon('workbench', '回收整备台', 22)} 回收整备台 ${wb.deployed ? '<span class="badge ok">已部署</span>' : wb.researched ? '<span class="badge info">已研究待部署</span>' : '<span class="badge">未建成</span>'}</h3>
+      ${wbStepperHtml}
       ${tutorialProtected ? '<div class="protect-banner" data-k="a18-banner">教学防误拆／防误卖保护已开启：首把教学 AK-47 修复前，禁止拆解或出售必经材料。</div>' : ''}
       <div class="row">
         <span>整备台图纸 <b>${s.workbenchBlueprint}</b></span>
@@ -1446,13 +1733,13 @@ function marketView(s: GameState): string {
       </div>
       ${
         !wb.researched
-          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
+          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}${pulseCls('wb-research')}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${s.workbenchBlueprint < 1 ? '<button data-act="go-wreck" class="btn-primary">去区域图探索残骸</button>' : ''}${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
           : !wb.deployed
-            ? `<div class="row"><button data-act="wb-deploy" class="${deployBlock ? '' : 'btn-primary'}" ${deployBlock ? 'disabled' : ''}>部署整备台（设备零件×${WORKBENCH.deployDevicePartsCost}）</button>${deployBlock ? `<span class="muted">${esc(deployBlock)}</span>` : ''}</div>`
+            ? `<div class="row"><button data-act="wb-deploy" class="${deployBlock ? '' : 'btn-primary'}${pulseCls('wb-deploy')}" ${deployBlock ? 'disabled' : ''}>部署整备台（设备零件×${WORKBENCH.deployDevicePartsCost}）</button>${deployBlock ? `<span class="muted">${esc(deployBlock)}</span>` : ''}</div>`
             : `<div class="wb-card">
                 <div class="row">
-                  <button data-act="wb-dismantle-scrap" ${dismantleBlock ? 'disabled' : ''}>拆解待拆损坏武器（得枪械零件×${WORKBENCH.dismantleGunPartsYield}）</button>
-                  <button data-act="wb-repair-ak47" class="${repairBlock ? '' : 'btn-primary'}" ${repairBlock ? 'disabled' : ''}>修复教学 AK-47（枪械零件×${WORKBENCH.repairGunPartsCost} + ${WORKBENCH.repairMoneyCost} 金）</button>
+                  <button data-act="wb-dismantle-scrap" class="${pulseCls('wb-dismantle-scrap').trim()}" ${dismantleBlock ? 'disabled' : ''}>拆解待拆损坏武器（得枪械零件×${WORKBENCH.dismantleGunPartsYield}）</button>
+                  <button data-act="wb-repair-ak47" class="${repairBlock ? '' : 'btn-primary'}${pulseCls('wb-repair-ak47')}" ${repairBlock ? 'disabled' : ''}>修复教学 AK-47（枪械零件×${WORKBENCH.repairGunPartsCost} + ${WORKBENCH.repairMoneyCost} 金）</button>
                 </div>
                 <div class="row" style="margin-top:6px">
                   <button data-act="wb-dismantle-ak47" class="protected" ${s.damagedTutorialAk47 < 1 ? 'disabled' : ''}>尝试拆解教学 AK-47</button>
@@ -1463,12 +1750,14 @@ function marketView(s: GameState): string {
       }
     </section>`;
 
-  return `
-    <div class="mk-subtabs">
-      <button class="mk-pill ${marketSubTab === 'goods' ? 'on' : ''}" data-mk-sub="goods">黑市商品交易</button>
-      <button class="mk-pill ${marketSubTab === 'workbench' ? 'on' : ''}" data-mk-sub="workbench">回收整备台（拆修 AK-47）</button>
+  const mkBgStyle = SCENE_BGS.marketDock ? ` style="background-image:url('${SCENE_BGS.marketDock}')"` : '';
+  return `<div class="scene-shell" data-scene="market"${mkBgStyle}>
+    <div class="mk-subtabs" style="justify-content:space-between">
+      <span class="badge info">黑市商品交易 · 00:00 重置分弹种收购阶梯</span>
+      <button class="v17-jump-btn${pulseCls('mk-sub-workbench')}" data-act="go-workbench">前往工坊回收整备台 →</button>
     </div>
-    ${marketSubTab === 'goods' ? goodsHtml : wbHtml}`;
+    ${goodsHtml}
+  </div>`;
 }
 
 function loadoutView(s: GameState): string {
@@ -1502,13 +1791,13 @@ function loadoutView(s: GameState): string {
             `<button data-act="quick-buy-pistol" class="btn-primary" ${s.money < ECONOMY.sparePistolPrice ? 'disabled' : ''}>买手枪（${ECONOMY.sparePistolPrice} 金）</button>`,
           );
         } else if (needWeapon && p.weapon === 'ak47') {
-          fixBtns.push(`<button data-act="go-workbench" class="btn-primary">去整备台修枪</button>`);
+          fixBtns.push(`<button data-act="go-workbench" class="btn-primary">去整备台 →</button>`);
         }
         if (needAmmo) {
           fixBtns.push(
             `<button data-act="quick-buy-ammo" data-recipe="${info.ammoRecipe}" class="${needWeapon ? '' : 'btn-primary'}" ${s.money < ammoBuyPrice ? 'disabled' : ''}>买 12 发${rName.replace('一级', '')}（${ammoBuyPrice} 金）</button>`,
           );
-          fixBtns.push(`<button data-tab="production">去工坊造弹</button>`);
+          fixBtns.push(`<button data-act="go-production" class="v17-jump-btn">去生产间 →</button>`);
         }
         actionHtml = `
           <div class="loadout-action-bar">
@@ -1650,8 +1939,22 @@ function regionView(s: GameState): string {
           ? Math.min(100, Math.round(((s.expedition.durationMs - s.expedition.remainingMs) / s.expedition.durationMs) * 100))
           : null;
       const ownedCls = t.resourcePoint?.owner === 'player' ? 'owned' : '';
-      return `<button class="map-tile ${t.kind} ${ownedCls} ${sel}" data-act="select-tile" data-tile="${t.id}">
-        <span class="tile-icon">${renderIcon(t.kind, t.name, 22)}</span>
+      const iconSlot: IconSlot =
+        t.id === MAP_TILE_IDS.lighthouseOutpost
+          ? 'map_lighthouse'
+          : t.id === MAP_TILE_IDS.oilTankerWreck
+            ? 'map_oil_tanker'
+            : t.kind;
+      const badgesHtml =
+        t.kind === 'resource_point' && t.resourcePoint
+          ? `<span class="tile-badges" data-k="tile-badges">
+              <i class="tb-diff">${t.resourcePoint.garrisonMax}守</i>
+              <i class="tb-yield ${t.resourcePoint.yieldMoneyPerMin > 0 ? 'gold' : ''}">${t.resourcePoint.yieldMoneyPerMin > 0 ? '料+金' : '产料'}</i>
+            </span>`
+          : '';
+      return `<button class="map-tile ${t.kind} ${ownedCls} ${sel}${pulseCls(`tile-${t.id}`)}" data-act="select-tile" data-tile="${t.id}">
+        ${badgesHtml}
+        <span class="tile-icon">${renderIcon(iconSlot, t.name, 22)}</span>
         <span class="tile-name">${esc(t.kind === 'fog' ? '迷雾海域' : t.name)}</span>
         <span class="tile-sub">${esc(sub)}</span>
         ${expPct !== null ? `<span class="tile-prog-bar"><i style="width:${expPct}%"></i></span>` : ''}
@@ -1664,7 +1967,7 @@ function regionView(s: GameState): string {
     intelDetail = '<p class="muted">方舟大本营：经营与出航起点，不可被攻占。</p>';
   } else if (tile.kind === 'tutorial_wreck') {
     intelDetail = `
-      <p><b>一次性教学残骸</b>（无战斗、不扣配额）· <span data-k="wreck-claimed" class="${s.world.tutorialWreckClaimed ? 'muted' : 'ok'}">${s.world.tutorialWreckClaimed ? '已领取' : '未领取'}</span></p>
+      <p><b>近海漂浮残骸</b>（首探安全点 · 无战斗、不扣配额）· <span data-k="wreck-claimed" class="${s.world.tutorialWreckClaimed ? 'muted' : 'ok'}">${s.world.tutorialWreckClaimed ? '已领取' : '未领取'}</span></p>
       <p class="muted">首探奖励：整备台图纸×1、设备零件×3、损坏武器×2（含待修 AK-47）、子弹原料×3。</p>`;
   } else if (tile.kind === 'resource_point' && tile.resourcePoint) {
     const rp = tile.resourcePoint;
@@ -1716,7 +2019,7 @@ function regionView(s: GameState): string {
   if (s.activeBattle) {
     dispatchCard = `
       <section class="panel" data-k="expedition-active">
-        <h3>沿岸回收场 2.5D 占领战进行中</h3>
+        <h3>${esc(s.activeBattle.targetName)} 2.5D 占领战进行中</h3>
         <div class="muted">请在上方 2.5D 战场指挥小队；出发后快照已锁定。</div>
         <div class="row">
           <button data-act="exp-reinforce" class="protected">尝试增援（已锁定）</button>
@@ -1803,6 +2106,19 @@ function regionView(s: GameState): string {
           </div>
         </div>
         ${presetRows}
+        ${(() => {
+          if (tile.kind !== 'resource_point' || !tile.resourcePoint || tile.resourcePoint.owner !== 'neutral') return '';
+          const recMags = Math.max(2, Math.ceil(tile.resourcePoint.garrisonAlive / 2));
+          const recRounds = recMags * MAG_ROUNDS;
+          const underArmed = squad.some((u) => u.ammo < recRounds);
+          if (squad.length > 0 && underArmed) {
+            return `<div class="ammo-advice warn" data-k="dispatch-ammo-advice">
+              <span>⚠ 建议携弹：当前守军 ${tile.resourcePoint.garrisonAlive} 只，建议单人 ≥ <b>${recMags} 夹（${recRounds} 发）</b>，避免战中空枪</span>
+              <button data-tab="loadout" class="btn-subtle">去备战加弹夹</button>
+            </div>`;
+          }
+          return `<div class="muted" data-k="dispatch-ammo-advice" style="margin-top:6px;font-size:12px">建议携弹：守军 ${tile.resourcePoint.garrisonAlive} 只，单人 ≥ ${recMags} 夹（${recRounds} 发）${squad.length > 0 ? ' · 已满足' : ''}</div>`;
+        })()}
         ${pvExp.blockReason ? `<div class="warn" data-k="dispatch-block" style="margin-top:6px">${esc(pvExp.blockReason)}</div>` : '<div class="ok" data-k="loadout-status" style="margin-top:6px">配装就绪 · 出发后快照锁定</div>'}
         <div class="row" style="margin-top:10px">
           <button data-act="dispatch" class="${pvExp.canDispatch ? 'btn-primary' : ''}" ${pvExp.canDispatch ? '' : 'disabled'}>立即出征 → ${esc(tile.name)}</button>
@@ -1869,8 +2185,13 @@ function battleSettlementView(res: BattleSettlement): string {
         </div>
       </div>
     </div>
-    ${res.capturedControl ? '<div class="ok">已取得沿岸回收场控制权：每满 1 分钟自动入仓 3 份子弹原料</div>' : ''}
-    ${res.mechanicLeveledUp ? '<div class="ok" style="margin-top:4px">机械师晋升至 Ⅲ 级，雇佣人力上限 8 → 12！</div>' : ''}
+    ${res.capturedControl ? (() => {
+      const m = res.yieldMaterialsPerMin ?? 3;
+      const g = res.yieldMoneyPerMin ?? 0;
+      const yText = g > 0 ? `每满 1 分钟自动产出 ${m} 份子弹原料 + ${g} 金` : `每满 1 分钟自动入仓 ${m} 份子弹原料`;
+      return `<div class="ok" data-k="settle-control">已取得${esc(res.targetName)}控制权：${yText}</div>`;
+    })() : ''}
+    ${res.mechanicLeveledUp ? `<div class="ok" data-k="settle-levelup" style="margin-top:4px">机械师晋升至 ${LEVEL_ROMAN[res.mechanicLevelTo ?? 3]} 级，雇佣人力上限 ${res.workerCapFrom ?? 8} → ${res.workerCapTo ?? 12}！</div>` : ''}
     <div class="row" style="margin-top:12px"><button data-act="close-settlement" class="btn-primary">确认并返回</button></div>
   </div></div>`;
 }
@@ -1921,6 +2242,7 @@ function offlineView(r: Report): string {
       <div class="hint" data-k="offline-frozen-msg">本次离线期间预计净亏损或无法覆盖支出，已自动触发防亏保护（0 收益、0 扣薪）。</div>
       ${frozenReasonHtml}
       ${frozenCapHtml}
+      <div class="hint" data-k="offline-unlock-tip" style="font-size:12.5px">解除建议：开启加工台「自动卖弹」使预计净收益为正，或遣散暂不需要的雇佣工降低薪资，即可恢复离线结算。</div>
       <table>
         <tr><td>实际离开时长</td><td class="num">${fmtDurationCompact(r.rawGapMs)}${r.cappedByOfflineLimit ? '（超 8 小时上限）' : ''}</td></tr>
         <tr><td>离线收益 / 扣薪</td><td class="num">+0 金 / 0 金</td></tr>
@@ -2137,7 +2459,7 @@ app.addEventListener('pointerover', (e) => {
   if (state.workshop.layout[id]) return;
   const pr = cellBtn.querySelector('.ws-preview');
   if (pr) {
-    pr.innerHTML = wsMachineVisual(wsTool, wsDir, true) + (wsTool === 'bin' ? '' : `<span class="ws-dir">${DIR_ARROWS[wsDir]}</span>`);
+    pr.innerHTML = v17MachineSpriteHtml(wsTool, wsDir, true) + (wsTool === 'bin' ? '' : `<span class="v17-dir-pill" style="opacity:1">${DIR_ARROWS[wsDir]}</span>`);
   }
 });
 app.addEventListener('pointerout', (e) => {
@@ -2147,7 +2469,7 @@ app.addEventListener('pointerout', (e) => {
   if (pr) pr.innerHTML = '';
 });
 window.addEventListener('keydown', (e) => {
-  if (!state || tab !== 'production' || state.activeBattle) return;
+  if (!state || !isInProductionBay() || state.activeBattle) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -2176,7 +2498,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 app.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || !state || tab !== 'production' || state.activeBattle) return;
+  if (e.button !== 0 || !state || !isInProductionBay() || state.activeBattle) return;
   if (wsTool) return;
   const cellBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-ws-cell]');
   if (!cellBtn) return;
@@ -2186,6 +2508,7 @@ app.addEventListener('pointerdown', (e) => {
   wsDragOver = null;
   wsDragMoved = false;
   cellBtn.classList.add('drag-src');
+  app.querySelector('[data-k="ws-board"]')?.classList.add('build');
 });
 window.addEventListener('pointermove', (e) => {
   if (!wsDragFrom || !state) return;
@@ -2208,13 +2531,13 @@ window.addEventListener('pointermove', (e) => {
     const pr = targetBtn!.querySelector('.ws-preview');
     if (srcCell && pr) {
       pr.innerHTML =
-        wsMachineVisual(srcCell.type, srcCell.dir, true) +
-        (srcCell.type === 'bin' ? '' : `<span class="ws-dir">${DIR_ARROWS[srcCell.dir]}</span>`);
+        v17MachineSpriteHtml(srcCell.type, srcCell.dir, true) +
+        (srcCell.type === 'bin' ? '' : `<span class="v17-dir-pill" style="opacity:1">${DIR_ARROWS[srcCell.dir]}</span>`);
     }
   }
 });
 app.addEventListener('contextmenu', (e) => {
-  if (!state || tab !== 'production' || state.activeBattle) return;
+  if (!state || !isInProductionBay() || state.activeBattle) return;
   const inWorkshop = Boolean((e.target as HTMLElement).closest('[data-scene="workshop"]'));
   if (!inWorkshop && !wsDragFrom && !wsTool && !wsQuickBuildCell) return;
   e.preventDefault();
@@ -2263,9 +2586,10 @@ window.addEventListener('pointerup', () => {
         });
       }
     } else {
-      app.querySelectorAll('.ws-cell.drag-src,.ws-cell.drag-over').forEach((el) => {
+      app.querySelectorAll('.v17-slot.drag-src,.v17-slot.drag-over').forEach((el) => {
         el.classList.remove('drag-src', 'drag-over');
       });
+      if (!wsBuildMode && !wsTool) app.querySelector('[data-k="ws-board"]')?.classList.remove('build');
     }
   }
   setTimeout(() => {
@@ -2283,7 +2607,27 @@ window.addEventListener('pointercancel', () => {
 function onClick(b: HTMLButtonElement): void {
   const d = b.dataset;
   if (d.tab) {
-    tab = d.tab as Tab;
+    const nextTab = d.tab as Tab;
+    if (nextTab === 'workshop' && tab === 'workshop') {
+      workshopSub = 'deck';
+    }
+    tab = nextTab;
+    render();
+    return;
+  }
+  if (d.deckHot) {
+    const hot = d.deckHot as DeckHotspotId;
+    if (hot === 'research') {
+      tab = 'research';
+    } else {
+      tab = 'workshop';
+      workshopSub = hot;
+    }
+    render();
+    return;
+  }
+  if (d.techIdx !== undefined) {
+    selectedTechIdx = Number(d.techIdx) || 0;
     render();
     return;
   }
@@ -2340,6 +2684,7 @@ function onClick(b: HTMLButtonElement): void {
   if (d.wsPick && state) {
     const pick = d.wsPick as WorkshopTileType;
     wsTool = wsTool === pick && !wsMoving ? null : pick;
+    if (wsTool) wsBuildMode = true;
     wsMoving = null;
     wsSelected = null;
     wsQuickBuildCell = null;
@@ -2408,11 +2753,25 @@ function onClick(b: HTMLButtonElement): void {
   }
   if (d.wsAct && state) {
     const a = d.wsAct;
+    if (a === 'toggle-build') {
+      wsBuildMode = !wsBuildMode;
+      if (!wsBuildMode) {
+        wsTool = null;
+        wsMoving = null;
+        wsQuickBuildCell = null;
+      }
+      wsSelected = null;
+      wsNotice = wsBuildMode ? '已进入建造/布线模式：选择底部设备或点击空位放置' : '已退出建造模式';
+      render();
+      return;
+    }
     if (a === 'cancel') {
+      wsBuildMode = false;
       wsTool = null;
       wsMoving = null;
       wsSelected = null;
-      wsNotice = '已取消当前选择';
+      wsQuickBuildCell = null;
+      wsNotice = '已退出建造模式';
       render();
       return;
     }
@@ -2470,9 +2829,32 @@ function onClick(b: HTMLButtonElement): void {
     if (a === 'expand') {
       run((s) => {
         const res = act.expandWorkshopGrid(s);
-        if (res.ok) wsNotice = res.message;
+        if (res.ok) {
+          wsNotice = res.message;
+        } else {
+          const nextLv = Math.min(4, s.mechanicLevel + 1);
+          const nextCap = gridCapForLevel(nextLv);
+          const how = s.mechanicLevel === 1 ? '部署回收整备台' : s.mechanicLevel === 2 ? '攻占沿岸回收场' : '攻占灯塔哨所或油轮残骸';
+          wsNotice = `当前机械师 ${LEVEL_ROMAN[s.mechanicLevel]} 级：${how}晋升至 ${LEVEL_ROMAN[nextLv]} 级后可扩舱至 ${nextCap.cols}×${nextCap.rows}`;
+          return { ok: false, reason: wsNotice };
+        }
         return res;
       });
+      return;
+    }
+    if (a === 'enable-all-auto') {
+      run((s) => {
+        let count = 0;
+        for (const [cid, cell] of Object.entries(s.workshop.layout)) {
+          if (cell.type !== 'press') continue;
+          const keep = Math.max(24, Math.floor(cell.autoSellKeepRounds ?? 24));
+          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: keep });
+          count++;
+        }
+        if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };
+        wsNotice = `已为 ${count} 台加工台一键开启自动买料与自动卖弹`;
+        return { ok: true };
+      }, '已一键开启全部加工台的自动买料与自动卖弹');
       return;
     }
   }
@@ -2481,10 +2863,12 @@ function onClick(b: HTMLButtonElement): void {
   switch (d.act) {
     case 'register':
       state = register(kv, Date.now(), saveKey());
+      wsCanvas.reset();
       state.workshop.active = true;
       syncWorkshopStaffToBaseLine(state);
       persist();
-      tab = 'production';
+      tab = 'workshop';
+      workshopSub = 'deck';
       syncBattleMount();
       render();
       return;
@@ -2515,9 +2899,12 @@ function onClick(b: HTMLButtonElement): void {
       kv.removeItem(saveKey());
       if (mode === 'test') kv.removeItem(PRESET_KEY);
       state = null;
+  wsCanvas.reset();
+      wsCanvas.reset();
       battleSettlement = null;
       ledger.length = 0;
-      tab = 'production';
+      tab = 'workshop';
+      workshopSub = 'deck';
       syncBattleMount();
       render();
       return;
@@ -2548,8 +2935,10 @@ function onClick(b: HTMLButtonElement): void {
       const loaded = loadAndSync(kv, Date.now(), saveKey());
       if (loaded) {
         state = loaded.state;
+      wsCanvas.reset();
+        wsCanvas.reset();
         offlineReport = loaded.report;
-        record(loaded.report);
+        record(loaded.report, { silentToast: true });
       }
       syncBattleMount();
       render();
@@ -2598,6 +2987,10 @@ function onClick(b: HTMLButtonElement): void {
     case 'buy-ammo':
       return run((s) => act.buyAmmoBatch(s, recipe));
     case 'sell-ammo': {
+      if (d.keep !== undefined) {
+        const keep = Math.max(0, Number(d.keep));
+        return run((s) => act.sellAmmoKeepRounds(s, recipe, keep));
+      }
       const batches = Math.max(1, Number(d.batches) || 1);
       return run((s) => act.sellAmmoBatch(s, recipe, batches));
     }
@@ -2626,7 +3019,13 @@ function onClick(b: HTMLButtonElement): void {
     case 'wb-research':
       return run(act.researchWorkbench, '已完成回收整备台研究（消耗图纸×1、4 金）');
     case 'wb-deploy':
-      return run(act.deployWorkbench, '已部署回收整备台：机械师等级升至 Ⅱ，普通人力上限 5→8');
+      return run((s) => {
+        const r = act.deployWorkbench(s);
+        if (r.ok) {
+          showMilestoneCard('机械师晋升 Ⅱ 级', '回收整备台已部署', '普通人力上限 5 → 8，工坊已解锁 8×4 扩展舱门！');
+        }
+        return r;
+      }, '已部署回收整备台：机械师等级升至 Ⅱ，普通人力上限 5→8');
     case 'wb-dismantle-scrap':
       return run(
         (s) => act.dismantleWeapon(s, 'damaged_weapon'),
@@ -2642,7 +3041,13 @@ function onClick(b: HTMLButtonElement): void {
     case 'wb-sell-ak47':
       return run((s) => act.sellDamagedWeapon(s, 'tutorial_ak47'));
     case 'wb-repair-ak47':
-      return run(act.repairTutorialRifle, '已修好教学 AK-47！教学保护解除，余料可正常交易');
+      return run((s) => {
+        const r = act.repairTutorialRifle(s);
+        if (r.ok) {
+          showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「备战」武装小队即可攻占沿岸回收场！');
+        }
+        return r;
+      }, '已修好教学 AK-47！教学保护解除，余料可正常交易');
     case 'preset-ammo':
       return run((s) => act.updateLoadoutPreset(s, d.pid ?? '', { ammo: Number(d.ammo) }));
     case 'preset-mag-delta':
@@ -2682,9 +3087,118 @@ function onClick(b: HTMLButtonElement): void {
       showNewPresetForm = !showNewPresetForm;
       render();
       return;
+    case 'toggle-goal-bar':
+      goalBarCollapsed = !goalBarCollapsed;
+      render();
+      return;
+    case 'tip-dismiss': {
+      const tipId = d.tip as OnboardingTipId | undefined;
+      if (state && tipId) {
+        markTipSeen(state, tipId);
+        persist();
+        render();
+      }
+      return;
+    }
+    case 'guide-skip':
+      if (state) {
+        skipOnboardingGuide(state);
+        persist();
+        showToast('已跳过轻引导，可随时点击「恢复引导」重新开启');
+        render();
+      }
+      return;
+    case 'guide-resume':
+      if (state) {
+        resumeOnboardingGuide(state);
+        persist();
+        showToast('已恢复轻引导提示');
+        render();
+      }
+      return;
+    case 'milestone-dismiss':
+      milestoneCard = null;
+      render();
+      return;
+    case 'go-deck':
+      tab = 'workshop';
+      workshopSub = 'deck';
+      wsBuildMode = false;
+      wsTool = null;
+      wsSelected = null;
+      wsQuickBuildCell = null;
+      render();
+      return;
+    case 'go-production':
+      tab = 'workshop';
+      workshopSub = 'line';
+      render();
+      return;
     case 'go-workbench':
-      tab = 'market';
-      marketSubTab = 'workbench';
+      tab = 'workshop';
+      workshopSub = 'workbench';
+      render();
+      return;
+    case 'go-warehouse':
+      tab = 'workshop';
+      workshopSub = 'warehouse';
+      render();
+      return;
+    case 'toggle-deck-labels':
+      deckLabelsOn = !deckLabelsOn;
+      kv.setItem(DECK_LABELS_KEY, deckLabelsOn ? 'on' : 'off');
+      render();
+      return;
+    case 'toggle-ops-drawer':
+      opsDrawerOpen = !opsDrawerOpen;
+      render();
+      return;
+    case 'jump-target': {
+      const tgt = d.target ?? '';
+      if (tgt === 'production') {
+        tab = 'workshop';
+        workshopSub = 'line';
+      } else if (tgt === 'workbench') {
+        tab = 'workshop';
+        workshopSub = 'workbench';
+      } else if (tgt === 'market') {
+        tab = 'market';
+      } else if (tgt === 'loadout') {
+        tab = 'loadout';
+      } else if (tgt === 'region-wreck') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.tutorialWreck;
+      } else if (tgt === 'region-salvage') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.salvageYard;
+      } else if (tgt === 'region-lighthouse') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.lighthouseOutpost;
+      } else if (tgt === 'region-tanker') {
+        tab = 'region';
+        selectedTileId = MAP_TILE_IDS.oilTankerWreck;
+      }
+      render();
+      return;
+    }
+    case 'go-wreck':
+      tab = 'region';
+      selectedTileId = MAP_TILE_IDS.tutorialWreck;
+      render();
+      return;
+    case 'go-salvage':
+      tab = 'region';
+      selectedTileId = MAP_TILE_IDS.salvageYard;
+      render();
+      return;
+    case 'go-lighthouse':
+      tab = 'region';
+      selectedTileId = MAP_TILE_IDS.lighthouseOutpost;
+      render();
+      return;
+    case 'go-tanker':
+      tab = 'region';
+      selectedTileId = MAP_TILE_IDS.oilTankerWreck;
       render();
       return;
     case 'preset-add':
@@ -2756,7 +3270,12 @@ function boot(): void {
 
 boot();
 syncBattleMount();
+wsCanvas.start();
 setInterval(tick, 200);
 setInterval(persist, 5_000);
 window.addEventListener('beforeunload', persist);
+window.addEventListener('resize', () => {
+  if (tab === 'workshop' && workshopSub === 'deck') syncDeckHotspots(app);
+  else if (isInProductionBay()) { wsCanvas.renderNow(); clampWorkshopPopover(app); }
+});
 render();

@@ -1,4 +1,5 @@
 import type { BattleState } from './battle.ts';
+import type { OnboardingTipId } from './onboarding.ts';
 import { createDefaultLoadoutPresets, type LoadoutPreset } from './loadout.ts';
 import { ECONOMY, RECIPES, type RecipeId, type WeaponId } from './config.ts';
 import { localDayKey } from './market.ts';
@@ -104,6 +105,12 @@ export interface GameState {
   nextBatchId: number;
   flags: {
     firstAmmoTaskPaid: boolean;
+    /** RC9 轻引导全局跳过标记 */
+    guideSkipped?: boolean;
+    /** RC9 轻引导单次触发已读记录 */
+    seenTips?: Partial<Record<OnboardingTipId, boolean>>;
+    /** RC9 主线最高已达成里程碑（1..5），单调递增、持久化不倒退 */
+    mainlineStepReached?: number;
   };
   pistols: number;
   /** 完好 AK-47 库存 */
@@ -164,7 +171,7 @@ export function newGame(nowRealMs: number): GameState {
     lines: [makeLine('base', 'base', null)],
     workshop: createDefaultWorkshopGrid(false),
     nextBatchId: 1,
-    flags: { firstAmmoTaskPaid: false },
+    flags: { firstAmmoTaskPaid: false, guideSkipped: false, seenTips: {} },
     pistols: 1,
     rifles: 0,
     workbenchBlueprint: 0,

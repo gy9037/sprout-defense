@@ -14,6 +14,8 @@ export type IconSlot =
   | 'ark'
   | 'tutorial_wreck'
   | 'resource_point'
+  | 'map_lighthouse'
+  | 'map_oil_tanker'
   | 'explore_spot'
   | 'fog'
   | 'warehouse'
@@ -32,6 +34,8 @@ export const ICON_ASSETS: Record<IconSlot, string | null> = {
   ark: mapArkImg,
   tutorial_wreck: mapWreckImg,
   resource_point: mapSalvageYardImg,
+  map_lighthouse: mapSalvageYardImg,
+  map_oil_tanker: mapSalvageYardImg,
   explore_spot: mapExploreBuoyImg,
   fog: null,
   warehouse: null,
@@ -51,6 +55,10 @@ const FALLBACK_SVG: Record<IconSlot, string> = {
   ark: '<path d="M3 16h18l-2 4H5l-2-4zm3-2V8l6-4 6 4v6H6zm4-2h4v-2h-4v2z" fill="#d9a441"/>',
   tutorial_wreck:
     '<path d="M4 17l4-8 4 3 4-5 4 10H4z" fill="none" stroke="#e07a5f" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="14" r="1.8" fill="#d9a441"/>',
+  map_lighthouse:
+    '<path d="M10 4h4l1 14H9L10 4zM7 20h10" fill="none" stroke="#d9a441" stroke-width="2"/><circle cx="12" cy="8" r="1.5" fill="#f6c16a"/>',
+  map_oil_tanker:
+    '<path d="M3 15l3 4h12l3-4H3zm3-3h12v3H6v-3z" fill="none" stroke="#e07a5f" stroke-width="2"/>',
   resource_point:
     '<rect x="4" y="9" width="16" height="10" rx="1.5" fill="none" stroke="#7fb069" stroke-width="2"/><path d="M8 9V5h8v4M9 14h6" stroke="#7fb069" stroke-width="2"/>',
   explore_spot:
