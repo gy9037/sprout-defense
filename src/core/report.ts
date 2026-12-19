@@ -43,6 +43,8 @@ export interface Report {
   batchesCompleted: number;
   contractsCompleted: number;
   ammoProduced: Record<RecipeId, number>;
+  /** RC9：逐台加工台实际完工发数映射（cellId -> rounds），供 UI 仅在真实完工格弹出 +12 */
+  producedByPress: Record<string, number>;
   /** 离开期间或结算末产线停工原因（A12 离线账单） */
   stopReasons: string[];
   events: string[];
@@ -81,6 +83,7 @@ export function emptyReport(): Report {
     batchesCompleted: 0,
     contractsCompleted: 0,
     ammoProduced: { pistol1: 0, rifle1: 0 },
+    producedByPress: {},
     stopReasons: [],
     events: [],
   };

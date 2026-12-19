@@ -16,7 +16,7 @@ export function isTutorialProtectionActive(s: GameState): boolean {
 export function researchWorkbenchBlock(s: GameState): string | null {
   if (s.workbench.researched) return '已研究回收整备台';
   if (s.workbenchBlueprint < WORKBENCH.researchBlueprintCost) {
-    return `缺少整备台图纸（需 ${WORKBENCH.researchBlueprintCost} 份，请先探索教学残骸）`;
+    return `缺少整备台图纸（需 ${WORKBENCH.researchBlueprintCost} 份，请先探索近海漂浮残骸）`;
   }
   if (s.money < WORKBENCH.researchMoneyCost) {
     return `余额不足：研究整备台需 ${WORKBENCH.researchMoneyCost} 金，现有 ${s.money} 金`;
