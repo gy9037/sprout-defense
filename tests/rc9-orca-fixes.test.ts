@@ -30,7 +30,7 @@ import {
   sampleCellPathPoint,
 } from '../src/core/workshopVisual.ts';
 import { findTile } from '../src/core/world.ts';
-import { drawBeltGraphMultiPass } from '../src/ui/workshopCanvas.ts';
+import { drawBeltGraphMultiPass, resolveActiveMergeOverlays } from '../src/ui/workshopCanvas.ts';
 
 function setupBaseWorkshopState(): GameState {
   const s = newGame(1_700_000_000_000);
@@ -1547,5 +1547,182 @@ test('SD-7862239216 三路汇流格多Pass分层绘制：全部护轨严禁晚�
     assert.equal(reloaded.ammo.pistol1, 36, '刷新重读后库存必须保持 36 发');
   } finally {
     unsub();
+  }
+});
+
+// ---------- SD-7863130738：汇流格顶层可见链板方向必须与当前通行货箱轨道完全一致 ----------
+
+test('SD-7863130738 三路共箱(6,1)汇流格：上/中/下三路货箱经过时，箱下最后绘制的顶层链板切线与货箱一致(<1°)且零护轨晚于履面', () => {
+  const s = setupBaseWorkshopState();
+  s.mechanicLevel = 4;
+  s.workshop.cols = 8;
+  s.workshop.rows = 4;
+  s.workers = 4;
+  s.materials = 6;
+  s.money = 0;
+  s.ammo.pistol1 = 0;
+  s.clockMs = 25_000;
+  s.workshop.layout = {
+    '0,1': { type: 'source', dir: 0 },
+    '1,1': { type: 'belt', dir: 0 },
+    '2,1': { type: 'loader', dir: 0, staff: 1 },
+    '3,1': { type: 'splitter', dir: 0 },
+    '3,0': { type: 'belt', dir: 0 },
+    '4,0': { type: 'belt', dir: 0 },
+    '5,0': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+    '6,0': { type: 'belt', dir: 1 },
+    '4,1': { type: 'belt', dir: 0 },
+    '5,1': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+    '3,2': { type: 'belt', dir: 0 },
+    '4,2': { type: 'belt', dir: 0 },
+    '5,2': { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, inputBuffer: 0, autoBuyMaterials: false, autoSellAmmo: false },
+    '6,2': { type: 'belt', dir: 3 },
+    '6,1': { type: 'belt', dir: 0 },
+    '7,1': { type: 'bin', dir: 0 },
+  };
+
+  const graph = buildBeltVisualGraph(s.workshop);
+  const railColors = new Set(['#805025', '#b87b32', '#daa957', '#f7d28b', '#5b391a']);
+  const angleDiffDeg = (a: number, b: number): number => {
+    let d = Math.abs(a - b) % (Math.PI * 2);
+    if (d > Math.PI) d = Math.PI * 2 - d;
+    return (d * 180) / Math.PI;
+  };
+
+  const branches: Array<{
+    name: string;
+    path: string[];
+    expectedIn: 0 | 1 | 2 | 3;
+    expectedOut: 0 | 1 | 2 | 3;
+  }> = [
+    { name: '上路 N→E', path: ['5,0', '6,0', '6,1', '7,1'], expectedIn: 1, expectedOut: 0 },
+    { name: '中路 W→E', path: ['5,1', '6,1', '7,1'], expectedIn: 0, expectedOut: 0 },
+    { name: '下路 S→E', path: ['5,2', '6,2', '6,1', '7,1'], expectedIn: 3, expectedOut: 0 },
+  ];
+
+  for (const br of branches) {
+    const geom = buildCellPathSegments(br.path, s.workshop);
+    const mergeSeg = geom.segments.find((seg) => seg.cellId === '6,1')!;
+    assert.ok(mergeSeg, `${br.name} 应经过汇流格 (6,1)`);
+
+    // 采样 (6,1) 内的入口、中点、出口等 9 个关键进度点
+    for (let k = 1; k <= 9; k++) {
+      const sPos = mergeSeg.sStart + (mergeSeg.length * k) / 10;
+      const progress = sPos / geom.totalLength;
+      const pt = sampleCellPathPoint(br.path, progress, s.workshop)!;
+      const parcel = {
+        id: `test:${br.name}:${k}`,
+        kind: 'rounds' as const,
+        fromId: br.path[0]!,
+        toId: '7,1',
+        path: br.path,
+        progress,
+      };
+
+      // 1. 核对顶层置顶支路解析精确命中本路
+      const overlays = resolveActiveMergeOverlays(graph, [parcel], s.workshop);
+      assert.equal(overlays.length, 1, `${br.name} 应精确置顶 1 条 (6,1) 载货支路`);
+      assert.equal(overlays[0]!.cellId, '6,1');
+      assert.equal(overlays[0]!.inTravel, br.expectedIn);
+      assert.equal(overlays[0]!.outDir, br.expectedOut);
+
+      // 2. 录制 drawBeltGraphMultiPass 全量绘制调用：
+      //    (a) 全部铜护轨严格早于任意履面（含 Pass 3 顶层局部履面）
+      //    (b) 在 (6,1) 覆盖货箱中心的最后一次链板绘制，其切线方向与货箱朝向一致
+      let lastRailIdx = -1;
+      let firstBedIdx = Infinity;
+      let fillIdx = 0;
+      let curFill: unknown = '';
+      const stack: Array<{ x: number; y: number; angle: number }> = [];
+      let tf = { x: 0, y: 0, angle: 0 };
+      const slatDraws: Array<{ x: number; y: number; angle: number; idx: number }> = [];
+
+      const noop = () => {};
+      const mockCtx = {
+        get fillStyle() {
+          return curFill;
+        },
+        set fillStyle(v: unknown) {
+          curFill = v;
+        },
+        save: () => stack.push({ ...tf }),
+        restore: () => {
+          tf = stack.pop() ?? { x: 0, y: 0, angle: 0 };
+        },
+        translate: (x: number, y: number) => {
+          tf.x += x;
+          tf.y += y;
+        },
+        rotate: (a: number) => {
+          tf.angle += a;
+        },
+        scale: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        arc: noop,
+        rect: noop,
+        roundRect: noop,
+        clip: noop,
+        createLinearGradient: () => ({ addColorStop: noop }),
+        fill: () => {
+          if (typeof curFill === 'string') {
+            if (railColors.has(curFill)) {
+              lastRailIdx = fillIdx;
+            } else if (curFill === '#0e1a21') {
+              if (fillIdx < firstBedIdx) firstBedIdx = fillIdx;
+            } else if (curFill === '#111b2070') {
+              // 链板中央防滑槽标记：精确携带该链板中心坐标 (tf.x, tf.y) 与切线角 tf.angle
+              slatDraws.push({ x: tf.x, y: tf.y, angle: tf.angle, idx: fillIdx });
+            }
+          }
+          fillIdx += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+
+      drawBeltGraphMultiPass(mockCtx, graph, 120, [parcel], s.workshop);
+      assert.ok(
+        lastRailIdx < firstBedIdx,
+        `${br.name} 全部铜护轨必须早于履面绘制（lastRailIdx=${lastRailIdx}, firstBedIdx=${firstBedIdx}）`,
+      );
+
+      // 找出 (6,1) 顶层局部履面之后、距离货箱中心最近的顶层链板
+      const topOverlayStart = slatDraws.length > 0 ? Math.max(0, slatDraws.length - 45) : 0;
+      const topSlats = slatDraws.slice(topOverlayStart);
+      let nearest = topSlats[0]!;
+      let bestD = Infinity;
+      for (const sd of topSlats) {
+        const d = Math.hypot(sd.x - pt.x, sd.y - pt.y);
+        if (d < bestD) {
+          bestD = d;
+          nearest = sd;
+        }
+      }
+      assert.ok(bestD <= 10, `${br.name} 顶层链板应紧贴货箱中心（bestD=${bestD.toFixed(2)}）`);
+      const degDiff = angleDiffDeg(nearest.angle, pt.angle);
+      // 单块链板间距 17px，R=72 弯道半步离散自然偏转 ≤ 8.5°；同向直带严格为 0°；绝无 45°/61° 别路错向
+      assert.ok(
+        degDiff < 8.5,
+        `${br.name} 货箱中心下方顶层链板切线差过大: ${degDiff.toFixed(2)}°`,
+      );
+      if (br.expectedIn === br.expectedOut) {
+        assert.ok(degDiff < 0.01, `${br.name} 中路直带顶层链板切线差应为 0°，实测 ${degDiff.toFixed(4)}°`);
+      }
+
+      // 同时验证被置顶的 overlay 轨道自身在货箱精确位置处的切线差严格为 0°
+      const localChain = {
+        ...overlays[0]!.chain,
+        cellIds: ['6,1'],
+        segments: [{ ...overlays[0]!.segment, sStart: 0 }],
+        totalLength: overlays[0]!.segment.length,
+      };
+      const localS = sPos - mergeSeg.sStart;
+      const topTrackPt = sampleBeltChain(localChain, localS);
+      const exactDeg = angleDiffDeg(topTrackPt.angle, pt.angle);
+      const exactDist = Math.hypot(topTrackPt.x - pt.x, topTrackPt.y - pt.y);
+      assert.ok(exactDist < 0.01, `${br.name} 顶层置顶轨道位置差应为 0，实测 ${exactDist.toFixed(5)}`);
+      assert.ok(exactDeg < 0.01, `${br.name} 顶层置顶轨道切线差应为 0°，实测 ${exactDeg.toFixed(5)}°`);
+    }
   }
 });

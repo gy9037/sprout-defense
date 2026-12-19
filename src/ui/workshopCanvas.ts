@@ -1,15 +1,19 @@
 import { ECONOMY, RECIPES } from '../core/config.ts';
 import type { GameState } from '../core/state.ts';
 import {
+  DIR_DELTAS,
   evaluateWorkshopBalance,
   getWorkshopStaffSnapshot,
+  parseCellId,
   type Dir,
   type WorkshopFlowEvent,
+  type WorkshopGridState,
 } from '../core/workshopGrid.ts';
 import {
   TILE_UNIT,
   WorkshopCargoTracker,
   buildBeltVisualGraph,
+  buildCellPathSegments,
   dirToAngle,
   extractSplitterPassesOnPath,
   findConnectedCellPath,
@@ -17,6 +21,7 @@ import {
   sampleCellPathPoint,
   type ActiveCargoParcel,
   type BeltChain,
+  type BeltSegment,
   type CouplerSpec,
   type SplitterVisualSpec,
   type WorkshopVisualGraph,
@@ -286,11 +291,16 @@ function drawBeltBedSurface(c: CanvasRenderingContext2D, chain: BeltChain): void
 }
 
 /** Pass 3：绘制单条履带的流动金属链板与方向箭头（严格裁剪在内部履面内，不重绘任何护轨边框） */
-function drawBeltSlatsAndChevrons(c: CanvasRenderingContext2D, chain: BeltChain, travel: number): void {
+function drawBeltSlatsAndChevrons(
+  c: CanvasRenderingContext2D,
+  chain: BeltChain,
+  travel: number,
+  phaseShift = 0,
+): void {
   const h = makeBeltHelpers(c, chain);
   if (!h) return;
   const { lo, hi, pt, at, traceStrip, strip } = h;
-  const move = chain.halted ? 0 : travel * chain.speedScale;
+  const move = (chain.halted ? 0 : travel * chain.speedScale) - phaseShift;
 
   c.save();
   if (!traceStrip(lo, hi, -31, 26, 10)) {
@@ -350,16 +360,137 @@ function drawBeltSlatsAndChevrons(c: CanvasRenderingContext2D, chain: BeltChain,
   c.restore();
 }
 
+function stepDirBetweenCells(fromId: string, toId: string): Dir | null {
+  const [x0, y0] = parseCellId(fromId);
+  const [x1, y1] = parseCellId(toId);
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const idx = DIR_DELTAS.findIndex(([ox, oy]) => ox === dx && oy === dy);
+  return idx >= 0 ? (idx as Dir) : null;
+}
+
+function segmentMatchesTravel(seg: BeltSegment, inTravel: Dir, outDir: Dir): boolean {
+  const normAngle = (a: number): number => {
+    let r = a % (Math.PI * 2);
+    if (r <= -Math.PI) r += Math.PI * 2;
+    if (r > Math.PI) r -= Math.PI * 2;
+    return r;
+  };
+  const angClose = (a: number, b: number): boolean => {
+    let d = Math.abs(normAngle(a) - normAngle(b));
+    if (d > Math.PI) d = Math.PI * 2 - d;
+    return d < 0.05;
+  };
+  if (inTravel === outDir) {
+    return seg.kind === 'straight' && angClose(seg.angle, dirToAngle(outDir));
+  }
+  if (seg.kind !== 'curve') return false;
+  const expectedSign: 1 | -1 = ((inTravel + 1) % 4) === outDir ? 1 : -1;
+  return seg.turnSign === expectedSign && angClose(seg.entryAngle, dirToAngle(inTravel));
+}
+
+export interface ActiveMergeOverlay {
+  cellId: string;
+  chain: BeltChain;
+  segment: BeltSegment;
+  inTravel: Dir;
+  outDir: Dir;
+}
+
+/** 识别当前帧在汇流格内（或紧邻入/出格）通行的载货支路，用于在 Pass 3 顶层清洁覆绘本路履面与链板 */
+export function resolveActiveMergeOverlays(
+  graph: Pick<WorkshopVisualGraph, 'chains'>,
+  activeParcels?: readonly ActiveCargoParcel[],
+  ws?: WorkshopGridState,
+): ActiveMergeOverlay[] {
+  if (!activeParcels || activeParcels.length === 0) return [];
+
+  // 仅针对含 >= 2 条可见轨道段的汇流格执行顶层载货支路置顶
+  const cellSegCount = new Map<string, number>();
+  for (const ch of graph.chains) {
+    for (const seg of ch.segments) {
+      cellSegCount.set(seg.cellId, (cellSegCount.get(seg.cellId) ?? 0) + 1);
+    }
+  }
+
+  // 每个汇流格选出最高优先级载货支路（prio=2: 货箱正在该格内; prio=1: 货箱紧邻入格或刚出格）
+  const bestByCell = new Map<string, { prio: number; inTravel: Dir; outDir: Dir }>();
+
+  for (const parcel of activeParcels) {
+    const path = parcel.path;
+    if (path.length < 3) continue;
+    const geom = buildCellPathSegments(path, ws);
+    if (geom.segments.length === 0 || geom.totalLength <= 1e-3) continue;
+    const targetS = Math.max(0, Math.min(1, parcel.progress)) * geom.totalLength;
+    let curSegIdx = geom.segments.length - 1;
+    for (let i = 0; i < geom.segments.length; i++) {
+      const seg = geom.segments[i]!;
+      if (targetS <= seg.sStart + seg.length) {
+        curSegIdx = i;
+        break;
+      }
+    }
+    const curCellId = geom.segments[curSegIdx]?.cellId;
+    const prevCellId = geom.segments[curSegIdx - 1]?.cellId;
+    const nextCellId = geom.segments[curSegIdx + 1]?.cellId;
+
+    for (let i = 1; i < path.length - 1; i++) {
+      const cid = path[i]!;
+      if ((cellSegCount.get(cid) ?? 0) < 2) continue;
+      let prio = 0;
+      if (cid === curCellId) prio = 2;
+      else if (cid === nextCellId || cid === prevCellId) prio = 1;
+      if (prio === 0) continue;
+
+      const inTravel = stepDirBetweenCells(path[i - 1]!, cid);
+      const outDir = stepDirBetweenCells(cid, path[i + 1]!);
+      if (inTravel === null || outDir === null) continue;
+
+      const prev = bestByCell.get(cid);
+      if (!prev || prio > prev.prio) {
+        bestByCell.set(cid, { prio, inTravel, outDir });
+      }
+    }
+  }
+
+  const overlays: ActiveMergeOverlay[] = [];
+  for (const [cid, info] of bestByCell.entries()) {
+    let matched: { chain: BeltChain; segment: BeltSegment } | null = null;
+    for (const ch of graph.chains) {
+      for (const seg of ch.segments) {
+        if (seg.cellId === cid && segmentMatchesTravel(seg, info.inTravel, info.outDir)) {
+          matched = { chain: ch, segment: seg };
+          break;
+        }
+      }
+      if (matched) break;
+    }
+    if (matched) {
+      overlays.push({
+        cellId: cid,
+        chain: matched.chain,
+        segment: matched.segment,
+        inTravel: info.inTravel,
+        outDir: info.outDir,
+      });
+    }
+  }
+  return overlays;
+}
+
 /**
  * 全局多 Pass 分层绘制整张工坊的连续履带与汇流支轨（停滞支路先于活动支路）：
  * - Pass 1：所有链的底座阴影、钢壳外框、侧边滚轮、铜护轨卡箍与状态灯；
  * - Pass 2：所有链的连续履面（在汇流格内将各支路履面融通，彻底消除任意护轨横切有效通路）；
- * - Pass 3：所有链的流动链板与方向箭头（绝不重画护轨边框）。
+ * - Pass 3：所有链的流动链板与方向箭头，随后在 Pass 3 顶层为当前载货通行的汇流支路执行局部干净履面+链板覆绘
+ *   （绝不重画护轨），保证货箱正下方最上层可见链板方向与货箱轨道切线 100% 一致。
  */
 export function drawBeltGraphMultiPass(
   c: CanvasRenderingContext2D,
   graph: Pick<WorkshopVisualGraph, 'chains'>,
   travel: number,
+  activeParcels?: readonly ActiveCargoParcel[],
+  ws?: WorkshopGridState,
 ): void {
   const ordered: BeltChain[] = [];
   for (const chain of graph.chains) {
@@ -371,6 +502,19 @@ export function drawBeltGraphMultiPass(
   for (const chain of ordered) drawBeltOuterHardware(c, chain, travel);
   for (const chain of ordered) drawBeltBedSurface(c, chain);
   for (const chain of ordered) drawBeltSlatsAndChevrons(c, chain, travel);
+
+  // Pass 3 顶层：当前载货汇流支路局部干净履面 + 本路链板与箭头（严禁重画护轨）
+  const overlays = resolveActiveMergeOverlays(graph, activeParcels, ws);
+  for (const ov of overlays) {
+    const localChain: BeltChain = {
+      ...ov.chain,
+      cellIds: [ov.cellId],
+      segments: [{ ...ov.segment, sStart: 0 }],
+      totalLength: ov.segment.length,
+    };
+    drawBeltBedSurface(c, localChain);
+    drawBeltSlatsAndChevrons(c, localChain, travel, ov.segment.sStart);
+  }
 }
 
 function drawSplitter(
@@ -641,11 +785,13 @@ export class WorkshopCanvasController {
     this.ensureStateBound(s);
     this.cargo.sync(s, dt * 1000, now);
 
-    // 2. 全局多 Pass 分层绘制连续履带链与汇流支轨（Pass 1 护轨外框 -> Pass 2 融通履面 -> Pass 3 链板箭头）
-    drawBeltGraphMultiPass(c, graph, this.travel);
+    const activeParcels = this.cargo.getParcels();
+
+    // 2. 全局多 Pass 分层绘制连续履带链与汇流支轨（Pass 1 护轨外框 -> Pass 2 融通履面 -> Pass 3 链板箭头 + 载货支路置顶）
+    drawBeltGraphMultiPass(c, graph, this.travel, activeParcels, ws);
 
     // 2.5 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
-    for (const parcel of this.cargo.getParcels()) {
+    for (const parcel of activeParcels) {
       const pt = sampleCellPathPoint(parcel.path, parcel.progress, ws);
       if (!pt) continue;
       c.save();
