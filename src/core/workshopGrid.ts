@@ -28,6 +28,45 @@ export const PRESS_BUFFER_CAP = 2;
 /** 兼容别名 */
 export const SEMI_BUFFER_CAP_PER_PRESS = PRESS_BUFFER_CAP;
 
+
+/** RC9 v17：纯视觉过料事件（不写入 GameState/存档，仅由真实分配/改派/到达/产出事件触发） */
+export interface WorkshopFlowEvent {
+  kind: 'assign' | 'deliver' | 'produce';
+  fromId: string;
+  toId?: string;
+  recipe: RecipeId;
+  reassigned?: boolean;
+  clockMs: number;
+  /** 事件实际发生/完工时的真实游戏时刻（毫秒），避免单步大 dt 推进时误用推进前时钟 */
+  atClockMs?: number;
+}
+
+type WorkshopFlowListener = (ev: WorkshopFlowEvent) => void;
+const flowListeners = new Set<WorkshopFlowListener>();
+let flowEventSuppressDepth = 0;
+
+export function subscribeWorkshopFlowEvents(fn: WorkshopFlowListener): () => void {
+  flowListeners.add(fn);
+  return () => {
+    flowListeners.delete(fn);
+  };
+}
+
+/** 隔离离线试算/预览克隆，严禁非真实运行态向全局过料事件总线派发事件 */
+export function withSuppressedWorkshopFlowEvents<T>(fn: () => T): T {
+  flowEventSuppressDepth += 1;
+  try {
+    return fn();
+  } finally {
+    flowEventSuppressDepth = Math.max(0, flowEventSuppressDepth - 1);
+  }
+}
+
+function emitWorkshopFlowEvent(ev: WorkshopFlowEvent): void {
+  if (flowEventSuppressDepth > 0 || flowListeners.size === 0) return;
+  for (const fn of flowListeners) fn(ev);
+}
+
 export function pressSpeedMultiplier(staff: number): number {
   const n = Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(staff)));
   return PRESS_STAFF_MULTIPLIERS[n] ?? 0;
@@ -910,7 +949,7 @@ export function evaluateWorkshopBalance(s: GameState, snap?: WorkshopStaffSnapsh
       const pTxt = Math.round(pressDemandPerMin * 10) / 10;
       if (loaderRatePerMin > pressDemandPerMin * 1.12) {
         status = 'jammed';
-        hint = `堵料：装料 ${lTxt} > 加工 ${pTxt} 批/分）：接分流器加 1 台加工台，或给加工台 +人`;
+        hint = `堵料（装料 ${lTxt} > 加工 ${pTxt} 批/分）：接分流器加 1 台加工台，或给加工台 +人`;
       } else if (pressDemandPerMin > loaderRatePerMin * 1.12) {
         status = 'starved';
         hint = `装料不足（装料 ${lTxt} < 加工 ${pTxt} 批/分）：给装料台 +人，或加 1 台装料台`;
@@ -1029,16 +1068,19 @@ function hasReachablePressForRecipe(
   });
 }
 
-/** 尝试把装料台完工的 1 批半成品交付给沿输送带可达且配方匹配、缓冲未满的下游加工台 */
+/** 尝试把装料台完工的 1 批半成品交付给沿输送带可达且在岗运转、配方匹配、缓冲未满的下游加工台 */
 function tryDeliverFromLoader(
   s: GameState,
   lid: string,
   recipe: RecipeId,
   preferredPressId: string | undefined,
   snap: WorkshopStaffSnapshot,
+  eventClockMs?: number,
 ): boolean {
+  const runningPressSet = new Set(snap.runningPressIds);
   const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
   const candidates = reachable.filter((pid) => {
+    if (!runningPressSet.has(pid)) return false;
     const pc = s.workshop.layout[pid];
     return (
       pc &&
@@ -1068,6 +1110,16 @@ function tryDeliverFromLoader(
   if (!chosenId) return false;
   const target = s.workshop.layout[chosenId]!;
   target.inputBuffer = Math.min(PRESS_BUFFER_CAP, Math.max(0, Math.floor(target.inputBuffer ?? 0)) + 1);
+  const atClockMs = eventClockMs ?? s.clockMs;
+  emitWorkshopFlowEvent({
+    kind: 'deliver',
+    fromId: lid,
+    toId: chosenId,
+    recipe,
+    reassigned: Boolean(preferredPressId && preferredPressId !== chosenId),
+    clockMs: atClockMs,
+    atClockMs,
+  });
   return true;
 }
 
@@ -1161,6 +1213,14 @@ function tryStartLoaderBatch(
     cell.inProgressRecipe = rec;
     cell.targetPressId = pid;
     cell.pendingDeliveryRecipe = null;
+    emitWorkshopFlowEvent({
+      kind: 'assign',
+      fromId: lid,
+      toId: pid,
+      recipe: rec,
+      clockMs: s.clockMs,
+      atClockMs: s.clockMs,
+    });
     return true;
   }
   return false;
@@ -1202,12 +1262,76 @@ function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot)
   }
 }
 
+/**
+ * 校验并回填所有在途装料台的目标加工台：
+ * - 若原目标被撤人、换配方或断路不可达，尝试改派给可用邻台或释放无效预留；
+ * - 若此前因断路/满载清空了 targetPressId，一旦复接并存在可接收下游加工台，立即回填 targetPressId，
+ *   保证在途货物恢复沿有效路径显示且与最终 deliver 目标完全一致（无重复扣料、无双次入仓）。
+ */
+function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnapshot): void {
+  const runningPressSet = new Set(snap.runningPressIds);
+  const loaderIds = Object.keys(s.workshop.layout)
+    .filter((id) => s.workshop.layout[id]?.type === 'loader')
+    .sort();
+  for (const lid of loaderIds) {
+    const cell = s.workshop.layout[lid]!;
+    if (!cell.inProgress) continue;
+    const rec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
+    const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
+    const curTarget = cell.targetPressId ? s.workshop.layout[cell.targetPressId] : undefined;
+    const stillValid = Boolean(
+      cell.targetPressId &&
+        reachable.includes(cell.targetPressId) &&
+        runningPressSet.has(cell.targetPressId) &&
+        curTarget &&
+        curTarget.type === 'press' &&
+        (curTarget.recipe ?? 'pistol1') === rec,
+    );
+    if (stillValid) continue;
+
+    // 尝试改派或回填沿输送带可达、在岗且配方匹配、未满预留上限的目标加工台
+    const candidates = reachable.filter((pid) => {
+      if (!runningPressSet.has(pid)) return false;
+      const pc = s.workshop.layout[pid];
+      if (!pc || pc.type !== 'press' || (pc.recipe ?? 'pistol1') !== rec) return false;
+      return effectivePressReservedLoad(s, pid, snap) < PRESS_BUFFER_CAP;
+    });
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        const pa = s.workshop.layout[a]!;
+        const pb = s.workshop.layout[b]!;
+        const loadA = effectivePressReservedLoad(s, a, snap);
+        const loadB = effectivePressReservedLoad(s, b, snap);
+        const idleA = !pa.inProgress && loadA === 0 ? 0 : 1;
+        const idleB = !pb.inProgress && loadB === 0 ? 0 : 1;
+        if (idleA !== idleB) return idleA - idleB;
+        if (loadA !== loadB) return loadA - loadB;
+        return a.localeCompare(b);
+      });
+      const nextTarget = candidates[0]!;
+      cell.targetPressId = nextTarget;
+      emitWorkshopFlowEvent({
+        kind: 'assign',
+        fromId: lid,
+        toId: nextTarget,
+        recipe: rec,
+        reassigned: true,
+        clockMs: s.clockMs,
+        atClockMs: s.clockMs,
+      });
+    } else {
+      cell.targetPressId = undefined;
+    }
+  }
+}
+
 /** 尝试为所有空闲加工台领半成品开批，并为所有空闲装料台按在途预留上限领原料开批 */
 export function settleWorkshopGrid(s: GameState, report: Report): void {
   if (!s.workshop.active) return;
   syncWorkshopStaffToBaseLine(s);
   const snap = getWorkshopStaffSnapshot(s);
 
+  reassignInvalidInProgressLoaders(s, snap);
   flushPendingLoaderDeliveries(s, snap);
 
   for (const id of snap.runningPressIds) {
@@ -1236,12 +1360,14 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
     const target = loaderTargetMs(snap.loaderStaff[lid] ?? 1);
     cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
+      const overshoot = Math.max(0, cell.progressMs - target);
+      const atClockMs = s.clockMs + Math.max(0, dt - overshoot);
       const rec: RecipeId = cell.inProgressRecipe ?? 'pistol1';
       const pref = cell.targetPressId;
       cell.inProgress = false;
       cell.progressMs = 0;
       cell.inProgressRecipe = undefined;
-      if (tryDeliverFromLoader(s, lid, rec, pref, snap)) {
+      if (tryDeliverFromLoader(s, lid, rec, pref, snap, atClockMs)) {
         cell.pendingDeliveryRecipe = null;
         cell.targetPressId = undefined;
       } else if (
@@ -1264,6 +1390,8 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     cell.progressMs = (cell.progressMs ?? 0) + dt;
     if (cell.progressMs >= target) {
+      const overshoot = Math.max(0, cell.progressMs - target);
+      const atClockMs = s.clockMs + Math.max(0, dt - overshoot);
       const r = RECIPES[recipe];
       cell.inProgress = false;
       cell.progressMs = 0;
@@ -1272,6 +1400,15 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
       report.ammoProduced[recipe] += r.roundsPerBatch;
+      if (!report.producedByPress) report.producedByPress = {};
+      report.producedByPress[id] = (report.producedByPress[id] ?? 0) + r.roundsPerBatch;
+      emitWorkshopFlowEvent({
+        kind: 'produce',
+        fromId: id,
+        recipe,
+        clockMs: atClockMs,
+        atClockMs,
+      });
       if (!s.flags.firstAmmoTaskPaid) {
         s.flags.firstAmmoTaskPaid = true;
         s.money += ECONOMY.firstAmmoTaskReward;
@@ -1381,6 +1518,7 @@ export function placeWorkshopCell(
     existing.dir = dir;
     ws.active = true;
     syncWorkshopStaffToBaseLine(s);
+    reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
     return { ok: true, message: `输送带已转向${DIR_NAMES[dir]}` };
   }
 
@@ -1452,6 +1590,7 @@ export function placeWorkshopCell(
 
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
+  reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
   return { ok: true, message: `${WORKSHOP_TILE_META[type].name}已部署` };
 }
 
@@ -1466,6 +1605,7 @@ export function rotateWorkshopCell(s: GameState, id: string, dir?: Dir): Worksho
   cell.dir = nextDir;
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
+  reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
   return { ok: true, message: `${WORKSHOP_TILE_META[cell.type].name}出料口已转向${DIR_NAMES[nextDir]}` };
 }
 
@@ -1478,6 +1618,7 @@ export function removeWorkshopCell(s: GameState, id: string): WorkshopOpResult {
   delete ws.layout[id];
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
+  reassignInvalidInProgressLoaders(s, getWorkshopStaffSnapshot(s));
   return { ok: true, message: `${WORKSHOP_TILE_META[cell.type].name}已收回` };
 }
 
