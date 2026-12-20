@@ -3477,7 +3477,15 @@ body {
 }
 
 .v17-ops-metrics b.warn {
-  color: var(--v17-a);
+  color: var(--v17-coral);
+}
+
+.v17-ops-metrics b.info {
+  color: var(--v17-b);
+}
+
+.v17-ops-metrics b.muted {
+  color: var(--v17-dim);
 }
 
 .v17-ops-right {

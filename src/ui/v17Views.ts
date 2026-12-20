@@ -611,7 +611,16 @@ export function v17ProductionView(
       ? `<button class="v17-tool-btn${canExpand ? ' nextpick' : ''}${opts.pulseCls('ws-expand-door')}" data-ws-act="expand" title="${canExpand ? `扩建至 ${capNow.cols}×${capNow.rows}` : `需晋升机械师 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${canExpand ? `扩舱至 ${capNow.cols}×${capNow.rows}` : `下级舱 ${nextCap.cols}×${nextCap.rows}`}</button>`
       : '';
 
-  const crumbRight = `装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} · 稳态 +${Math.round(wf.netGoldPerMin * 10) / 10} 金/分`;
+  const r1 = (n: number): number => Math.round(n * 10) / 10;
+  const topCash = r1(wf.netGoldPerMin);
+  const topStock = r1(wf.stockedValuePerMin);
+  const topSell = r1(wf.autoSellIncomePerMin);
+  const topBuy = r1(wf.autoBuyExpensePerMin);
+  const topWages = r1(wf.wagesPerMin);
+  const topCashCls = topCash > 0 ? 'ok' : topCash < 0 ? 'warn' : 'muted';
+  const topStockCls = topStock > 0 ? 'info' : 'muted';
+  const topCashTitle = `稳态口径（金/分）：自动卖弹 +${topSell} − 自动买料 ${topBuy} − 工资 ${topWages}；未售弹药仅计入入库货值，不计现金`;
+  const crumbRight = `装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} · <span title="${esc(topCashTitle)}">预计现金流 <b class="${topCashCls}" data-k="ws-top-cash">${fmtNet(topCash)} 金/分</b></span> · <span title="未开启自动卖弹的压弹台稳态产出折算货值（按当前阶梯收购价，不计现金）">入库货值 <b class="${topStockCls}" data-k="ws-top-stock">${topStock > 0 ? `+${topStock}` : '0'} 金/分</b></span>`;
 
   return `${subCrumb('生产间', crumbRight)}
   <section class="v17-factory" data-scene="workshop">
@@ -914,7 +923,18 @@ export function v17OpsFooterView(
   const idle = idleWorkers(s);
   const prod = productionWorkers(s);
   const isContract = s.captain.kind === 'contract';
-  const wsNetRounded = Math.round(wf.netGoldPerMin * 10) / 10;
+  const r1 = (n: number): number => Math.round(n * 10) / 10;
+  const wsCashNet = r1(wf.netGoldPerMin);
+  const wsSellIn = r1(wf.autoSellIncomePerMin);
+  const wsBuyOut = r1(wf.autoBuyExpensePerMin);
+  const wsWagesOut = r1(wf.wagesPerMin);
+  const wsStockVal = r1(wf.stockedValuePerMin);
+  const wsMatPerMin = r1(wf.materialsPerMin);
+  const wsCashCls = wsCashNet > 0 ? 'ok' : wsCashNet < 0 ? 'warn' : 'muted';
+  const wsFooterCashCls = wsCashNet > 0 ? 'green' : wsCashNet < 0 ? 'warn' : 'muted';
+  const wsStockCls = wsStockVal > 0 ? 'info' : 'muted';
+  const recentCashCls = recentCash.net > 0 ? 'ok' : recentCash.net < 0 ? 'warn' : 'muted';
+  const recentFooterCls = recentCash.net > 0 ? 'green' : recentCash.net < 0 ? 'warn' : 'muted';
   const netLoss = Math.max(0, Math.round((prof.wagesPerMin - prof.expectedIncomePerMin) * 10) / 10);
   const pTier = act.getAmmoSellTierInfo(s, 'pistol1');
   const rTier = act.getAmmoSellTierInfo(s, 'rifle1');
@@ -923,8 +943,10 @@ export function v17OpsFooterView(
     ? `<div class="v17-ops-drawer" data-k="ops-drawer">
         <section>
           <h4>实账收支明细与人力</h4>
-          <p><span>近 ${Math.max(1, Math.round(recentCash.windowMs / 1000))} 秒现金净流</span><b class="${recentCash.net >= 0 ? 'ok' : 'warn'}">${fmtNet(recentCash.net)} 金（入 +${fmtNum(recentCash.income)} / 买料 −${fmtNum(recentCash.autoBuy)} / 薪 −${fmtNum(recentCash.wages)}）</b></p>
-          <p><span>稳态工坊预计净产金</span><b class="ok">+${wsNetRounded} 金/分（耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分）</b></p>
+          <p><span>近 ${Math.max(1, Math.round(recentCash.windowMs / 1000))} 秒现金净流</span><b class="${recentCashCls}">${fmtNet(recentCash.net)} 金（入 +${fmtNum(recentCash.income)} / 买料 −${fmtNum(recentCash.autoBuy)} / 薪 −${fmtNum(recentCash.wages)}）</b></p>
+          <p><span>稳态预计现金流（金/分）</span><b class="${wsCashCls}" data-k="drawer-cash-net">${fmtNet(wsCashNet)} 金/分（卖弹 +${wsSellIn} / 买料 −${wsBuyOut} / 工资 −${wsWagesOut}）</b></p>
+          <p><span>稳态入库货值（金/分）</span><b class="${wsStockCls}" data-k="drawer-stock-val">${wsStockVal > 0 ? `+${wsStockVal}` : '0'} 金/分（耗料 ${wsMatPerMin} 份/分 · 未售不计现金）</b></p>
+          <p class="muted" style="font-size:11.5px;margin-top:4px">口径说明：稳态按 1 分钟连续满载折算；首分钟因流水线预热填满与整批离散结算，实测批数与现金流通常略低于稳态预估。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
           <p><span>固定现金流（代加工+据点−工资）</span><b data-k="net-detail">${fmtNet(f.netPerMinute)} 金/分${s.workers > 0 ? ` · ${nextWageSec}s 后发薪` : ''}</b></p>
           <p><span>雇佣工分布（核心技师永久免薪）</span><span>待命 <b>${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span></p>
@@ -946,8 +968,12 @@ export function v17OpsFooterView(
   return `${drawerHtml}
   <footer class="v17-ops-footer" data-k="ops-footer">
     <div class="v17-ops-metrics">
-      <span data-k="ws-actual-cash">实收 <b class="${recentCash.net >= 0 ? 'green' : 'warn'}">${fmtNet(recentCash.net)} 金/分</b></span>
-      <span data-k="ws-est-gold">${offlineHint.workshopStopReason ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>` : `稳态 <b class="green">+${wsNetRounded} 金/分</b>`}</span>
+      <span data-k="ws-actual-cash">实收 <b class="${recentFooterCls}">${fmtNet(recentCash.net)} 金/分</b></span>
+      <span data-k="ws-est-gold">${
+        offlineHint.workshopStopReason
+          ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
+          : `预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${wsStockVal > 0 ? ` · 入库货值 <b class="info" data-k="ws-footer-stock">+${wsStockVal} 金/分</b>` : ''}`
+      }</span>
       <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
       ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
     </div>

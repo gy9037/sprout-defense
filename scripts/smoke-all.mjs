@@ -308,10 +308,33 @@ try {
     assert.ok(await page.$('input[data-top-contract="1"]'), '收支抽屉应含核心技师代加工开关');
     await click('[data-act=toggle-ops-drawer]');
 
-    // #22 加工台浮层严禁残留「保留发数」控件
+    // #22 加工台浮层严禁残留「保留发数」控件 + SD-7883662495 顶部与抽屉现金预估同步联动
     await click('[data-ws-cell="2,1"]');
     assert.equal(await page.$('[data-press-auto-keep]'), null, '加工台浮层不应存在保留发数下拉框');
     assert.ok(!(await page.$eval('.v17-popover', (e) => e.innerText)).includes('保留发数'), '加工台浮层不应含保留发数文案');
+    // 开启自动买料、保持自动卖弹关闭 -> 顶部与抽屉预计现金流必为负(warn)、入库货值为正(info)
+    await click('input[data-press-auto-buy="2,1"]');
+    const topCashOff = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const topStockOff = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(topCashOff.text.startsWith('−') && topCashOff.cls.includes('warn'), `关卖弹开买料时顶部现金流应为负且 warn: ${JSON.stringify(topCashOff)}`);
+    assert.ok(topStockOff.text.startsWith('+') && topStockOff.cls.includes('info'), `关卖弹时顶部入库货值应为正且 info: ${JSON.stringify(topStockOff)}`);
+    await click('[data-act=toggle-ops-drawer]');
+    const drCashOff = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drStockOff = await page.$eval('[data-k=drawer-stock-val]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(drCashOff.text.startsWith('−') && drCashOff.cls.includes('warn'), `抽屉现金流应同步为负且 warn: ${JSON.stringify(drCashOff)}`);
+    assert.ok(drStockOff.text.startsWith('+') && drStockOff.cls.includes('info'), `抽屉入库货值应同步为正且 info: ${JSON.stringify(drStockOff)}`);
+    // 再开启自动卖弹 -> 顶部与抽屉预计现金流同步转正(ok)、入库货值归 0(muted)
+    await click('input[data-press-auto-sell="2,1"]');
+    const topCashOn = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const topStockOn = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drCashOn = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(topCashOn.text.startsWith('+') && topCashOn.cls.includes('ok'), `开卖弹后顶部现金流应转正且 ok: ${JSON.stringify(topCashOn)}`);
+    assert.ok(topStockOn.text.startsWith('0') && topStockOn.cls.includes('muted'), `全直售后顶部入库货值应为 0 且 muted: ${JSON.stringify(topStockOn)}`);
+    assert.ok(drCashOn.text.startsWith('+') && drCashOn.cls.includes('ok'), `开卖弹后抽屉现金流应同步转正且 ok: ${JSON.stringify(drCashOn)}`);
+    // 还原两开关并关闭抽屉与浮层
+    await click('input[data-press-auto-sell="2,1"]');
+    await click('input[data-press-auto-buy="2,1"]');
+    await click('[data-act=toggle-ops-drawer]');
     await click('[data-ws-pop-close="1"]');
 
     // 切至区域图验证 #25 实景海图 + 定向出征备战弹窗缺口提示 + 零成本取消 + 3 个战斗点与零外网请求

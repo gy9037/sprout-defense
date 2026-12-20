@@ -1374,7 +1374,7 @@ function productionView(s: GameState): string {
           </div>
           <div class="muted" style="margin-top:4px;border-top:1px solid #495751;padding-top:6px">
             稳态产量：手枪弹 <b>${Math.round(wf.roundsPerMin.pistol1)}</b> 发/分${wf.roundsPerMin.rifle1 > 0 ? ` · 步枪弹 <b>${Math.round(wf.roundsPerMin.rifle1)}</b> 发/分` : ''}<br>
-            工坊预计净产金：<b class="ok">+${Math.round(wf.netGoldPerMin * 10) / 10} 金/分</b> · 耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分
+            预计现金流：<b class="${wf.netGoldPerMin > 0 ? 'ok' : wf.netGoldPerMin < 0 ? 'warn' : 'muted'}">${fmtNet(Math.round(wf.netGoldPerMin * 10) / 10)} 金/分</b> · 入库货值：<b class="${wf.stockedValuePerMin > 0 ? 'info' : 'muted'}">${wf.stockedValuePerMin > 0 ? `+${Math.round(wf.stockedValuePerMin * 10) / 10}` : '0'} 金/分</b> · 耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分
           </div>
           <div class="row" style="margin:6px 0 0;justify-content:space-between">
             <span class="muted" style="font-size:11.5px">点棋盘机台可切配方 / 转向 / 收回</span>
@@ -2474,18 +2474,12 @@ app.addEventListener('change', (e) => {
   } else if (t.dataset.autoSell && state) {
     const lid = t.dataset.autoSell;
     run((s) => act.setLineAutomation(s, lid, { autoSellAmmo: (t as HTMLInputElement).checked }));
-  } else if (t.dataset.autoKeep && state) {
-    const lid = t.dataset.autoKeep;
-    run((s) => act.setLineAutomation(s, lid, { autoSellKeepRounds: Number(t.value) }));
   } else if (t.dataset.pressAutoBuy && state) {
     const pid = t.dataset.pressAutoBuy;
     run((s) => act.setPressAutomation(s, pid, { autoBuyMaterials: (t as HTMLInputElement).checked }));
   } else if (t.dataset.pressAutoSell && state) {
     const pid = t.dataset.pressAutoSell;
     run((s) => act.setPressAutomation(s, pid, { autoSellAmmo: (t as HTMLInputElement).checked }));
-  } else if (t.dataset.pressAutoKeep && state) {
-    const pid = t.dataset.pressAutoKeep;
-    run((s) => act.setPressAutomation(s, pid, { autoSellKeepRounds: Number(t.value) }));
   } else if ((t.dataset.topContract || t.dataset.wsContract) && state) {
     run((s) => act.toggleCaptainContract(s, (t as HTMLInputElement).checked));
   } else if (t.dataset.autoLoop && state) {
@@ -2902,8 +2896,7 @@ function onClick(b: HTMLButtonElement): void {
         let count = 0;
         for (const [cid, cell] of Object.entries(s.workshop.layout)) {
           if (cell.type !== 'press') continue;
-          const keep = Math.max(24, Math.floor(cell.autoSellKeepRounds ?? 24));
-          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: keep });
+          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true });
           count++;
         }
         if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };

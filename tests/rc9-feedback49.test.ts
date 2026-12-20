@@ -7,6 +7,7 @@ import {
   expandWorkshopGrid,
   placeWorkshopCell,
   removeWorkshopCell,
+  evaluateWorkshopForecast,
   setPressAutomation,
   setPressStaff,
 } from '../src/core/workshopGrid.ts';
@@ -14,6 +15,7 @@ import { evaluateOnboarding } from '../src/core/onboarding.ts';
 import { evaluateResearchTree } from '../src/core/workshopVisual.ts';
 import { dispatchExpedition } from '../src/core/expedition.ts';
 import { MAP_TILE_IDS } from '../src/core/config.ts';
+import { sellAmmoBatch } from '../src/core/actions.ts';
 
 test('RC9-feedback49 #49-1：可扩舱提示在甲板高亮生产间入口，在生产间高亮顶栏扩舱按钮，扩舱后自动消隐且绝不自动扩舱', () => {
   const t0 = new Date(2026, 11, 19, 10, 0, 0, 0).getTime();
@@ -166,4 +168,107 @@ test('RC9-feedback49 #25：研发节点移除 loadout 死链，出征仅在显�
   assert.equal(disp.ok, true);
   assert.equal(s.workers, beforeWorkers);
   assert.equal(s.ammo.pistol1, beforePistol - 12);
+});
+
+test('RC9-feedback49-fix1 #7：高熟练单线（2装3加/100发初库/开买料）开关自动卖弹稳态预估与60s实测严格对照，且手动售卖与旧库存不受影响', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+  const buildHighProf = (autoSell: boolean) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = 1000;
+    s.materials = 0;
+    s.workers = 4; // 4 名雇佣工 + 1 名免费核心技师 = 5 人（2 装料 + 3 加工），工资 4 金/分
+    s.ammo.pistol1 = 100;
+    s.proficiency.pistol1 = 300; // 满熟练度
+    assert.equal(setPressStaff(s, '0,1', 2).ok, true);
+    assert.equal(setPressStaff(s, '2,1', 3).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: autoSell }).ok, true);
+    return s;
+  };
+
+  // A) 自动卖弹关闭：稳态现金流必须为负（−132 金/分），未售产出单独计入入库货值（+256 金/分）
+  const sOff = buildHighProf(false);
+  const fOff = evaluateWorkshopForecast(sOff, t0);
+  assert.equal(fOff.autoSellIncomePerMin, 0, '关闭自动卖弹时现金销售收入必须为 0');
+  assert.equal(fOff.autoBuyExpensePerMin, 128, '稳态买料支出应为 32×4=128 金/分');
+  assert.equal(fOff.wagesPerMin, 4, '4 名雇佣工工资应为 4 金/分');
+  assert.equal(fOff.netGoldPerMin, -132, '关闭自动卖弹时稳态预计现金流应为 −132 金/分');
+  assert.equal(fOff.stockedValuePerMin, 256, '未售产出应单独计入入库货值 32×8=256 金/分');
+  assert.equal(Math.round(fOff.stockedRoundsPerMin.pistol1), 384);
+
+  // 60s 实测（冷启预热 + 整批离散结算）：31 批 372 发，销售 0，买料 132，工资 4，现金净变化 −136，库存 472 发
+  const repOff60 = advance(sOff, 60_000);
+  assert.equal(repOff60.batchesCompleted, 31);
+  assert.equal(repOff60.ammoProduced.pistol1, 372);
+  assert.equal(repOff60.autoSoldIncome, 0);
+  assert.equal(repOff60.autoSpentMoney, 132);
+  assert.equal(repOff60.wagesPaid, 4);
+  assert.equal(sOff.money - 1000, -136);
+  assert.equal(sOff.ammo.pistol1, 472);
+
+  // B) 自动卖弹开启：稳态现金流为正（+124 金/分），入库货值为 0
+  const sOn = buildHighProf(true);
+  const fOn = evaluateWorkshopForecast(sOn, t0);
+  assert.equal(fOn.autoSellIncomePerMin, 256, '开启自动卖弹时稳态现金销售收入应为 32×8=256 金/分');
+  assert.equal(fOn.autoBuyExpensePerMin, 128);
+  assert.equal(fOn.wagesPerMin, 4);
+  assert.equal(fOn.netGoldPerMin, 124, '开启自动卖弹时稳态预计现金流应为 +124 金/分');
+  assert.equal(fOn.stockedValuePerMin, 0, '全直售时未售入库货值必须为 0');
+
+  // 60s 实测：31 批 372 发，销售 248，买料 132，工资 4，现金净变化 +112，原有 100 发旧库存不受影响
+  const repOn60 = advance(sOn, 60_000);
+  assert.equal(repOn60.batchesCompleted, 31);
+  assert.equal(repOn60.ammoProduced.pistol1, 372);
+  assert.equal(repOn60.autoSoldIncome, 248);
+  assert.equal(repOn60.autoSpentMoney, 132);
+  assert.equal(repOn60.wagesPaid, 4);
+  assert.equal(sOn.money - 1000, 112);
+  assert.equal(sOn.ammo.pistol1, 100, '原有 100 发旧库存保持不变');
+
+  // 手动售卖原有旧库存仍正常工作
+  const moneyBeforeManual = sOn.money;
+  const manualRes = sellAmmoBatch(sOn, 'pistol1', 1);
+  assert.equal(manualRes.ok, true);
+  assert.equal(sOn.ammo.pistol1, 88);
+  assert.equal(sOn.money, moneyBeforeManual + 8);
+});
+
+test('RC9-feedback49-fix1 #7：同弹种双台混合开关（A 开 B 关）逐台精确分离现金销售与入库货值，且两台买料与工资均计入现金支出', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.flags.firstAmmoTaskPaid = true;
+  s.money = 1000;
+  s.materials = 0;
+  s.workers = 4; // 5 人可用：装料 1 + A台 1 + B台 1（余 2 人待命），工资 4 金/分
+  s.deviceParts = 40;
+  assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+  assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+  assert.equal(setPressStaff(s, '2,0', 1).ok, true);
+  assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
+  assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+
+  const fc = evaluateWorkshopForecast(s, t0);
+  // 装料 20 批/分，A/B 两台各 10 批/分 -> A 台直售 +80 金/分，B 台入库货值 +80 金/分，两台买料合计 20×4=80 金/分，工资 4 金/分
+  assert.equal(Math.round(fc.autoSellIncomePerMin), 80);
+  assert.equal(Math.round(fc.stockedValuePerMin), 80);
+  assert.equal(Math.round(fc.autoBuyExpensePerMin), 80);
+  assert.equal(fc.wagesPerMin, 4);
+  assert.equal(Math.round(fc.netGoldPerMin), -4, '仅 A 台售弹收入 80 抵消两台买料 80 后扣 4 金工资 = −4 金/分');
+  assert.equal(Math.round(fc.stockedRoundsPerMin.pistol1), 120);
+
+  // 对照：离线 30 分钟结算回归（全部打开 autoSell 后在线/离线正常盈利，旧库存 100 不变）
+  s.ammo.pistol1 = 100;
+  assert.equal(setPressAutomation(s, '2,0', { autoSellAmmo: true }).ok, true);
+  const fcBothOn = evaluateWorkshopForecast(s, t0);
+  assert.equal(Math.round(fcBothOn.netGoldPerMin), 76);
+  assert.equal(fcBothOn.stockedValuePerMin, 0);
+  const offRep = syncToReal(s, t0 + 30 * 60_000, { isOffline: true });
+  assert.equal(offRep.offlineFrozenForLoss, false);
+  assert.equal(s.ammo.pistol1, 100, '离线直售期间原有 100 发旧库存严格不动');
 });

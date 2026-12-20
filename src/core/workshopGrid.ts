@@ -1435,8 +1435,19 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
 
 export interface WorkshopForecast {
   roundsPerMin: Record<RecipeId, number>;
+  /** 稳态未自动售出、进入仓库的各弹种产出（发/分） */
+  stockedRoundsPerMin: Record<RecipeId, number>;
   materialsPerMin: number;
+  /** 稳态自动卖弹预计现金销售收入（金/分；仅计入开启 autoSellAmmo 的运转压弹台） */
+  autoSellIncomePerMin: number;
+  /** 稳态自动买料预计现金支出（金/分；仅计入开启 autoBuyMaterials 的运转压弹台） */
+  autoBuyExpensePerMin: number;
+  /** 船员工资现金支出（金/分；核心技师免薪） */
+  wagesPerMin: number;
+  /** 稳态预计现金净流（金/分）= autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin */
   netGoldPerMin: number;
+  /** 稳态未售入库货值（金/分；按当前阶梯收购价折算，仅计入关闭 autoSellAmmo 的运转压弹台，不计现金收入） */
+  stockedValuePerMin: number;
   connectedLoaderCount: number;
   runningLoaderCount: number;
   connectedPressCount: number;
@@ -1446,13 +1457,16 @@ export interface WorkshopForecast {
   balanceStatus: BalanceStatus;
 }
 
-/** 稳态每分钟工坊产量与净产金预览（按真实两工序瓶颈节流，联动离线盈利/防亏冻结判定） */
+/** 稳态每分钟工坊产量、预计现金流与入库货值预览（严格按单台自动卖弹/买料开关逐台分离现金与入库货值） */
 export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): WorkshopForecast {
   const snap = getWorkshopStaffSnapshot(s);
   const bal = evaluateWorkshopBalance(s, snap);
   const roundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+  const stockedRoundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
   let materialsPerMin = 0;
-  let netGoldPerMin = 0;
+  let autoSellIncomePerMin = 0;
+  let autoBuyExpensePerMin = 0;
+  let stockedValuePerMin = 0;
 
   for (const id of snap.runningPressIds) {
     const cell = s.workshop.layout[id];
@@ -1464,17 +1478,34 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     const r = RECIPES[recipe];
     const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
     const batchesPerMin = (MINUTE_MS / target) * ratio;
-    roundsPerMin[recipe] += batchesPerMin * r.roundsPerBatch;
+    const rounds = batchesPerMin * r.roundsPerBatch;
+    roundsPerMin[recipe] += rounds;
     materialsPerMin += batchesPerMin * r.materialsPerBatch;
     const unitPrice = getAmmoSellTierInfo(s, recipe, nowRealMs).unitPrice;
-    const netPerBatch = Math.max(0, unitPrice - r.materialsPerBatch * ECONOMY.materialPrice);
-    netGoldPerMin += batchesPerMin * netPerBatch;
+    const batchValue = batchesPerMin * unitPrice;
+    if (cell.autoSellAmmo) {
+      autoSellIncomePerMin += batchValue;
+    } else {
+      stockedRoundsPerMin[recipe] += rounds;
+      stockedValuePerMin += batchValue;
+    }
+    if (cell.autoBuyMaterials) {
+      autoBuyExpensePerMin += batchesPerMin * r.materialsPerBatch * ECONOMY.materialPrice;
+    }
   }
+
+  const wagesPerMin = s.workers * ECONOMY.wagePerWorkerPerMinute;
+  const netGoldPerMin = autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin;
 
   return {
     roundsPerMin,
+    stockedRoundsPerMin,
     materialsPerMin,
+    autoSellIncomePerMin,
+    autoBuyExpensePerMin,
+    wagesPerMin,
     netGoldPerMin,
+    stockedValuePerMin,
     connectedLoaderCount: snap.diagnosis.connectedLoaderIds.length,
     runningLoaderCount: snap.runningLoaderIds.length,
     connectedPressCount: snap.diagnosis.connectedPressIds.length,
