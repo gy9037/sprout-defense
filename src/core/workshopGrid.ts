@@ -1453,6 +1453,8 @@ export interface WorkshopForecast {
   freeMaterialsPerMin: number;
   /** 已占领资源点免费金币供给（金/分） */
   freeGoldPerMin: number;
+  /** 核心技师代加工合同收入（金/分） */
+  contractGoldPerMin: number;
   /** 存在有限库存耗尽风险时，库存充足期的短期工坊现金净流（金/分）；其余为 null */
   shortTermNetGoldPerMin: number | null;
   /** 存在有限库存耗尽风险时，预计仓库原料耗尽所需分钟数；其余为 null */
@@ -1745,6 +1747,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       freeGoldPerMin += Math.max(0, rp.yieldMoneyPerMin ?? 0);
     }
   }
+  const contractGoldPerMin =
+    s.captain.kind === 'contract' ? (MINUTE_MS / ECONOMY.contractMs) * ECONOMY.contractPay : 0;
 
   const roundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
   const stockedRoundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
@@ -1768,6 +1772,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       materialsPerMin: 0,
       freeMaterialsPerMin,
       freeGoldPerMin,
+      contractGoldPerMin,
       shortTermNetGoldPerMin: null,
       stockRunwayMins: null,
       stockRunwaySecs: null,
@@ -1874,10 +1879,17 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     return Boolean(cell.autoBuyMaterials) && !cell.autoSellAmmo;
   });
   const runningPressIdSet = new Set(activePressIds);
+  const connectedPressIdSet = new Set(snap.diagnosis.connectedPressIds);
   const anyUnstaffedAutoSellPress = snap.diagnosis.connectedPressIds.some((pid) => {
     if (runningPressIdSet.has(pid)) return false;
     const cell = s.workshop.layout[pid];
     return Boolean(cell && cell.type === 'press' && cell.autoSellAmmo);
+  });
+  const anyDisconnectedAutoSellPress = Object.entries(s.workshop.layout).some(([pid, cell]) => {
+    if (connectedPressIdSet.has(pid)) return false;
+    if (!cell || cell.type !== 'press') return false;
+    const allowSell = cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+    return allowSell;
   });
   const hasActiveWip =
     snap.runningLoaderIds.some((lid) => {
@@ -2120,13 +2132,16 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         netCheck < abundantSum.net - 0.5 || sustainableBatches < abundantProbe.totalBatchesPerMin - 0.05;
       if (stockDraining && longWorseThanShort) {
         finiteStockDrift = true;
-        // 区分真正归零（0）与降至不足单批消耗（如余 1 料且永远不归零）
+        // 区分真正归零（含补购后归零至 0）与降至不足单批消耗（仅双关买料等场景最低余 1 料且不归零）
         let remAfterDeplete = 0;
-        if (realProbe.firstMatDepletedMs !== null) {
-          remAfterDeplete =
-            realProbe.firstMatZeroMs !== null && realProbe.firstMatZeroMs === realProbe.firstMatDepletedMs
-              ? 0
-              : Math.max(0, realProbe.matAtDepleted ?? 0);
+        let zeroAfterAutoBuy = false;
+        if (realProbe.firstMatZeroMs !== null) {
+          remAfterDeplete = 0;
+          zeroAfterAutoBuy =
+            realProbe.firstMatDepletedMs !== null && realProbe.firstMatZeroMs > realProbe.firstMatDepletedMs;
+          stockRunwaySecs = Math.max(1, Math.round(realProbe.firstMatZeroMs / 1000));
+        } else if (realProbe.firstMatDepletedMs !== null) {
+          remAfterDeplete = Math.max(0, realProbe.matAtDepleted ?? 0);
           stockRunwaySecs = Math.max(1, Math.round(realProbe.firstMatDepletedMs / 1000));
         } else {
           const keepsOddRemainder =
@@ -2149,12 +2164,21 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         const depleteTxt =
           remAfterDeplete > 0
             ? `${runwayTxt}后降至不足一批（最低余 ${remAfterDeplete} 料，不归零）`
-            : `${runwayTxt}归零`;
+            : zeroAfterAutoBuy
+              ? `${runwayTxt}补购后归零`
+              : `${runwayTxt}归零`;
+        const fixedExtraGold = freeGoldPerMin + contractGoldPerMin;
+        const extraSrcLabel =
+          freeGoldPerMin > 0 && contractGoldPerMin > 0
+            ? '含据点+代加工'
+            : freeGoldPerMin > 0
+              ? '含据点'
+              : '含代加工';
         const shortAcctTxt =
-          freeGoldPerMin > 0 ? `（含据点账户 ${fmtSigned(abundantSum.net + freeGoldPerMin)} 金/分）` : '';
+          fixedExtraGold > 0 ? `（${extraSrcLabel}账户 ${fmtSigned(abundantSum.net + fixedExtraGold)} 金/分）` : '';
         const longAcctTxt =
-          freeGoldPerMin > 0
-            ? `（含据点 +${freeGoldPerMin} 金/分，账户净 ${fmtSigned(netCheck + freeGoldPerMin)} 金/分）`
+          fixedExtraGold > 0
+            ? `（${extraSrcLabel} +${fixedExtraGold} 金/分，账户净 ${fmtSigned(netCheck + fixedExtraGold)} 金/分）`
             : '';
         const afterLabel = remAfterDeplete > 0 ? '此后长期工坊' : '耗尽后长期工坊';
         supplyNote = `现有 ${s.materials} 份库存${depleteTxt}：库存期工坊 ${fmtSigned(abundantSum.net)} 金/分${shortAcctTxt}，${afterLabel} ${fmtSigned(netCheck)} 金/分${longAcctTxt}`;
@@ -2192,11 +2216,23 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
             : anyNoBuyAutoSellPress
               ? '直售机台未开买料且缺料（稳态 0 产），其余买料机台与工资持续净流出'
               : '未开买料机台无可持续供料（稳态 0 产），开买料机台持续净流出';
+      } else if (anyDisconnectedAutoSellPress && autoSellIncomePerMin <= 0) {
+        supplyNote = '直售机台断路（请检查出料方向及输送带，稳态 0 产），其余买料机台与工资持续净流出';
       } else if (anyUnstaffedAutoSellPress && autoSellIncomePerMin <= 0) {
         supplyNote = '直售机台无人值守（稳态 0 产），其余买料机台与工资持续净流出';
       }
     } else if (!finiteStockDrift && freeMaterialsPerMin > 0 && !anyAutoBuyPress) {
-      supplyNote = `由已占领资源点免费供料（+${freeMaterialsPerMin} 份/分）维持稳态`;
+      const fixedExtraGold = freeGoldPerMin + contractGoldPerMin;
+      const extraSrcLabel =
+        freeGoldPerMin > 0 && contractGoldPerMin > 0
+          ? '含据点+代加工'
+          : freeGoldPerMin > 0
+            ? '含据点'
+            : '含代加工';
+      supplyNote =
+        fixedExtraGold > 0
+          ? `由已占领资源点免费供料（+${freeMaterialsPerMin} 份/分）维持稳态（${extraSrcLabel} +${fixedExtraGold} 金/分，账户净 ${fmtSigned(netCheck + fixedExtraGold)} 金/分）`
+          : `由已占领资源点免费供料（+${freeMaterialsPerMin} 份/分）维持稳态`;
     } else if (!finiteStockDrift && anyNoBuyPress && freeMaterialsPerMin === 0) {
       supplyNote =
         s.materials >= minRecipeNeed
@@ -2204,6 +2240,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
           : anyNoBuyAutoSellPress
             ? '直售机台未开买料且缺料（稳态 0 产）'
             : '未开买料机台缺料停产（稳态 0 产）';
+    } else if (!finiteStockDrift && netCheck < 0 && anyDisconnectedAutoSellPress && autoSellIncomePerMin <= 0) {
+      supplyNote = '直售机台断路（请检查出料方向及输送带，稳态 0 产），其余买料机台与工资持续净流出';
     } else if (!finiteStockDrift && netCheck < 0 && anyUnstaffedAutoSellPress && autoSellIncomePerMin <= 0) {
       supplyNote = '直售机台无人值守（稳态 0 产），其余买料机台与工资持续净流出';
     }
@@ -2217,6 +2255,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     materialsPerMin,
     freeMaterialsPerMin,
     freeGoldPerMin,
+    contractGoldPerMin,
     shortTermNetGoldPerMin,
     stockRunwayMins,
     stockRunwaySecs,

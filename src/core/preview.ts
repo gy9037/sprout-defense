@@ -139,6 +139,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   let anyAutoBuyWithoutSell = false;
   let anyAutoSellPress = false;
   let anyUnstaffedAutoSellPress = false;
+  let anyDisconnectedAutoSellPress = false;
   let workshopAutoSellIncomePerMin = 0;
   let workshopNetGoldPerMin = 0;
   let cashStarvedForKeep = false;
@@ -168,12 +169,19 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     const useTrueSplit = (wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0) || wf.supplyStatus === 'blocked' || (wf.supplyStatus === 'finite_stock' && wf.effectiveBatchesPerMin > 0) || (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0);
 
     const runningPressSet = new Set(snap.runningPressIds);
+    const connectedPressSet = new Set(snap.diagnosis.connectedPressIds);
     for (const pid of snap.diagnosis.connectedPressIds) {
       if (runningPressSet.has(pid)) continue;
       const pc = s.workshop.layout[pid];
       if (!pc || pc.type !== 'press') continue;
       const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
       if (allowSell) anyUnstaffedAutoSellPress = true;
+    }
+    for (const [pid, pc] of Object.entries(s.workshop.layout)) {
+      if (connectedPressSet.has(pid)) continue;
+      if (!pc || pc.type !== 'press') continue;
+      const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+      if (allowSell) anyDisconnectedAutoSellPress = true;
     }
 
     let anyRunnablePress = false;
@@ -331,6 +339,8 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     if (anyAutoSellPress && workshopAutoSellIncomePerMin > 0) {
       const sellTxt = Math.round(workshopAutoSellIncomePerMin * 10) / 10;
       stopReason = `工坊：部分机台直售（+${sellTxt} 金/分）不足以覆盖买料与工资，持续消耗现金 ${netTxt} 金/分`;
+    } else if (anyDisconnectedAutoSellPress) {
+      stopReason = `工坊：直售机台断路（请检查出料方向及输送带，0 产出），仅入库台买料与工资持续消耗现金 ${netTxt} 金/分`;
     } else if (anyAutoSellPress) {
       stopReason = `工坊：直售机台未开买料且缺料（0 产出），仅入库台买料与工资持续消耗现金 ${netTxt} 金/分`;
     } else if (anyUnstaffedAutoSellPress) {
