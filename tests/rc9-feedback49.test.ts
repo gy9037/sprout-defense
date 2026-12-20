@@ -16,6 +16,7 @@ import { evaluateResearchTree } from '../src/core/workshopVisual.ts';
 import { dispatchExpedition } from '../src/core/expedition.ts';
 import { MAP_TILE_IDS } from '../src/core/config.ts';
 import { sellAmmoBatch } from '../src/core/actions.ts';
+import { evaluateOfflineProfitability } from '../src/core/preview.ts';
 
 test('RC9-feedback49 #49-1：可扩舱提示在甲板高亮生产间入口，在生产间高亮顶栏扩舱按钮，扩舱后自动消隐且绝不自动扩舱', () => {
   const t0 = new Date(2026, 11, 19, 10, 0, 0, 0).getTime();
@@ -271,4 +272,259 @@ test('RC9-feedback49-fix1 #7：同弹种双台混合开关（A 开 B 关）逐�
   const offRep = syncToReal(s, t0 + 30 * 60_000, { isOffline: true });
   assert.equal(offRep.offlineFrozenForLoss, false);
   assert.equal(s.ammo.pistol1, 100, '离线直售期间原有 100 发旧库存严格不动');
+});
+
+test('RC9-feedback49-fix2 #7（SD-7884385447）：四组退回场景逐台真实分流、缺料与买卖分离预估与逐分钟实账严格一致', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+
+  const buildDual = (opts: {
+    money: number;
+    materials: number;
+    workers: number;
+    prof: number;
+    loaderStaff: number;
+    topStaff: number;
+    midStaff: number;
+    topBuy: boolean;
+    topSell: boolean;
+    midBuy: boolean;
+    midSell: boolean;
+  }) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = opts.money;
+    s.materials = opts.materials;
+    s.workers = opts.workers;
+    s.deviceParts = 40;
+    s.proficiency.pistol1 = opts.prof;
+    assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+    assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+    assert.equal(setPressStaff(s, '0,1', opts.loaderStaff).ok, true);
+    assert.equal(setPressStaff(s, '2,0', opts.topStaff).ok, true);
+    assert.equal(setPressStaff(s, '2,1', opts.midStaff).ok, true);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: opts.topBuy, autoSellAmmo: opts.topSell }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: opts.midBuy, autoSellAmmo: opts.midSell }).ok, true);
+    return s;
+  };
+
+  // 场景 1：2000金、0料、满熟练，1人装料→分流器→上台3人(买+卖) + 中台1人(只买)，4人计薪 -> 预估 −4（非 +26）
+  const s1 = buildDual({
+    money: 2000, materials: 0, workers: 4, prof: 300,
+    loaderStaff: 1, topStaff: 3, midStaff: 1,
+    topBuy: true, topSell: true, midBuy: true, midSell: false,
+  });
+  const f1 = evaluateWorkshopForecast(s1, t0);
+  assert.equal(f1.batchesByPress['2,0'], 10);
+  assert.equal(f1.batchesByPress['2,1'], 10);
+  assert.equal(f1.autoSellIncomePerMin, 80);
+  assert.equal(f1.autoBuyExpensePerMin, 80);
+  assert.equal(f1.wagesPerMin, 4);
+  assert.equal(f1.netGoldPerMin, -4);
+  assert.equal(f1.stockedValuePerMin, 80);
+  assert.equal(evaluateOfflineProfitability(s1, t0).isLoss, true);
+  const s1Deltas: number[] = [];
+  for (let m = 1; m <= 4; m++) {
+    const m0 = s1.money;
+    const rep = advance(s1, 60_000);
+    s1Deltas.push(s1.money - m0);
+    if (m >= 2) {
+      assert.equal(rep.autoSoldIncome, 80);
+      assert.equal(rep.autoSpentMoney, 80);
+      assert.equal(rep.wagesPaid, 4);
+      assert.equal(rep.producedByPress?.['2,0'], 120);
+      assert.equal(rep.producedByPress?.['2,1'], 120);
+    }
+  }
+  assert.deepEqual(s1Deltas, [-8, -4, -4, -4]);
+
+  // 场景 2：2人装料、3人直售(2,1)、1人入库(2,0)，均买料，6人计薪 -> 预估 −6（非 +42）
+  const s2 = buildDual({
+    money: 2000, materials: 0, workers: 6, prof: 300,
+    loaderStaff: 2, topStaff: 1, midStaff: 3,
+    topBuy: true, topSell: false, midBuy: true, midSell: true,
+  });
+  const f2 = evaluateWorkshopForecast(s2, t0);
+  assert.equal(f2.batchesByPress['2,0'], 16);
+  assert.equal(f2.batchesByPress['2,1'], 16);
+  assert.equal(f2.autoSellIncomePerMin, 128);
+  assert.equal(f2.autoBuyExpensePerMin, 128);
+  assert.equal(f2.wagesPerMin, 6);
+  assert.equal(f2.netGoldPerMin, -6);
+  assert.equal(f2.stockedValuePerMin, 128);
+  const s2Deltas: number[] = [];
+  for (let m = 1; m <= 6; m++) {
+    const m0 = s2.money;
+    const rep = advance(s2, 60_000);
+    s2Deltas.push(s2.money - m0);
+    if (m >= 2) {
+      assert.equal(rep.autoSoldIncome, 128);
+      assert.equal(rep.autoSpentMoney, 128);
+      assert.equal(rep.wagesPaid, 6);
+      assert.equal(rep.producedByPress?.['2,0'], 192);
+      assert.equal(rep.producedByPress?.['2,1'], 192);
+    }
+  }
+  assert.deepEqual(s2Deltas, [-18, -6, -6, -6, -6, -6]);
+
+  // 场景 2 互换卖弹开关（两台均为 16 批/分，互换后仍为 −6；若 3 人台在 2,0 且 1 人台在 2,1，预估严格跟随实机 21.25/10.75 分流）
+  const s2SwapSell = buildDual({
+    money: 2000, materials: 0, workers: 6, prof: 300,
+    loaderStaff: 2, topStaff: 1, midStaff: 3,
+    topBuy: true, topSell: true, midBuy: true, midSell: false,
+  });
+  assert.equal(evaluateWorkshopForecast(s2SwapSell, t0).netGoldPerMin, -6);
+  const s2SwapPos = buildDual({
+    money: 2000, materials: 0, workers: 6, prof: 300,
+    loaderStaff: 2, topStaff: 3, midStaff: 1,
+    topBuy: true, topSell: true, midBuy: true, midSell: false,
+  });
+  const f2SwapPos = evaluateWorkshopForecast(s2SwapPos, t0);
+  const f2SwapPosSellFlip = (() => {
+    setPressAutomation(s2SwapPos, '2,0', { autoSellAmmo: false });
+    setPressAutomation(s2SwapPos, '2,1', { autoSellAmmo: true });
+    return evaluateWorkshopForecast(s2SwapPos, t0);
+  })();
+  assert.ok(f2SwapPos.netGoldPerMin > 30 && f2SwapPos.netGoldPerMin < 40, '3人台在2,0时真实分流偏向上台，预估约 +36');
+  assert.ok(f2SwapPosSellFlip.netGoldPerMin < -40, '互换卖弹至1人台后预估同步转为大幅净亏损');
+
+  // 场景 3：单台 2装3加，100发原库存，0料无据点，开卖弹、关买料，4人计薪 -> 预估 −4（非 +252）
+  const s3 = newGame(t0);
+  s3.workshop.active = true;
+  s3.flags.firstAmmoTaskPaid = true;
+  s3.money = 1000;
+  s3.materials = 0;
+  s3.workers = 4;
+  s3.ammo.pistol1 = 100;
+  s3.proficiency.pistol1 = 300;
+  assert.equal(setPressStaff(s3, '0,1', 2).ok, true);
+  assert.equal(setPressStaff(s3, '2,1', 3).ok, true);
+  assert.equal(setPressAutomation(s3, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
+  const f3 = evaluateWorkshopForecast(s3, t0);
+  assert.equal(f3.roundsPerMin.pistol1, 0);
+  assert.equal(f3.autoSellIncomePerMin, 0);
+  assert.equal(f3.autoBuyExpensePerMin, 0);
+  assert.equal(f3.wagesPerMin, 4);
+  assert.equal(f3.netGoldPerMin, -4);
+  assert.equal(f3.supplyStatus, 'no_supply');
+  assert.ok(Boolean(f3.supplyNote));
+  const m3Before = s3.money;
+  const rep3 = advance(s3, 60_000);
+  assert.equal(rep3.batchesCompleted, 0);
+  assert.equal(rep3.autoSoldIncome, 0);
+  assert.equal(s3.money - m3Before, -4);
+  assert.equal(s3.ammo.pistol1, 100);
+
+  // 场景 4：双台各1人，同配方0料无据点，中台A(2,1)只卖不买、上台B(2,0)只买不卖，4人计薪 -> 连续亏损（非 +36）
+  const s4 = buildDual({
+    money: 2000, materials: 0, workers: 4, prof: 0,
+    loaderStaff: 1, topStaff: 1, midStaff: 1,
+    topBuy: true, topSell: false, midBuy: false, midSell: true,
+  });
+  const f4Init = evaluateWorkshopForecast(s4, t0);
+  assert.equal(f4Init.batchesByPress['2,1'], 0, '只卖不买的 A 台在 0 料无据点时稳态产出必须为 0');
+  assert.equal(f4Init.batchesByPress['2,0'], 10);
+  assert.equal(f4Init.autoSellIncomePerMin, 0);
+  assert.equal(f4Init.autoBuyExpensePerMin, 40);
+  assert.equal(f4Init.wagesPerMin, 4);
+  assert.equal(f4Init.netGoldPerMin, -44);
+  const s4Deltas: number[] = [];
+  for (let m = 1; m <= 4; m++) {
+    const m0 = s4.money;
+    const rep = advance(s4, 60_000);
+    s4Deltas.push(s4.money - m0);
+    assert.equal(rep.producedByPress?.['2,1'] ?? 0, 0, `第 ${m} 分钟 A 台严禁有产出`);
+    assert.equal(rep.autoSoldIncome, 0, `第 ${m} 分钟严禁有卖弹收入`);
+    assert.ok((rep.producedByPress?.['2,0'] ?? 0) > 0, `第 ${m} 分钟 B 台仅买料入库`);
+  }
+  assert.deepEqual(s4Deltas, [-56, -52, -56, -56]);
+  // 熟练度自然提升后重新评估，仍精准反映持续净流出（绝不虚报盈利）
+  const f4After = evaluateWorkshopForecast(s4, t0);
+  assert.equal(f4After.batchesByPress['2,1'], 0);
+  assert.equal(f4After.autoSellIncomePerMin, 0);
+  assert.ok(f4After.netGoldPerMin <= -52, `熟练度提升后 B 台买料亏损应更准确反映，实际=${f4After.netGoldPerMin}`);
+});
+
+test('RC9-feedback49-fix2 #7（拓展边界）：有限库存耗尽前后、免费资源点供料、金币不足停买料', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+
+  // 1) 有限库存耗尽前后（10 料，关买料、开卖弹，无据点）：耗尽前绝不虚报稳态盈利 +252，标注 finite_stock；耗尽后归 no_supply
+  const sFin = newGame(t0);
+  sFin.workshop.active = true;
+  sFin.flags.firstAmmoTaskPaid = true;
+  sFin.money = 1000;
+  sFin.materials = 10;
+  sFin.workers = 4;
+  sFin.proficiency.pistol1 = 300;
+  assert.equal(setPressStaff(sFin, '0,1', 2).ok, true);
+  assert.equal(setPressStaff(sFin, '2,1', 3).ok, true);
+  assert.equal(setPressAutomation(sFin, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
+  const fBefore = evaluateWorkshopForecast(sFin, t0);
+  assert.equal(fBefore.autoSellIncomePerMin, 0, '有限库存不可持续，稳态不计确定卖弹盈利');
+  assert.equal(fBefore.netGoldPerMin, -4);
+  assert.equal(fBefore.supplyStatus, 'finite_stock');
+  assert.equal(fBefore.isReliableSteadyState, false);
+  assert.ok(fBefore.supplyNote?.includes('10'));
+  const mFin0 = sFin.money;
+  const repFin1 = advance(sFin, 60_000);
+  assert.equal(repFin1.batchesCompleted, 5, '10 料仅可产 5 批');
+  assert.equal(sFin.materials, 0);
+  assert.equal(sFin.money - mFin0, 36); // 5×8 - 4
+  const fAfter = evaluateWorkshopForecast(sFin, t0);
+  assert.equal(fAfter.supplyStatus, 'no_supply');
+  assert.equal(fAfter.roundsPerMin.pistol1, 0);
+  assert.equal(fAfter.netGoldPerMin, -4);
+  const mFin1 = sFin.money;
+  const repFin2 = advance(sFin, 60_000);
+  assert.equal(repFin2.batchesCompleted, 0);
+  assert.equal(sFin.money - mFin1, -4);
+
+  // 2) 已占领免费资源点（近海废料场 +3 料/分），0 料、关买料、开卖弹、4 人计薪 -> 稳态 1.5 批/分、实收 +12、工资 −4、净流 +8
+  const sRp = newGame(t0);
+  sRp.workshop.active = true;
+  sRp.flags.firstAmmoTaskPaid = true;
+  sRp.money = 1000;
+  sRp.materials = 0;
+  sRp.workers = 4;
+  sRp.proficiency.pistol1 = 300;
+  const yardTile = sRp.world.tiles.find((t) => t.id === MAP_TILE_IDS.salvageYard)!;
+  yardTile.resourcePoint!.owner = 'player';
+  yardTile.resourcePoint!.lastYieldClockMs = 0;
+  assert.equal(setPressStaff(sRp, '0,1', 2).ok, true);
+  assert.equal(setPressStaff(sRp, '2,1', 3).ok, true);
+  assert.equal(setPressAutomation(sRp, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
+  const fRp = evaluateWorkshopForecast(sRp, t0);
+  assert.equal(fRp.freeMaterialsPerMin, 3);
+  assert.equal(fRp.batchesByPress['2,1'], 1.5);
+  assert.equal(fRp.autoSellIncomePerMin, 12);
+  assert.equal(fRp.autoBuyExpensePerMin, 0);
+  assert.equal(fRp.wagesPerMin, 4);
+  assert.equal(fRp.netGoldPerMin, 8);
+  assert.equal(fRp.supplyStatus, 'sustainable');
+  // 4 分钟实账验证：+12 料 = 6 批（+48 金），扣 4×4=16 金工资，4 分钟净增 +32 金（均值 +8 金/分）
+  const mRp0 = sRp.money;
+  const repRp4 = advance(sRp, 4 * 60_000 + 5_000); // 多 5s 让第 4 分钟末入仓料完成加工
+  assert.equal(repRp4.batchesCompleted, 6);
+  assert.equal(repRp4.autoSoldIncome, 48);
+  assert.equal(repRp4.wagesPaid, 16);
+  assert.equal(sRp.money - mRp0, 32);
+
+  // 3) 金币不足以买首批料（2 金 < 4 金，0 料无据点，开买料+开卖弹）-> 标注 low_cash，不虚报盈利
+  const sLow = newGame(t0);
+  sLow.workshop.active = true;
+  sLow.flags.firstAmmoTaskPaid = true;
+  sLow.money = 2;
+  sLow.materials = 0;
+  sLow.workers = 4;
+  assert.equal(setPressAutomation(sLow, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
+  const fLow = evaluateWorkshopForecast(sLow, t0);
+  assert.equal(fLow.autoSellIncomePerMin, 0);
+  assert.equal(fLow.autoBuyExpensePerMin, 0);
+  assert.equal(fLow.netGoldPerMin, -4);
+  assert.equal(fLow.supplyStatus, 'low_cash');
+  assert.equal(fLow.isReliableSteadyState, false);
 });

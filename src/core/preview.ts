@@ -141,6 +141,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
 
   if (s.workshop.active) {
     const snap = getWorkshopStaffSnapshot(s);
+    const wf = evaluateWorkshopForecast(s, nowRealMs);
     const totalLoaderBatchesPerMin = snap.runningLoaderIds.reduce(
       (sum, lid) => sum + MINUTE_MS / loaderTargetMs(snap.loaderStaff[lid] ?? 1),
       0,
@@ -153,6 +154,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       return sum + MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1);
     }, 0);
     const scale = totalPressDemand > 0 ? Math.min(1, totalLoaderBatchesPerMin / totalPressDemand) : 0;
+    const useTrueSplit = wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0;
 
     let anyRunnablePress = false;
     let starvedPressCount = 0;
@@ -165,7 +167,9 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       if (!s.learned[rec]) continue;
       totalRunningPresses += 1;
       const r = RECIPES[rec];
-      const batchesPerMin = (MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1)) * scale;
+      const batchesPerMin = useTrueSplit
+        ? (wf.batchesByPress[pid] ?? 0)
+        : (MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1)) * scale;
       if (batchesPerMin <= 0) continue;
 
       const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);

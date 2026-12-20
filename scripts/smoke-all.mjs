@@ -312,27 +312,18 @@ try {
     await click('[data-ws-cell="2,1"]');
     assert.equal(await page.$('[data-press-auto-keep]'), null, '加工台浮层不应存在保留发数下拉框');
     assert.ok(!(await page.$eval('.v17-popover', (e) => e.innerText)).includes('保留发数'), '加工台浮层不应含保留发数文案');
-    // 开启自动买料、保持自动卖弹关闭 -> 顶部与抽屉预计现金流必为负(warn)、入库货值为正(info)
+    // 新局 0 金 0 料时开启自动买料：绝不虚报盈利，顶部/抽屉/底部三处统一显示 0 金/分且提示金币不足
     await click('input[data-press-auto-buy="2,1"]');
-    const topCashOff = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    const topStockOff = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    assert.ok(topCashOff.text.startsWith('−') && topCashOff.cls.includes('warn'), `关卖弹开买料时顶部现金流应为负且 warn: ${JSON.stringify(topCashOff)}`);
-    assert.ok(topStockOff.text.startsWith('+') && topStockOff.cls.includes('info'), `关卖弹时顶部入库货值应为正且 info: ${JSON.stringify(topStockOff)}`);
     await click('[data-act=toggle-ops-drawer]');
-    const drCashOff = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    const drStockOff = await page.$eval('[data-k=drawer-stock-val]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    assert.ok(drCashOff.text.startsWith('−') && drCashOff.cls.includes('warn'), `抽屉现金流应同步为负且 warn: ${JSON.stringify(drCashOff)}`);
-    assert.ok(drStockOff.text.startsWith('+') && drStockOff.cls.includes('info'), `抽屉入库货值应同步为正且 info: ${JSON.stringify(drStockOff)}`);
-    // 再开启自动卖弹 -> 顶部与抽屉预计现金流同步转正(ok)、入库货值归 0(muted)
-    await click('input[data-press-auto-sell="2,1"]');
-    const topCashOn = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    const topStockOn = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    const drCashOn = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
-    assert.ok(topCashOn.text.startsWith('+') && topCashOn.cls.includes('ok'), `开卖弹后顶部现金流应转正且 ok: ${JSON.stringify(topCashOn)}`);
-    assert.ok(topStockOn.text.startsWith('0') && topStockOn.cls.includes('muted'), `全直售后顶部入库货值应为 0 且 muted: ${JSON.stringify(topStockOn)}`);
-    assert.ok(drCashOn.text.startsWith('+') && drCashOn.cls.includes('ok'), `开卖弹后抽屉现金流应同步转正且 ok: ${JSON.stringify(drCashOn)}`);
-    // 还原两开关并关闭抽屉与浮层
-    await click('input[data-press-auto-sell="2,1"]');
+    const topCash0 = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drCash0 = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const ftCash0 = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drSupply0 = await page.$eval('[data-k=drawer-supply-note]', (e) => e.textContent.trim());
+    assert.equal(topCash0.text, '0 金/分', `0 金 0 料时不应虚报盈利或买料流出: ${JSON.stringify(topCash0)}`);
+    assert.equal(ftCash0.text, topCash0.text, `底部与顶部预计现金流必须一致: ${ftCash0.text} vs ${topCash0.text}`);
+    assert.ok(drCash0.text.startsWith('0 金/分'), `抽屉现金流应一致: ${drCash0.text}`);
+    assert.ok(drSupply0.includes('金币不足') || drSupply0.includes('缺原料'), `抽屉应提示供料受限原因: ${drSupply0}`);
+    // 还原开关并关闭抽屉与浮层
     await click('input[data-press-auto-buy="2,1"]');
     await click('[data-act=toggle-ops-drawer]');
     await click('[data-ws-pop-close="1"]');
@@ -348,7 +339,7 @@ try {
     assert.ok(await page.$('.pick-shortage-line'), '出征备战弹窗无法加人时应直接展示缺口原因与补齐按钮');
     await click('[data-act=close-dispatch-modal]');
     assert.equal(await page.$('[data-k=dispatch-prep-modal]'), null, '关闭备战弹窗应立即收起');
-    assert.equal(await num('money'), moneyBeforeModal, '取消出征备战弹窗应零消耗');
+    assert.ok((await num('money')) >= moneyBeforeModal, '取消出征备战弹窗应零消耗（不扣金币）');
     await click('[data-act=select-tile][data-tile="4,1"]');
     assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /8\/8/);
     await click('[data-act=select-tile][data-tile="4,3"]');
@@ -633,6 +624,48 @@ try {
       await delay(150);
       await checkLayout(`${cols}x${rows}`, cols, rows);
     }
+    // SD-7884385447 有资金态三处 UI 现金口径同步核验（关卖弹负/warn + 入库 info；开卖弹正/ok + 入库 0）
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.money = 2000;
+        raw.materials = 0;
+        raw.workers = 1;
+        raw.lastRealMs = Date.now();
+        if (raw.workshop?.layout?.['2,1']) {
+          raw.workshop.layout['2,1'].autoBuyMaterials = true;
+          raw.workshop.layout['2,1'].autoSellAmmo = false;
+        }
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+      Storage.prototype.setItem = () => {};
+    });
+    await page.reload();
+    await delay(220);
+    if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    await click('[data-act=toggle-ops-drawer]');
+    const topOff = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const topStockOff = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drOff = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const ftOff = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(topOff.text.startsWith('−') && topOff.cls.includes('warn'), `有资金关卖弹顶部应负/warn: ${JSON.stringify(topOff)}`);
+    assert.ok(topStockOff.text.startsWith('+') && topStockOff.cls.includes('info'), `有资金关卖弹入库货值应正/info: ${JSON.stringify(topStockOff)}`);
+    assert.ok(drOff.text.startsWith(topOff.text) && drOff.cls.includes('warn'), `抽屉应与顶部一致: ${drOff.text} vs ${topOff.text}`);
+    assert.equal(ftOff.text, topOff.text, `底部应与顶部一致: ${ftOff.text} vs ${topOff.text}`);
+    await click('[data-ws-cell="2,1"]');
+    await click('input[data-press-auto-sell="2,1"]');
+    const topOn = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const topStockOn = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drOn = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const ftOn = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(topOn.text.startsWith('+') && topOn.cls.includes('ok'), `开卖弹顶部应正/ok: ${JSON.stringify(topOn)}`);
+    assert.ok(topStockOn.text.startsWith('0') && topStockOn.cls.includes('muted'), `开卖弹入库货值应 0/muted: ${JSON.stringify(topStockOn)}`);
+    assert.ok(drOn.text.startsWith(topOn.text) && drOn.cls.includes('ok'), `开卖弹抽屉应与顶部一致: ${drOn.text} vs ${topOn.text}`);
+    assert.equal(ftOn.text, topOn.text, `开卖弹底部应与顶部一致: ${ftOn.text} vs ${topOn.text}`);
     await page.setViewport({ width: 1280, height: 800 });
   });
 

@@ -619,8 +619,23 @@ export function v17ProductionView(
   const topWages = r1(wf.wagesPerMin);
   const topCashCls = topCash > 0 ? 'ok' : topCash < 0 ? 'warn' : 'muted';
   const topStockCls = topStock > 0 ? 'info' : 'muted';
-  const topCashTitle = `稳态口径（金/分）：自动卖弹 +${topSell} − 自动买料 ${topBuy} − 工资 ${topWages}；未售弹药仅计入入库货值，不计现金`;
-  const crumbRight = `装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} · <span title="${esc(topCashTitle)}">预计现金流 <b class="${topCashCls}" data-k="ws-top-cash">${fmtNet(topCash)} 金/分</b></span> · <span title="未开启自动卖弹的压弹台稳态产出折算货值（按当前阶梯收购价，不计现金）">入库货值 <b class="${topStockCls}" data-k="ws-top-stock">${topStock > 0 ? `+${topStock}` : '0'} 金/分</b></span>`;
+  const topSupplyShort =
+    wf.supplyStatus === 'finite_stock'
+      ? '仅靠库存短期维持'
+      : wf.supplyStatus === 'no_supply'
+        ? '缺料停产'
+        : wf.supplyStatus === 'low_cash'
+          ? '金币不足'
+          : wf.supplyStatus === 'idle'
+            ? '产线待机'
+            : !wf.isReliableSteadyState
+              ? '现金即将见底'
+              : '';
+  const topCashTitle = `稳态口径（金/分）：自动卖弹 +${topSell} − 自动买料 ${topBuy} − 工资 ${topWages}（工资仅扣一次）；未售弹药仅计入入库货值，不计现金${wf.supplyNote ? ` · ${wf.supplyNote}` : ''}`;
+  const topSupplyBadge = topSupplyShort
+    ? ` · <span class="warn" data-k="ws-top-supply-note" title="${esc(wf.supplyNote ?? topSupplyShort)}">⚠ ${esc(topSupplyShort)}</span>`
+    : '';
+  const crumbRight = `装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} · <span title="${esc(topCashTitle)}">预计现金流 <b class="${topCashCls}" data-k="ws-top-cash">${fmtNet(topCash)} 金/分</b></span> · <span title="未开启自动卖弹的压弹台稳态产出折算货值（按当前阶梯收购价，不计现金）">入库货值 <b class="${topStockCls}" data-k="ws-top-stock">${topStock > 0 ? `+${topStock}` : '0'} 金/分</b></span>${topSupplyBadge}`;
 
   return `${subCrumb('生产间', crumbRight)}
   <section class="v17-factory" data-scene="workshop">
@@ -946,7 +961,13 @@ export function v17OpsFooterView(
           <p><span>近 ${Math.max(1, Math.round(recentCash.windowMs / 1000))} 秒现金净流</span><b class="${recentCashCls}">${fmtNet(recentCash.net)} 金（入 +${fmtNum(recentCash.income)} / 买料 −${fmtNum(recentCash.autoBuy)} / 薪 −${fmtNum(recentCash.wages)}）</b></p>
           <p><span>稳态预计现金流（金/分）</span><b class="${wsCashCls}" data-k="drawer-cash-net">${fmtNet(wsCashNet)} 金/分（卖弹 +${wsSellIn} / 买料 −${wsBuyOut} / 工资 −${wsWagesOut}）</b></p>
           <p><span>稳态入库货值（金/分）</span><b class="${wsStockCls}" data-k="drawer-stock-val">${wsStockVal > 0 ? `+${wsStockVal}` : '0'} 金/分（耗料 ${wsMatPerMin} 份/分 · 未售不计现金）</b></p>
-          <p class="muted" style="font-size:11.5px;margin-top:4px">口径说明：稳态按 1 分钟连续满载折算；首分钟因流水线预热填满与整批离散结算，实测批数与现金流通常略低于稳态预估。</p>
+          <p><span>供料与可持续状态</span><b class="${!wf.isReliableSteadyState || wf.supplyStatus !== 'sustainable' ? 'warn' : 'ok'}" data-k="drawer-supply-note">${esc(
+            wf.supplyNote ??
+              (wf.freeMaterialsPerMin > 0
+                ? `可持续供料正常（含据点免费 +${wf.freeMaterialsPerMin} 份/分）`
+                : '可持续供料正常（自动买料维持稳态）'),
+          )}</b></p>
+          <p class="muted" style="font-size:11.5px;margin-top:4px">口径说明：稳态按真实分流与可持续供料 1 分钟折算，工资全局仅扣一次；首分钟因流水线预热填满与整批离散结算，实测批数与现金流通常略低于稳态预估。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
           <p><span>固定现金流（代加工+据点−工资）</span><b data-k="net-detail">${fmtNet(f.netPerMinute)} 金/分${s.workers > 0 ? ` · ${nextWageSec}s 后发薪` : ''}</b></p>
           <p><span>雇佣工分布（核心技师永久免薪）</span><span>待命 <b>${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span></p>
@@ -969,10 +990,14 @@ export function v17OpsFooterView(
   <footer class="v17-ops-footer" data-k="ops-footer">
     <div class="v17-ops-metrics">
       <span data-k="ws-actual-cash">实收 <b class="${recentFooterCls}">${fmtNet(recentCash.net)} 金/分</b></span>
-      <span data-k="ws-est-gold">${
+      <span data-k="ws-est-gold">预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${
+        wsStockVal > 0 ? ` · 入库货值 <b class="info" data-k="ws-footer-stock">+${wsStockVal} 金/分</b>` : ''
+      }${
         offlineHint.workshopStopReason
-          ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
-          : `预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${wsStockVal > 0 ? ` · 入库货值 <b class="info" data-k="ws-footer-stock">+${wsStockVal} 金/分</b>` : ''}`
+          ? ` · <b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
+          : wf.supplyStatus !== 'sustainable' || !wf.isReliableSteadyState
+            ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote ?? '非稳态供料')}</b>`
+            : ''
       }</span>
       <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
       ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}

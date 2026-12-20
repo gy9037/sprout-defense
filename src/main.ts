@@ -882,7 +882,7 @@ function header(s: GameState): string {
         ${
           offlineHint.workshopStopReason
             ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
-            : `稳态 <b class="ok">+${wsNetRounded}/分</b>${anyAutoSell ? '' : '<small class="muted">（未卖）</small>'}`
+            : `稳态 <b class="${wsNetRounded > 0 ? 'ok' : wsNetRounded < 0 ? 'warn' : 'muted'}">${fmtNet(wsNetRounded)}/分</b>${anyAutoSell ? '' : '<small class="muted">（未卖）</small>'}`
         }
       </span>
       ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
