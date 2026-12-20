@@ -320,17 +320,62 @@ try {
     await click('[data-ws-cell="2,1"]');
     assert.equal(await page.$('[data-press-auto-keep]'), null, '加工台浮层不应存在保留发数下拉框');
     assert.ok(!(await page.$eval('.v17-popover', (e) => e.innerText)).includes('保留发数'), '加工台浮层不应含保留发数文案');
+    // 隔离实时推进竞态（避免 9s 首批完工触发 +40 首奖回款），确定性锚定 0 金 0 料无在制状态
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.money = 0;
+        raw.materials = 0;
+        raw.lastRealMs = Date.now();
+        raw.flags = { ...(raw.flags || {}), firstAmmoTaskPaid: true };
+        raw.captain = { kind: 'idle' };
+        if (raw.workshop && raw.workshop.layout) {
+          for (const cell of Object.values(raw.workshop.layout)) {
+            if (!cell || typeof cell !== 'object') continue;
+            cell.inProgress = false;
+            cell.progressMs = 0;
+            cell.inProgressRecipe = undefined;
+            cell.pendingDeliveryRecipe = undefined;
+            cell.inputBuffer = 0;
+            if (cell.type === 'press') {
+              cell.autoBuyMaterials = false;
+              cell.autoSellAmmo = false;
+            }
+          }
+        }
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+    });
+    await page.reload();
+    await click('[data-deck-hot=line]');
+    await page.waitForSelector('[data-k=ws-canvas]');
+    await click('[data-ws-cell="2,1"]');
+    await page.waitForSelector('[data-k=ws-cell-popover]');
     // 新局 0 金 0 料时开启自动买料：绝不虚报盈利，顶部/抽屉/底部三处统一显示 0 金/分且提示金币不足
     await click('input[data-press-auto-buy="2,1"]');
     await click('[data-act=toggle-ops-drawer]');
+    const diag0 = await page.evaluate(() => {
+      const saveRaw = localStorage.getItem('sprout-defense/save') || localStorage.getItem('sprout-defense/test-save');
+      const parsed = saveRaw ? JSON.parse(saveRaw) : null;
+      return {
+        gold: Number((document.querySelector('[data-k=money]')?.textContent || '').replace(/[^0-9.-]/g, '')),
+        mats: Number((document.querySelector('[data-k=materials]')?.textContent || '').replace(/[^0-9.-]/g, '')),
+        gameTimeMs: parsed?.clockMs ?? null,
+      };
+    });
     const topCash0 = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
     const drCash0 = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
     const ftCash0 = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
     const drSupply0 = await page.$eval('[data-k=drawer-supply-note]', (e) => e.textContent.trim());
-    assert.equal(topCash0.text, '0 金/分', `0 金 0 料时不应虚报盈利或买料流出: ${JSON.stringify(topCash0)}`);
+    console.log(`[RC9-01 零金断言] gold=${diag0.gold} mats=${diag0.mats} gameTimeMs=${diag0.gameTimeMs} top="${topCash0.text}" drawer="${drCash0.text}" footer="${ftCash0.text}" supply="${drSupply0}"`);
+    assert.equal(diag0.gold, 0, `RC9-01 零金断言前置余额必须为 0，实际: ${JSON.stringify(diag0)}`);
+    assert.equal(diag0.mats, 0, `RC9-01 零金断言前置余料必须为 0，实际: ${JSON.stringify(diag0)}`);
+    assert.equal(topCash0.text, '0 金/分', `0 金 0 料时不应虚报盈利或买料流出: ${JSON.stringify(topCash0)} ${JSON.stringify(diag0)}`);
     assert.equal(ftCash0.text, topCash0.text, `底部与顶部预计现金流必须一致: ${ftCash0.text} vs ${topCash0.text}`);
     assert.ok(drCash0.text.startsWith('0 金/分'), `抽屉现金流应一致: ${drCash0.text}`);
-    assert.match(drSupply0, /金币不足|缺原料且金币不足/, `0 金 0 料抽屉应明确提示金币不足受限原因，实际: ${drSupply0}`);
+    assert.match(drSupply0, /金币不足|缺原料且金币不足/, `0 金 0 料抽屉应明确提示金币不足受限原因，实际: ${drSupply0} ${JSON.stringify(diag0)}`);
     // 还原开关并关闭抽屉与浮层
     await click('input[data-press-auto-buy="2,1"]');
     await click('[data-act=toggle-ops-drawer]');
