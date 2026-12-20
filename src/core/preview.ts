@@ -138,6 +138,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   let stopReason: string | null = null;
   let anyAutoBuyWithoutSell = false;
   let anyAutoSellPress = false;
+  let anyUnstaffedAutoSellPress = false;
   let workshopAutoSellIncomePerMin = 0;
   let workshopNetGoldPerMin = 0;
   let cashStarvedForKeep = false;
@@ -165,6 +166,15 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     }, 0);
     const scale = totalPressDemand > 0 ? Math.min(1, totalLoaderBatchesPerMin / totalPressDemand) : 0;
     const useTrueSplit = (wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0) || wf.supplyStatus === 'blocked' || (wf.supplyStatus === 'finite_stock' && wf.effectiveBatchesPerMin > 0) || (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0);
+
+    const runningPressSet = new Set(snap.runningPressIds);
+    for (const pid of snap.diagnosis.connectedPressIds) {
+      if (runningPressSet.has(pid)) continue;
+      const pc = s.workshop.layout[pid];
+      if (!pc || pc.type !== 'press') continue;
+      const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+      if (allowSell) anyUnstaffedAutoSellPress = true;
+    }
 
     let anyRunnablePress = false;
     let starvedPressCount = 0;
@@ -268,6 +278,10 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       }
     }
 
+    if (useTrueSplit && !cashStarvedForKeep) {
+      realizedWorkshopCashPerMin = wf.autoSellIncomePerMin - wf.autoBuyExpensePerMin;
+    }
+
     if (snap.diagnosis.connectedPressIds.length === 0) {
       stopReason = '工坊：未连通完整流水线，停产';
     } else if (snap.runningLoaderIds.length === 0) {
@@ -278,7 +292,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       stopReason = `工坊：${wf.supplyNote}`;
     } else if (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0 && wf.supplyNote) {
       stopReason = `工坊：${wf.supplyNote}`;
-    } else if (wf.supplyStatus === 'finite_stock' && wf.supplyNote) {
+    } else if (wf.supplyStatus === 'finite_stock' && wf.supplyNote && (wf.effectiveBatchesPerMin === 0 || wf.netGoldPerMin + resourceGoldPerMin + contractIncomePerMin < 0)) {
       stopReason = `工坊：${wf.supplyNote}`;
     } else if (!anyRunnablePress && starvedPressCount > 0 && !stopReason) {
       stopReason = '工坊：缺原料且未开自动买料，停开新批';
@@ -319,6 +333,8 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       stopReason = `工坊：部分机台直售（+${sellTxt} 金/分）不足以覆盖买料与工资，持续消耗现金 ${netTxt} 金/分`;
     } else if (anyAutoSellPress) {
       stopReason = `工坊：直售机台未开买料且缺料（0 产出），仅入库台买料与工资持续消耗现金 ${netTxt} 金/分`;
+    } else if (anyUnstaffedAutoSellPress) {
+      stopReason = `工坊：直售机台无人值守（0 产出），仅入库台买料与工资持续消耗现金 ${netTxt} 金/分`;
     } else {
       stopReason = '工坊：已开自动买料但未开自动卖弹，持续消耗现金';
     }
