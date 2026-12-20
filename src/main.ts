@@ -843,7 +843,7 @@ function header(s: GameState): string {
   const recentWinSec = Math.round(recentCash.windowMs / 1000);
   const repayMax = Math.min(s.money, s.wageDebt);
   const repayVal = repayInput ?? repayMax;
-  const netLoss = Math.max(0, Math.round((prof.wagesPerMin - prof.expectedIncomePerMin) * 10) / 10);
+  const totalCashLoss = Math.max(0, Math.round(-prof.actualCashNetPerMin * 10) / 10);
 
   const recentCashTooltip = `近 ${recentWinSec > 0 ? recentWinSec : 60} 秒真实经营流水：收入 +${fmtNum(recentCash.income)} / 自动买料 −${fmtNum(recentCash.autoBuy)} / 实付工资 −${fmtNum(recentCash.wages)}（未售弹药库存不计入现金）`;
   const payrollTooltip = `固定现金流 = 代加工 + 资源点金币 − 雇佣工资（每满 60 秒按雇佣工实扣 1 金/人/分；核心技师永久免薪）`;
@@ -885,7 +885,7 @@ function header(s: GameState): string {
             : `稳态 <b class="${wsNetRounded > 0 ? 'ok' : wsNetRounded < 0 ? 'warn' : 'muted'}">${fmtNet(wsNetRounded)}/分</b>${anyAutoSell ? '' : '<small class="muted">（未卖）</small>'}`
         }
       </span>
-      ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
+      ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">总净耗 -${totalCashLoss}/分${prof.wagesPerMin > 0 ? `（含工资 -${prof.wagesPerMin}）` : ''}</span>` : ''}
       <span class="workforce-actions">
         <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
         <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名闲置雇佣工">遣散闲置</button>

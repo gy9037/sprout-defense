@@ -987,3 +987,255 @@ test('RC9-feedback49-fix4 #7（SD-7885870114 组 3 & 相位收敛）：部分直
     assert.equal(fNew.supplyStatus, 'low_cash');
   }
 });
+
+test('RC9-feedback49-fix5 #7（SD-7886753928 组 1）：余 80/42 料库存期保持 +76 且首次归零精确 126s/66s，无灯塔 500 料初始库存期 +76', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+  const buildStockCase = (withLighthouse: boolean) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = 19000;
+    s.materials = 500;
+    s.ammo.pistol1 = 100;
+    s.workers = 4;
+    s.proficiency.pistol1 = 300;
+    if (withLighthouse) {
+      const lh = s.world.tiles.find((t) => t.id === MAP_TILE_IDS.lighthouseOutpost)!;
+      lh.resourcePoint!.owner = 'player';
+      lh.resourcePoint!.lastYieldClockMs = 0;
+    }
+    assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+    assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+    assert.equal(setPressRecipe(s, '2,0', 'pistol1').ok, true);
+    assert.equal(setPressRecipe(s, '2,1', 'pistol1').ok, true);
+    assert.equal(setPressStaff(s, '0,1', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,0', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,1', 1).ok, true);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
+    return s;
+  };
+
+  // 有灯塔推进至第 12 分钟初（余 80 料）与第 13 分钟初（余 42 料）
+  const sLh = buildStockCase(true);
+  for (let m = 1; m <= 11; m++) advance(sLh, 60_000);
+  assert.equal(sLh.materials, 80);
+  const f12 = evaluateWorkshopForecast(sLh, sLh.lastRealMs);
+  assert.equal(f12.supplyStatus, 'finite_stock');
+  assert.equal(f12.shortTermNetGoldPerMin, 76);
+  assert.equal(f12.netGoldPerMin, -72);
+  assert.equal(f12.stockRunwaySecs, 126);
+  assert.equal(f12.stockRunwayMins, 2);
+  assert.match(f12.supplyNote ?? '', /126s/);
+  assert.match(f12.supplyNote ?? '', /\+76/);
+  assert.match(f12.supplyNote ?? '', /−72/);
+  // 重载一致
+  const f12Reload = evaluateWorkshopForecast(deserialize(serialize(sLh))!, sLh.lastRealMs);
+  assert.equal(f12Reload.shortTermNetGoldPerMin, 76);
+  assert.equal(f12Reload.stockRunwaySecs, 126);
+
+  // 第 12 分钟实账 +77（工坊 +76 + 灯塔 +1）
+  const m12Start = sLh.money;
+  advance(sLh, 60_000);
+  assert.equal(sLh.money - m12Start, 77);
+  assert.equal(sLh.materials, 42);
+  const f13 = evaluateWorkshopForecast(sLh, sLh.lastRealMs);
+  assert.equal(f13.supplyStatus, 'finite_stock');
+  assert.equal(f13.shortTermNetGoldPerMin, 76);
+  assert.equal(f13.netGoldPerMin, -72);
+  assert.equal(f13.stockRunwaySecs, 66);
+  assert.equal(f13.stockRunwayMins, 1);
+  assert.match(f13.supplyNote ?? '', /66s/);
+  assert.match(f13.supplyNote ?? '', /\+76/);
+
+  // 推进至第 15–30 分钟长期实账（每分钟 −71）及 30m 离线防亏冻结
+  advance(sLh, 60_000); // min 13
+  advance(sLh, 60_000); // min 14 exhausts
+  for (let m = 15; m <= 30; m++) {
+    const m0 = sLh.money;
+    const rep = advance(sLh, 60_000);
+    assert.equal(rep.autoSoldIncome, 8);
+    assert.equal(rep.autoSpentMoney, 76);
+    assert.equal(rep.wagesPaid, 4);
+    assert.equal(sLh.money - m0, -71);
+  }
+  const sOff = buildStockCase(true);
+  const offRep = syncToReal(sOff, t0 + 30 * 60_000, { isOffline: true });
+  assert.equal(offRep.offlineFrozenForLoss, true);
+  assert.equal(sOff.money, 19000);
+
+  // 对照：无灯塔 500 料初始库存期应准确报 +76（不再因误计买料降为 +36），耗尽后长期 −84
+  const sNoLh = buildStockCase(false);
+  const fNoLh = evaluateWorkshopForecast(sNoLh, t0);
+  assert.equal(fNoLh.supplyStatus, 'finite_stock');
+  assert.equal(fNoLh.shortTermNetGoldPerMin, 76);
+  assert.equal(fNoLh.netGoldPerMin, -84);
+  assert.equal(fNoLh.stockRunwayMins, 13);
+});
+
+test('RC9-feedback49-fix5 #7（SD-7886753928 组 2）：t=57s 区分在线遣散续产与离线冻结，3金0料区分代加工回款复产与真停产', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+  const build2A = (toggleSec: number) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = 10;
+    s.materials = 0;
+    s.workers = 4;
+    s.learned.rifle1 = true;
+    s.proficiency.pistol1 = 300;
+    s.proficiency.rifle1 = 300;
+    assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+    assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+    assert.equal(setPressRecipe(s, '2,0', 'pistol1').ok, true);
+    assert.equal(setPressRecipe(s, '2,1', 'rifle1').ok, true);
+    assert.equal(setPressStaff(s, '0,1', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,0', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,1', 3).ok, true);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: false, autoSellAmmo: false }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
+    advance(s, toggleSec * 1000);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
+    return s;
+  };
+
+  // 2A: t=57s 在线发薪遣散后核心技师仍续产（+33,+75,+75,+70,+75 -> 338），离线因遣散冻结（10）
+  const s57 = build2A(57);
+  const f57 = evaluateWorkshopForecast(s57, s57.lastRealMs);
+  assert.notEqual(f57.supplyStatus, 'low_cash');
+  assert.ok(f57.netGoldPerMin > 60, `t=57s 在线续产预计应 >60，实际 ${f57.netGoldPerMin}`);
+  assert.equal(f57.isReliableSteadyState, false);
+  assert.match(f57.supplyNote ?? '', /遣散/);
+  assert.match(f57.supplyNote ?? '', /离线.*冻结/);
+  assert.match(f57.supplyNote ?? '', /在线.*续产/);
+  assert.equal(evaluateOfflineLampHint(s57, s57.lastRealMs).status, 'locked');
+  const s57Act = deserialize(serialize(s57))!;
+  const d57: number[] = [];
+  for (let m = 1; m <= 5; m++) {
+    const m0 = s57Act.money;
+    advance(s57Act, 60_000);
+    d57.push(s57Act.money - m0);
+  }
+  assert.deepEqual(d57, [33, 75, 75, 70, 75]);
+  assert.equal(s57Act.money, 338);
+  const s57Off = deserialize(serialize(s57))!;
+  const off57 = syncToReal(s57Off, s57Off.lastRealMs + 5 * 60_000, { isOffline: true });
+  assert.equal(off57.offlineFrozenForLoss, true);
+  assert.equal(s57Off.money, 10);
+
+  // 对照：t=58s/59s 仍严格识别为真停产（-4 / low_cash / [-8,-2,0,0,0]）
+  for (const sec of [58, 59]) {
+    const sBad = build2A(sec);
+    const fBad = evaluateWorkshopForecast(sBad, sBad.lastRealMs);
+    assert.equal(fBad.supplyStatus, 'low_cash');
+    assert.equal(fBad.netGoldPerMin, -4);
+  }
+
+  // 2B: 3金0料 4计薪，有代加工回款自动复产 vs 无代加工真停产
+  const build2B = (withContract: boolean) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = 3;
+    s.materials = 0;
+    s.workers = 4;
+    s.proficiency.pistol1 = 300;
+    assert.equal(setPressStaff(s, '0,1', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,1', 1).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
+    if (withContract) s.captain = { kind: 'contract' };
+    return s;
+  };
+
+  const sCon = build2B(true);
+  const fCon = evaluateWorkshopForecast(sCon, t0);
+  assert.equal(fCon.supplyStatus, 'sustainable');
+  assert.equal(fCon.netGoldPerMin, 76);
+  assert.equal(fCon.isReliableSteadyState, false);
+  assert.match(fCon.supplyNote ?? '', /暂时资金不足.*代加工回款.*自动复产/);
+  const pCon = evaluateOfflineProfitability(sCon, t0);
+  assert.equal(pCon.isLoss, false);
+  assert.equal(pCon.stopReason, null);
+  assert.equal(evaluateOfflineLampHint(sCon, t0).status, 'ok');
+  // 重载一致
+  assert.equal(evaluateWorkshopForecast(deserialize(serialize(sCon))!, t0).netGoldPerMin, 76);
+
+  const sNoCon = build2B(false);
+  const fNoCon = evaluateWorkshopForecast(sNoCon, t0);
+  assert.equal(fNoCon.supplyStatus, 'low_cash');
+  assert.equal(fNoCon.netGoldPerMin, -4);
+  assert.equal(evaluateOfflineProfitability(sNoCon, t0).isLoss, true);
+  assert.equal(evaluateOfflineLampHint(sNoCon, t0).status, 'locked');
+});
+
+test('RC9-feedback49-fix5 #7（SD-7886753928 组 3）：直售已勾缺料精确报 −94 与缺料零产，严禁误称未开自动卖弹及混淆工资与总净耗', () => {
+  const t0 = new Date(2026, 11, 20, 10, 0, 0, 0).getTime();
+  const build3 = (midBuy: boolean, midSell: boolean, topStaff = 1, topSell = false, midStaff = 3) => {
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = 2000;
+    s.materials = 0;
+    s.workers = 6;
+    s.proficiency.pistol1 = 300;
+    assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+    assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+    assert.equal(setPressRecipe(s, '2,0', 'pistol1').ok, true);
+    assert.equal(setPressRecipe(s, '2,1', 'pistol1').ok, true);
+    assert.equal(setPressStaff(s, '0,1', 2).ok, true);
+    assert.equal(setPressStaff(s, '2,0', topStaff).ok, true);
+    assert.equal(setPressStaff(s, '2,1', midStaff).ok, true);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: true, autoSellAmmo: topSell }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: midBuy, autoSellAmmo: midSell }).ok, true);
+    return s;
+  };
+
+  // 1) 直售台关买料留卖弹：卖 0 / 买 88 / 薪 6 -> −94 金/分，精准提示直售缺料零产，绝不含「未开自动卖弹」
+  const sStarved = build3(false, true);
+  const fStarved = evaluateWorkshopForecast(sStarved, t0);
+  assert.equal(fStarved.autoSellIncomePerMin, 0);
+  assert.equal(fStarved.autoBuyExpensePerMin, 88);
+  assert.equal(fStarved.wagesPerMin, 6);
+  assert.equal(fStarved.netGoldPerMin, -94);
+  assert.match(fStarved.supplyNote ?? '', /直售机台未开买料且缺料/);
+  assert.ok(!(fStarved.supplyNote ?? '').includes('未开自动卖弹'));
+  const pStarved = evaluateOfflineProfitability(sStarved, t0);
+  assert.equal(pStarved.actualCashNetPerMin, -94);
+  assert.equal(pStarved.wagesPerMin, 6);
+  assert.match(pStarved.stopReason ?? '', /直售机台未开买料且缺料/);
+  assert.match(pStarved.stopReason ?? '', /−94/);
+  assert.ok(!(pStarved.stopReason ?? '').includes('未开自动卖弹'));
+  // 重载一致
+  assert.equal(evaluateOfflineProfitability(deserialize(serialize(sStarved))!, t0).actualCashNetPerMin, -94);
+
+  // 2) 重开中台买料对照：部分直售亏损 −6 金/分
+  const sPart = build3(true, true);
+  const pPart = evaluateOfflineProfitability(sPart, t0);
+  assert.equal(pPart.actualCashNetPerMin, -6);
+  assert.match(pPart.stopReason ?? '', /部分机台直售（\+128 金\/分）不足以覆盖买料与工资/);
+  assert.ok(!(pPart.stopReason ?? '').includes('未开自动卖弹'));
+
+  // 3) 全关直售对照：真「未开自动卖弹」
+  const sNoSell = build3(true, false);
+  const pNoSell = evaluateOfflineProfitability(sNoSell, t0);
+  assert.equal(pNoSell.actualCashNetPerMin, -134);
+  assert.match(pNoSell.stopReason ?? '', /未开自动卖弹/);
+
+  // 4) 混合盈利对照：+36 金/分零误警
+  const sProfit = build3(true, false, 3, true, 1);
+  assert.equal(evaluateWorkshopForecast(sProfit, t0).netGoldPerMin, 36);
+  assert.equal(evaluateOfflineProfitability(sProfit, t0).stopReason, null);
+});

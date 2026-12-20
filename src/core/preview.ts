@@ -177,14 +177,14 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       if (!s.learned[rec]) continue;
       totalRunningPresses += 1;
       const r = RECIPES[rec];
+      const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+      const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+      if (allowSell) anyAutoSellPress = true;
+
       const batchesPerMin = useTrueSplit
         ? (wf.batchesByPress[pid] ?? 0)
         : (MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1)) * scale;
       if (batchesPerMin <= 0) continue;
-
-      const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
-      const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
-      if (allowSell) anyAutoSellPress = true;
 
       // RC7-fix3 #21：仅统计「已连通且在岗运转」机台的同配方已付费在制品（装料中、待投递、加工台缓冲、加工中），
       // 既避免断线机台在制品被误算为可售量导致扣薪遣散，也避免仅有装料台已付费在制且余额为 0 时被误判缺资金冻结
@@ -211,7 +211,14 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
         starvedPressCount += 1;
         continue;
       }
-      if (allowBuy && !hasLocalSupply && s.money < (r.materialsPerBatch - s.materials) * ECONOMY.materialPrice) {
+      const contractResumesCash =
+        s.captain.kind === 'contract' && wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0;
+      if (
+        allowBuy &&
+        !hasLocalSupply &&
+        !contractResumesCash &&
+        s.money < (r.materialsPerBatch - s.materials) * ECONOMY.materialPrice
+      ) {
         starvedPressCount += 1;
         if (!stopReason) stopReason = '工坊：缺原料且金币不足，无法自动买料';
         continue;
@@ -230,7 +237,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
         // #22：本台新产批次完工即 100% 直售，无保留阈值门槛，仅检查能否开出首笔批次
         const needMats = wipBatches > 0 ? 0 : Math.max(0, r.materialsPerBatch - s.materials);
         const cashToFirstSale = needMats * ECONOMY.materialPrice;
-        if (s.money < cashToFirstSale) {
+        if (s.money < cashToFirstSale && !contractResumesCash) {
           cashStarvedForKeep = true;
           realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
           if (!stopReason) stopReason = '工坊：缺原料且金币不足，无法完成首笔自动卖弹';
@@ -305,11 +312,13 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
     realizedWorkshopCashPerMin + resourceGoldPerMin + contractIncomePerMin - wagesPerMin;
 
   if (!stopReason && anyAutoBuyWithoutSell && actualCashNetPerMin < 0) {
+    const netVal = Math.round((s.workshop.active ? workshopNetGoldPerMin : actualCashNetPerMin) * 10) / 10;
+    const netTxt = netVal < 0 ? `−${Math.abs(netVal)}` : `${netVal}`;
     if (anyAutoSellPress && workshopAutoSellIncomePerMin > 0) {
       const sellTxt = Math.round(workshopAutoSellIncomePerMin * 10) / 10;
-      const netVal = Math.round((s.workshop.active ? workshopNetGoldPerMin : actualCashNetPerMin) * 10) / 10;
-      const netTxt = netVal < 0 ? `−${Math.abs(netVal)}` : `${netVal}`;
       stopReason = `工坊：部分机台直售（+${sellTxt} 金/分）不足以覆盖买料与工资，持续消耗现金 ${netTxt} 金/分`;
+    } else if (anyAutoSellPress) {
+      stopReason = `工坊：直售机台未开买料且缺料（0 产出），仅入库台买料与工资持续消耗现金 ${netTxt} 金/分`;
     } else {
       stopReason = '工坊：已开自动买料但未开自动卖弹，持续消耗现金';
     }

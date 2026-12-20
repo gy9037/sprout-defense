@@ -954,7 +954,13 @@ export function v17OpsFooterView(
   const wsStockCls = wsStockVal > 0 ? 'info' : 'muted';
   const recentCashCls = recentCash.net > 0 ? 'ok' : recentCash.net < 0 ? 'warn' : 'muted';
   const recentFooterCls = recentCash.net > 0 ? 'green' : recentCash.net < 0 ? 'warn' : 'muted';
-  const netLoss = Math.max(0, Math.round((prof.wagesPerMin - prof.expectedIncomePerMin) * 10) / 10);
+  const totalCashLoss = Math.max(0, Math.round(-prof.actualCashNetPerMin * 10) / 10);
+  const lossWarnLabel =
+    wsBuyOut > 0 && wsSellIn === 0
+      ? `总净耗 -${totalCashLoss}/分（买料 -${wsBuyOut} · 工资 -${wsWagesOut}）`
+      : wsWagesOut > 0
+        ? `总净耗 -${totalCashLoss}/分（含工资 -${wsWagesOut}）`
+        : `总净耗 -${totalCashLoss}/分`;
   const pTier = act.getAmmoSellTierInfo(s, 'pistol1');
   const rTier = act.getAmmoSellTierInfo(s, 'rifle1');
 
@@ -1008,7 +1014,7 @@ export function v17OpsFooterView(
               : ''
       }</span>
       <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
-      ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
+      ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">${esc(lossWarnLabel)}</span>` : ''}
     </div>
     <div class="v17-ops-right">
       <button class="v17-drawer-btn" data-act="toggle-ops-drawer" aria-expanded="${opts.opsDrawerOpen}">${opts.opsDrawerOpen ? '收起收支/日志 ▾' : '收支 / 日志 ▴'}</button>

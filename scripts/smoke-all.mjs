@@ -330,7 +330,7 @@ try {
     assert.equal(topCash0.text, '0 金/分', `0 金 0 料时不应虚报盈利或买料流出: ${JSON.stringify(topCash0)}`);
     assert.equal(ftCash0.text, topCash0.text, `底部与顶部预计现金流必须一致: ${ftCash0.text} vs ${topCash0.text}`);
     assert.ok(drCash0.text.startsWith('0 金/分'), `抽屉现金流应一致: ${drCash0.text}`);
-    assert.ok(drSupply0.includes('金币') || drSupply0.includes('缺原料'), `抽屉应提示供料受限原因: ${drSupply0}`);
+    assert.match(drSupply0, /金币不足|缺原料且金币不足/, `0 金 0 料抽屉应明确提示金币不足受限原因，实际: ${drSupply0}`);
     // 还原开关并关闭抽屉与浮层
     await click('input[data-press-auto-buy="2,1"]');
     await click('[data-act=toggle-ops-drawer]');
@@ -739,6 +739,36 @@ try {
     assert.equal(lossFt, '−6 金/分', `部分直售亏损组底部应为 −6 金/分: ${lossFt}`);
     assert.ok(lossStop.includes('部分机台直售（+128 金/分）不足以覆盖买料与工资'), `部分直售亏损底栏文案应精准: ${lossStop}`);
     assert.ok(!lossStop.includes('未开自动卖弹'), `部分机台已开直售时严禁称未开自动卖弹: ${lossStop}`);
+    // SD-7886753928 直售已勾但关买料缺料（−94 金/分）：严禁称「未开自动卖弹」，且明确区分总净耗 -94 与工资 -6
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.lastRealMs = Date.now();
+        raw.workshop.layout['2,1'].autoBuyMaterials = false;
+        raw.workshop.layout['2,1'].autoSellAmmo = true;
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+      Storage.prototype.setItem = () => {};
+    });
+    await page.reload();
+    await delay(220);
+    if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    const starvedDom = await page.evaluate(() => ({
+      topCash: document.querySelector('[data-k=ws-top-cash]')?.textContent?.trim() ?? '',
+      ftCash: document.querySelector('[data-k=ws-footer-cash]')?.textContent?.trim() ?? '',
+      ftStop: document.querySelector('[data-k=ws-stop-status]')?.textContent?.trim() ?? '',
+      lossWarn: document.querySelector('[data-k=loss-warn]')?.textContent?.trim() ?? '',
+    }));
+    assert.equal(starvedDom.topCash, '−94 金/分', `直售缺料组顶部应为 −94 金/分: ${JSON.stringify(starvedDom)}`);
+    assert.equal(starvedDom.ftCash, '−94 金/分', `直售缺料组底部应为 −94 金/分: ${JSON.stringify(starvedDom)}`);
+    assert.ok(starvedDom.ftStop.includes('直售机台未开买料且缺料'), `直售缺料底栏应精准说明缺料零产: ${starvedDom.ftStop}`);
+    assert.ok(!starvedDom.ftStop.includes('未开自动卖弹'), `直售已勾时底栏严禁称未开自动卖弹: ${starvedDom.ftStop}`);
+    assert.ok(starvedDom.lossWarn.includes('总净耗 -94/分') && starvedDom.lossWarn.includes('买料 -88') && starvedDom.lossWarn.includes('工资 -6'),
+      `底栏应明确区分总净耗与买料/工资: ${starvedDom.lossWarn}`);
     await page.setViewport({ width: 1280, height: 800 });
   });
 

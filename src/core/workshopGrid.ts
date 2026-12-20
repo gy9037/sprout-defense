@@ -1457,6 +1457,8 @@ export interface WorkshopForecast {
   shortTermNetGoldPerMin: number | null;
   /** 存在有限库存耗尽风险时，预计仓库原料耗尽所需分钟数；其余为 null */
   stockRunwayMins: number | null;
+  /** 存在有限库存耗尽风险时，预计仓库原料首次归零所需精确秒数；其余为 null */
+  stockRunwaySecs: number | null;
   /** 稳态自动卖弹预计现金销售收入（金/分；仅计入可持续供料且开启 autoSellAmmo 的运转压弹台） */
   autoSellIncomePerMin: number;
   /** 稳态自动买料预计现金支出（金/分；已扣减免费资源点原料抵扣） */
@@ -1501,15 +1503,18 @@ interface SteadyProbeResult {
   lastMinBatches: number;
   endMoney: number;
   endMaterials: number;
+  firstMatZeroMs: number | null;
+  dismissedWorkers: number;
+  endWorkers: number;
   blockedLoaders: BlockedLoaderInfo[];
 }
 
 /**
  * 纯无副作用稳态微模拟：
- * - 完整保留真实在途物料/队列/装料状态（cloneLayout）与真实工资周期相位（initialClockMs），
- *   准确检出在途撤人堵料死锁与发薪前临界资金断流；
+ * - 完整保留真实在途物料/队列/装料状态（cloneLayout）、真实工资周期相位（initialClockMs）、
+ *   核心技师代加工回款与欠薪遣散后核心技师续产（与 sim.ts:advance 事件顺序完全同源）；
  * - 冻结熟练度与当日阶梯价，先预热 1 分钟再采样 4 分钟（末分钟单独统计以识别中途耗尽资金），
- *   得出与实机 100% 同源的逐台稳态吞吐。
+ *   并记录首次余料归零精确时刻，得出与实机 100% 同源的逐台稳态吞吐。
  */
 function runWorkshopSteadyProbe(
   s: GameState,
@@ -1524,6 +1529,8 @@ function runWorkshopSteadyProbe(
     allowAutoBuy: boolean;
     preserveRuntimeWip: boolean;
     initialClockMs?: number;
+    simulateContract?: boolean;
+    simulateDismissal?: boolean;
   },
 ): SteadyProbeResult {
   const clonedLayout = opts.preserveRuntimeWip
@@ -1541,6 +1548,8 @@ function runWorkshopSteadyProbe(
     lastRealMs: nowRealMs ?? s.lastRealMs,
     money: Math.max(0, opts.initialMoney),
     materials: Math.max(0, opts.initialMaterials),
+    workers: s.workers,
+    contractProgressMs: opts.simulateContract ? s.contractProgressMs : 0,
     ammo: { pistol1: 0, rifle1: 0 },
     proficiency: { ...s.proficiency },
     learned: { ...s.learned },
@@ -1563,20 +1572,42 @@ function runWorkshopSteadyProbe(
   const freeMat = Math.max(0, opts.freeMatPerMin);
   const freeGold = Math.max(0, opts.freeGoldPerMin);
   const wages = Math.max(0, opts.wagesPerMin);
+  const simContract = Boolean(opts.simulateContract && sim.captain.kind === 'contract');
+  const simDismissal = Boolean(opts.simulateDismissal && wages > 0);
   const hasMinuteTick = freeMat > 0 || freeGold > 0 || wages > 0;
   let nextMinAt = hasMinuteTick ? (Math.floor(sim.clockMs / MINUTE_MS) + 1) * MINUTE_MS : Infinity;
+  let curSnap = snap;
+  let firstMatZeroMs: number | null = null;
+  let dismissedWorkers = 0;
+
+  const checkMatZero = () => {
+    if (opts.initialMaterials > 0 && firstMatZeroMs === null && sim.materials === 0) {
+      firstMatZeroMs = sim.clockMs - startClockMs;
+    }
+  };
 
   const runWindow = (durationMs: number): Report => {
     const rep = emptyReport();
     let rem = durationMs;
-    settleWorkshopGrid(sim, rep, snap);
+    settleWorkshopGrid(sim, rep, curSnap);
+    checkMatZero();
     while (rem > 0) {
-      let dt = Math.min(rem, nextWorkshopEventMs(sim, snap));
+      let dt = Math.min(rem, nextWorkshopEventMs(sim, curSnap));
       if (hasMinuteTick) {
         dt = Math.min(dt, Math.max(1, nextMinAt - sim.clockMs));
       }
+      if (simContract) {
+        dt = Math.min(dt, Math.max(1, ECONOMY.contractMs - sim.contractProgressMs));
+      }
       if (!Number.isFinite(dt) || dt <= 0) break;
-      stepWorkshopGrid(sim, dt, rep, snap);
+      stepWorkshopGrid(sim, dt, rep, curSnap);
+      if (simContract) {
+        sim.contractProgressMs += dt;
+        while (sim.contractProgressMs >= ECONOMY.contractMs) {
+          sim.contractProgressMs -= ECONOMY.contractMs;
+          sim.money += ECONOMY.contractPay;
+        }
+      }
       // 冻结熟练度与当日阶梯销量，确保稳态采样严格锚定当前状态
       sim.proficiency.pistol1 = s.proficiency.pistol1;
       sim.proficiency.rifle1 = s.proficiency.rifle1;
@@ -1586,13 +1617,36 @@ function runWorkshopSteadyProbe(
       }
       sim.clockMs += dt;
       rem -= dt;
-      if (hasMinuteTick && sim.clockMs >= nextMinAt) {
+      const hitMinute = hasMinuteTick && sim.clockMs >= nextMinAt;
+      if (hitMinute) {
         if (freeMat > 0) sim.materials += freeMat;
         if (freeGold > 0) sim.money += freeGold;
-        if (wages > 0) sim.money = Math.max(0, sim.money - wages);
-        nextMinAt += MINUTE_MS;
       }
-      settleWorkshopGrid(sim, rep, snap);
+      // 与 sim.ts:advance 保持同源事件顺序：同刻先结算工坊（装料/完工/买卖），再扣发工资与遣散
+      settleWorkshopGrid(sim, rep, curSnap);
+      checkMatZero();
+      if (hitMinute) {
+        if (wages > 0) {
+          const due = simDismissal ? sim.workers * ECONOMY.wagePerWorkerPerMinute : wages;
+          if (sim.money >= due) {
+            sim.money -= due;
+          } else if (simDismissal) {
+            const shortfall = due - sim.money;
+            sim.money = 0;
+            const cut = Math.min(sim.workers, shortfall);
+            if (cut > 0) {
+              sim.workers -= cut;
+              dismissedWorkers += cut;
+              curSnap = getWorkshopStaffSnapshot(sim);
+            }
+          } else {
+            sim.money = Math.max(0, sim.money - due);
+          }
+        }
+        nextMinAt += MINUTE_MS;
+        settleWorkshopGrid(sim, rep, curSnap);
+        checkMatZero();
+      }
     }
     return rep;
   };
@@ -1622,13 +1676,13 @@ function runWorkshopSteadyProbe(
   }
 
   // 检测预热与采样结束后仍被在途物料挂起堵死的装料台及其受阻加工台坐标
-  const runningPressSet = new Set(snap.runningPressIds);
+  const runningPressSet = new Set(curSnap.runningPressIds);
   const blockedLoaders: BlockedLoaderInfo[] = [];
-  for (const lid of snap.runningLoaderIds) {
+  for (const lid of curSnap.runningLoaderIds) {
     const lc = sim.workshop.layout[lid];
     if (!lc || !lc.pendingDeliveryRecipe) continue;
     const rec = lc.pendingDeliveryRecipe;
-    const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
+    const reachable = curSnap.diagnosis.loaderToPresses[lid] ?? [];
     const blockedPressIds = reachable.filter((pid) => {
       const pc = s.workshop.layout[pid];
       return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && !runningPressSet.has(pid);
@@ -1649,6 +1703,9 @@ function runWorkshopSteadyProbe(
     lastMinBatches: measureLastRep.batchesCompleted,
     endMoney: sim.money,
     endMaterials: sim.materials,
+    firstMatZeroMs,
+    dismissedWorkers,
+    endWorkers: sim.workers,
     blockedLoaders,
   };
 }
@@ -1697,6 +1754,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       freeGoldPerMin,
       shortTermNetGoldPerMin: null,
       stockRunwayMins: null,
+      stockRunwaySecs: null,
       autoSellIncomePerMin: 0,
       autoBuyExpensePerMin: 0,
       wagesPerMin,
@@ -1736,7 +1794,10 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
   }
   if (!Number.isFinite(minRecipeNeed)) minRecipeNeed = 2;
 
-  const summarizeProbe = (p: SteadyProbeResult) => {
+  const summarizeProbe = (
+    p: SteadyProbeResult,
+    sumOpts?: { useActualAutoSpent?: boolean; wagesOverride?: number },
+  ) => {
     let sell = 0;
     let buy = 0;
     let mat = 0;
@@ -1744,6 +1805,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     const rPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
     const sRounds: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
     const bByPress: Record<string, number> = {};
+    const useActual = Boolean(sumOpts?.useActualAutoSpent || freeMaterialsPerMin > 0);
+    const effWages = sumOpts?.wagesOverride ?? wagesPerMin;
     for (const pid of activePressIds) {
       const cell = s.workshop.layout[pid]!;
       const rec: RecipeId = cell.recipe ?? 'pistol1';
@@ -1761,11 +1824,11 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         sRounds[rec] += rounds;
         stockVal += batchValue;
       }
-      if (freeMaterialsPerMin === 0 && cell.autoBuyMaterials) {
+      if (!useActual && cell.autoBuyMaterials) {
         buy += bpm * r.materialsPerBatch * ECONOMY.materialPrice;
       }
     }
-    if (freeMaterialsPerMin > 0) {
+    if (useActual) {
       buy = p.autoSpentMoneyPerMin;
     }
     return {
@@ -1773,7 +1836,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       buy,
       mat,
       stockVal,
-      net: sell - buy - wagesPerMin,
+      net: sell - buy - effWages,
       rPerMin,
       sRounds,
       bByPress,
@@ -1785,7 +1848,12 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     return v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0';
   };
 
-  // 1. 真实钱包 + 真实在途态 + 真实工资周期相位存活/堵料探测（Step A）
+  const anyNoBuyAutoSellPress = activePressIds.some((pid) => {
+    const cell = s.workshop.layout[pid]!;
+    return !cell.autoBuyMaterials && Boolean(cell.autoSellAmmo);
+  });
+
+  // 1. 真实钱包 + 真实在途态 + 真实工资周期相位 + 代加工回款 + 遣散续产探测（Step A）
   let realProbe: SteadyProbeResult | null = null;
   if (anyAutoBuyPress || freeMaterialsPerMin > 0) {
     realProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
@@ -1797,6 +1865,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       allowAutoBuy: anyAutoBuyPress,
       preserveRuntimeWip: true,
       initialClockMs: s.clockMs,
+      simulateContract: s.captain.kind === 'contract',
+      simulateDismissal: true,
     });
   } else {
     // 全部关买料且无免费料时，也检测是否存在在途堵料死锁
@@ -1834,10 +1904,21 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       (realProbe.totalBatchesPerMin <= 0 ||
         (realProbe.lastMinBatches <= 0 && realProbe.endMoney < minBuyCost && freeMaterialsPerMin === 0)),
   );
+  // 检测临近发薪触发遣散但在线核心技师仍可持续直售续产（如 t=57s：在线续产 +75/分 vs 离线因遣散冻结）
+  const paydayDismissOnlineContinues = Boolean(
+    anyAutoBuyPress &&
+      realProbe &&
+      !realStalledLowCash &&
+      blockedLoaders.length === 0 &&
+      realProbe.dismissedWorkers > 0 &&
+      realProbe.lastMinBatches > 0,
+  );
 
   // 2. 相位无关长期稳态采样（Step B：0 初始仓料 + 充足资金 + 干净相位，消除运行态离散批数抖动与有限库存干扰）
   let longProbe: SteadyProbeResult | null = null;
-  if (realProbe && !realStalledLowCash && blockedLoaders.length === 0 && (anyAutoBuyPress || freeMaterialsPerMin > 0)) {
+  if (paydayDismissOnlineContinues && realProbe) {
+    longProbe = realProbe;
+  } else if (realProbe && !realStalledLowCash && blockedLoaders.length === 0 && (anyAutoBuyPress || freeMaterialsPerMin > 0)) {
     longProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
       freeMatPerMin: freeMaterialsPerMin,
       freeGoldPerMin: 0,
@@ -1855,9 +1936,16 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
 
   const probe = longProbe;
   const sustainableBatches = probe?.totalBatchesPerMin ?? 0;
+  let effectiveWagesPerMin = wagesPerMin;
 
   if (probe && sustainableBatches > 0) {
-    const sum = summarizeProbe(probe);
+    if (paydayDismissOnlineContinues && realProbe) {
+      effectiveWagesPerMin = realProbe.endWorkers * ECONOMY.wagePerWorkerPerMinute;
+    }
+    const sum = summarizeProbe(probe, {
+      useActualAutoSpent: paydayDismissOnlineContinues || freeMaterialsPerMin > 0,
+      wagesOverride: effectiveWagesPerMin,
+    });
     roundsPerMin.pistol1 = sum.rPerMin.pistol1;
     roundsPerMin.rifle1 = sum.rPerMin.rifle1;
     stockedRoundsPerMin.pistol1 = sum.sRounds.pistol1;
@@ -1883,8 +1971,9 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
   let isReliableSteadyState = true;
   let shortTermNetGoldPerMin: number | null = null;
   let stockRunwayMins: number | null = null;
+  let stockRunwaySecs: number | null = null;
 
-  // 3. 堵料死锁、资金不足（含发薪前断流）、有限库存（含灯塔+仓料短期/长期分离）与缺料状态判定
+  // 3. 堵料死锁、资金不足（含发薪前断流/遣散续产/代加工回款）、有限库存（纯库存期与耗尽后长期分离）与缺料状态判定
   if (sustainableBatches <= 0) {
     if (blockedLoaders.length > 0) {
       supplyStatus = 'blocked';
@@ -1905,6 +1994,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
           allowAutoBuy: anyAutoBuyPress,
           preserveRuntimeWip: true,
           initialClockMs: 0,
+          simulateContract: s.captain.kind === 'contract',
+          simulateDismissal: true,
         });
         causedByPaydayPhase = phase0Probe.totalBatchesPerMin > 0 && phase0Probe.lastMinBatches > 0;
       }
@@ -1952,31 +2043,69 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       supplyNote = '缺原料且未开自动买料，当前停产（仅计工资）';
     }
   } else {
-    const netCheck = autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin;
-    // 检测存在有限仓料且正在净消耗（如灯塔+500料短期盈利但耗尽后长期亏损/降产）
+    const netCheck = autoSellIncomePerMin - autoBuyExpensePerMin - effectiveWagesPerMin;
+    // 检测存在有限仓料且正在净消耗：用纯库存充足稳态核算库存期收益，与耗尽后长期收益严格分离，并用精确首零时刻估算耗尽时间
     let finiteStockDrift = false;
-    if (anyNoBuyPress && s.materials > 0 && realProbe && blockedLoaders.length === 0) {
-      const shortSum = summarizeProbe(realProbe);
-      const stockDraining = realProbe.endMaterials < s.materials;
+    if (
+      anyNoBuyPress &&
+      s.materials >= minRecipeNeed &&
+      realProbe &&
+      blockedLoaders.length === 0 &&
+      !paydayDismissOnlineContinues
+    ) {
+      const abundantProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+        freeMatPerMin: freeMaterialsPerMin,
+        freeGoldPerMin: 0,
+        initialMaterials: 100_000,
+        initialMoney: 1_000_000,
+        wagesPerMin: 0,
+        allowAutoBuy: anyAutoBuyPress,
+        preserveRuntimeWip: false,
+        initialClockMs: 0,
+      });
+      const abundantSum = summarizeProbe(abundantProbe, { useActualAutoSpent: true });
+      const abundantNetDrainPerMin = abundantSum.mat - freeMaterialsPerMin;
+      const stockDraining = abundantNetDrainPerMin > 0.05;
       const longWorseThanShort =
-        netCheck < shortSum.net - 0.5 || sustainableBatches < realProbe.totalBatchesPerMin - 0.05;
+        netCheck < abundantSum.net - 0.5 || sustainableBatches < abundantProbe.totalBatchesPerMin - 0.05;
       if (stockDraining && longWorseThanShort) {
         finiteStockDrift = true;
-        const drainPerMin = Math.max(0.1, (s.materials - realProbe.endMaterials) / 5);
-        stockRunwayMins = Math.max(1, Math.round(s.materials / drainPerMin));
-        shortTermNetGoldPerMin = Math.round(shortSum.net * 10) / 10;
+        stockRunwaySecs =
+          realProbe.firstMatZeroMs !== null
+            ? Math.max(1, Math.round(realProbe.firstMatZeroMs / 1000))
+            : Math.max(1, Math.round((s.materials / abundantNetDrainPerMin) * 60));
+        stockRunwayMins = Math.max(1, Math.round(stockRunwaySecs / 60));
+        shortTermNetGoldPerMin = Math.round(abundantSum.net * 10) / 10;
         supplyStatus = 'finite_stock';
         isReliableSteadyState = false;
+        const runwayTxt =
+          stockRunwaySecs <= 300
+            ? `约 ${Math.max(0.1, Math.round((stockRunwaySecs / 60) * 10) / 10)} 分钟（${stockRunwaySecs}s）`
+            : `约 ${stockRunwayMins} 分钟`;
         const acctTxt =
           freeGoldPerMin > 0
             ? `（含据点 +${freeGoldPerMin} 金/分，账户净 ${fmtSigned(netCheck + freeGoldPerMin)} 金/分）`
             : '';
-        supplyNote = `现有 ${s.materials} 份库存约 ${stockRunwayMins} 分钟耗尽：库存期工坊 ${fmtSigned(shortSum.net)} 金/分，耗尽后长期工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+        supplyNote = `现有 ${s.materials} 份库存${runwayTxt}耗尽：库存期工坊 ${fmtSigned(abundantSum.net)} 金/分，耗尽后长期工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
       }
     }
 
     if (blockedLoaders.length > 0) {
       supplyNote = formatBlockedNote();
+    } else if (paydayDismissOnlineContinues && realProbe) {
+      const remSec = Math.max(1, Math.ceil((MINUTE_MS - (s.clockMs % MINUTE_MS)) / 1000));
+      isReliableSteadyState = false;
+      supplyNote = `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金）将欠薪遣散 ${realProbe.dismissedWorkers} 名雇佣工：离线将触发防亏冻结，在线遣散后核心技师仍可续产（预计 ${fmtSigned(netCheck)} 金/分）`;
+    } else if (
+      !finiteStockDrift &&
+      s.captain.kind === 'contract' &&
+      anyAutoBuyPress &&
+      s.materials < minRecipeNeed &&
+      s.money < minBuyCost
+    ) {
+      const remSec = Math.max(1, Math.ceil((ECONOMY.contractMs - s.contractProgressMs) / 1000));
+      isReliableSteadyState = false;
+      supplyNote = `暂时资金不足，待代加工回款（约 ${remSec}s）后自动复产（稳态工坊 ${fmtSigned(netCheck)} 金/分）`;
     } else if (!finiteStockDrift && netCheck < 0 && autoBuyExpensePerMin > 0) {
       const runwayMins = s.money / Math.abs(netCheck);
       if (runwayMins < 5) {
@@ -1988,7 +2117,9 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         supplyNote =
           s.materials >= minRecipeNeed
             ? `未开买料机台在现有 ${s.materials} 份库存耗尽后停产；稳态仅计可持续供料机台`
-            : '未开买料机台无可持续供料（稳态 0 产），开买料机台持续净流出';
+            : anyNoBuyAutoSellPress
+              ? '直售机台未开买料且缺料（稳态 0 产），其余买料机台与工资持续净流出'
+              : '未开买料机台无可持续供料（稳态 0 产），开买料机台持续净流出';
       }
     } else if (!finiteStockDrift && freeMaterialsPerMin > 0 && !anyAutoBuyPress) {
       supplyNote = `由已占领资源点免费供料（+${freeMaterialsPerMin} 份/分）维持稳态`;
@@ -1996,11 +2127,13 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       supplyNote =
         s.materials >= minRecipeNeed
           ? `未开买料机台在现有 ${s.materials} 份库存耗尽后停产；稳态仅计可持续供料机台`
-          : '未开买料机台缺料停产（稳态 0 产）';
+          : anyNoBuyAutoSellPress
+            ? '直售机台未开买料且缺料（稳态 0 产）'
+            : '未开买料机台缺料停产（稳态 0 产）';
     }
   }
 
-  const netGoldPerMin = autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin;
+  const netGoldPerMin = autoSellIncomePerMin - autoBuyExpensePerMin - effectiveWagesPerMin;
 
   return {
     roundsPerMin,
@@ -2010,9 +2143,10 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     freeGoldPerMin,
     shortTermNetGoldPerMin,
     stockRunwayMins,
+    stockRunwaySecs,
     autoSellIncomePerMin,
     autoBuyExpensePerMin,
-    wagesPerMin,
+    wagesPerMin: effectiveWagesPerMin,
     netGoldPerMin,
     stockedValuePerMin,
     batchesByPress,
