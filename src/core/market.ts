@@ -121,3 +121,20 @@ export function sellAmmoBatches(
   s.dailySales.batchesSold[recipe] += n;
   return { ok: true, revenue: q.totalRevenue, batchesSold: n };
 }
+
+/** #22：直售新完工批次（严格不入仓、不触碰仓库既有弹药库存，按当前自然日阶梯价入账） */
+export function sellDirectAmmoBatch(
+  s: GameState,
+  recipe: RecipeId,
+  batches = 1,
+  nowRealMs?: number,
+): { ok: true; revenue: number; batchesSold: number } | { ok: false; reason: string } {
+  if (!Number.isFinite(batches)) return { ok: false, reason: '售出批次数无效' };
+  const n = Math.floor(batches);
+  if (n <= 0) return { ok: false, reason: '售出批次数须大于 0' };
+  ensureDailySalesDay(s, nowRealMs);
+  const q = quoteAmmoSale(s, recipe, n, nowRealMs);
+  s.money += q.totalRevenue;
+  s.dailySales.batchesSold[recipe] += n;
+  return { ok: true, revenue: q.totalRevenue, batchesSold: n };
+}
