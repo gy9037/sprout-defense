@@ -141,6 +141,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
 
   if (s.workshop.active) {
     const snap = getWorkshopStaffSnapshot(s);
+    const wf = evaluateWorkshopForecast(s, nowRealMs);
     const totalLoaderBatchesPerMin = snap.runningLoaderIds.reduce(
       (sum, lid) => sum + MINUTE_MS / loaderTargetMs(snap.loaderStaff[lid] ?? 1),
       0,
@@ -153,6 +154,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       return sum + MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1);
     }, 0);
     const scale = totalPressDemand > 0 ? Math.min(1, totalLoaderBatchesPerMin / totalPressDemand) : 0;
+    const useTrueSplit = wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0;
 
     let anyRunnablePress = false;
     let starvedPressCount = 0;
@@ -165,7 +167,9 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       if (!s.learned[rec]) continue;
       totalRunningPresses += 1;
       const r = RECIPES[rec];
-      const batchesPerMin = (MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1)) * scale;
+      const batchesPerMin = useTrueSplit
+        ? (wf.batchesByPress[pid] ?? 0)
+        : (MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1)) * scale;
       if (batchesPerMin <= 0) continue;
 
       const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
@@ -187,8 +191,6 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
         if (rc.inProgress && (rc.inProgressRecipe ?? cRec) === rec) wipBatches += 1;
         if (cRec === rec) wipBatches += Math.max(0, Math.floor(rc.inputBuffer ?? 0));
       }
-      const wipRounds = wipBatches * r.roundsPerBatch;
-
       const hasLocalSupply =
         s.materials >= r.materialsPerBatch ||
         resourceMatPerMin > 0 ||
@@ -209,55 +211,32 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       const matCostPerBatch = r.materialsPerBatch * ECONOMY.materialPrice;
       const netPerBatch = Math.max(0, unitPrice - matCostPerBatch);
 
-      let effectiveKeep = Math.max(0, Math.floor(pc.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24));
-      if (allowSell) {
-        for (const other of Object.values(s.workshop.layout)) {
-          if (other.type !== 'press' || (other.recipe ?? 'pistol1') !== rec) continue;
-          const oSell = other.autoSellAmmo !== undefined ? Boolean(other.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
-          if (!oSell) continue;
-          effectiveKeep = Math.max(
-            effectiveKeep,
-            Math.max(0, Math.floor(other.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24)),
-          );
-        }
-      }
-
       if (allowBuy && !allowSell) {
         anyAutoBuyWithoutSell = true;
         realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
         unsoldValuePerMin += batchesPerMin * unitPrice;
         if (!stopReason) stopReason = '工坊：已开自动买料但未开自动卖弹，持续消耗现金';
       } else if (allowBuy && allowSell) {
-        // 已付费在制品 + 现有弹药均计入保留量进度，仅对剩余缺口计算首笔售出前的原料现金需求
-        const fundedRounds = s.ammo[rec] + wipRounds;
-        const needRoundsToSell = Math.max(0, effectiveKeep + r.roundsPerBatch - fundedRounds);
-        const needBatchesToSell = Math.ceil(needRoundsToSell / r.roundsPerBatch);
-        const needMats = Math.max(0, needBatchesToSell * r.materialsPerBatch - s.materials);
+        // #22：本台新产批次完工即 100% 直售，无保留阈值门槛，仅检查能否开出首笔批次
+        const needMats = wipBatches > 0 ? 0 : Math.max(0, r.materialsPerBatch - s.materials);
         const cashToFirstSale = needMats * ECONOMY.materialPrice;
-        // RC7-fix6 #22：若尚未领取首批弹药启动任务金（40 金）且首批已开工或资金/原料足以开工，则计入即将到账的首奖资金
-        const firstBatchMatNeed = wipBatches > 0 ? 0 : Math.max(0, r.materialsPerBatch - s.materials);
-        const canEarnFirstReward = !s.flags.firstAmmoTaskPaid && s.money >= firstBatchMatNeed * ECONOMY.materialPrice;
-        const availableCashForFirstSale = s.money + (canEarnFirstReward ? ECONOMY.firstAmmoTaskReward : 0);
-        if (availableCashForFirstSale < cashToFirstSale) {
+        if (s.money < cashToFirstSale) {
           cashStarvedForKeep = true;
           realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
-          if (!stopReason) stopReason = `工坊：余额不足以在保留 ${effectiveKeep} 发前完成首笔自动卖弹`;
+          if (!stopReason) stopReason = '工坊：缺原料且金币不足，无法完成首笔自动卖弹';
         } else {
           productionNetGoldPerMin += batchesPerMin * netPerBatch;
           realizedWorkshopCashPerMin += batchesPerMin * netPerBatch;
         }
       } else if (!allowBuy && allowSell) {
-        // 关买开卖且无资源点持续供料时：若有限原料 + 在制品总量甚至无法超过保留量成交，则无法产生任何售弹现金，必须按防亏拦截
         if (resourceMatPerMin <= 0) {
-          const maxTotalRounds = s.ammo[rec] + wipRounds + Math.floor(s.materials / r.materialsPerBatch) * r.roundsPerBatch;
-          if (maxTotalRounds < effectiveKeep + r.roundsPerBatch) {
+          if (wipBatches === 0 && s.materials < r.materialsPerBatch) {
             starvedPressCount += 1;
             anyRunnablePress = false;
-            if (!stopReason) stopReason = `工坊：有限原料与在制品不足以跨过保留 ${effectiveKeep} 发成交，停产预警`;
+            if (!stopReason) stopReason = '工坊：仓库原料耗尽且未开自动买料，完批后将停产';
             continue;
           }
           if (s.materials < r.materialsPerBatch) {
-            // 仓库已无新原料，仅剩当前在制批次，无法持续稳态产金
             starvedPressCount += 1;
             if (!stopReason) stopReason = '工坊：仓库原料耗尽且未开自动买料，完批后将停产';
             continue;

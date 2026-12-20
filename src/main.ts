@@ -91,7 +91,7 @@ import {
   totalQuotaRemaining,
 } from './core/world.ts';
 
-type Tab = 'workshop' | 'research' | 'market' | 'loadout' | 'region';
+type Tab = 'workshop' | 'research' | 'market' | 'region';
 type WorkshopSub = 'deck' | 'line' | 'workbench' | 'warehouse';
 type Mode = 'play' | 'test';
 
@@ -143,6 +143,8 @@ let battleSettlement: BattleSettlement | null = null;
 let confirmingReset = false;
 let repayInput: number | null = null;
 let selectedTileId: string = MAP_TILE_IDS.tutorialWreck;
+let dispatchModalTileId: string | null = null;
+let ammoBreakdownOpen = false;
 let activeOnboarding: OnboardingEvaluation = { activeTip: null, pulseTargets: new Set() };
 let milestoneCard: { badge: string; title: string; body: string } | null = null;
 let milestoneTimer = 0;
@@ -618,6 +620,7 @@ function render(): void {
     tab === 'workshop' && workshopSub === 'workbench' ? 'workbench' : 'goods';
   activeOnboarding = evaluateOnboarding(s, {
     activeTab: onboardingTab,
+    inProductionBay: isInProductionBay(),
     marketSubTab: onboardingMkSub,
     isWorkshopJammed,
   });
@@ -654,26 +657,24 @@ function render(): void {
     bodyHtml = v17ResearchView(s, selectedTechIdx, expeditionPresetCounts);
   } else if (tab === 'market') {
     bodyHtml = marketView(s);
-  } else if (tab === 'loadout') {
-    bodyHtml = loadoutView(s);
   } else {
     bodyHtml = regionView(s);
   }
 
   setHtml(`
     ${banner}
-    ${v17HeaderView(s, { wagePopText, repayInput, pulseCls })}
+    ${v17HeaderView(s, { wagePopText, repayInput, pulseCls, ammoBreakdownOpen })}
     <nav class="v17-nav" data-k="main-nav">
       ${tabBtn('workshop', '工坊')}
       ${tabBtn('research', '研发', techSummary.readyCount > 0)}
       ${tabBtn('market', '黑市')}
-      ${tabBtn('loadout', '备战')}
       ${tabBtn('region', '区域图')}
     </nav>
     ${mainlineGuideBar(s)}
     ${coachmarkBar(s)}
     ${bodyHtml}
     ${v17OpsFooterView(s, { opsDrawerOpen, ledger, buildId: BUILD, mode, confirmingReset, pulseCls })}
+    ${dispatchModalTileId && !s.expedition && !s.activeBattle ? dispatchPrepModalView(s, dispatchModalTileId) : ''}
     ${offlineReport ? offlineView(offlineReport) : ''}
     ${battleSettlement ? battleSettlementView(battleSettlement) : ''}
     ${
@@ -881,7 +882,7 @@ function header(s: GameState): string {
         ${
           offlineHint.workshopStopReason
             ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
-            : `稳态 <b class="ok">+${wsNetRounded}/分</b>${anyAutoSell ? '' : '<small class="muted">（未卖）</small>'}`
+            : `稳态 <b class="${wsNetRounded > 0 ? 'ok' : wsNetRounded < 0 ? 'warn' : 'muted'}">${fmtNet(wsNetRounded)}/分</b>${anyAutoSell ? '' : '<small class="muted">（未卖）</small>'}`
         }
       </span>
       ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
@@ -1186,8 +1187,7 @@ function productionView(s: GameState): string {
         <div class="ws-pop-sec ws-press-auto" data-k="pop-press-auto">
           <label><input type="checkbox" data-press-auto-buy="${wsSelected}" ${existing.autoBuyMaterials ? 'checked' : ''}> 本台缺料自动买料（${ECONOMY.materialPrice} 金/份）</label>
           <div class="row" style="margin:4px 0 0">
-            <label><input type="checkbox" data-press-auto-sell="${wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 本台自动卖弹</label>
-            <select data-press-auto-keep="${wsSelected}" style="padding:2px 6px;font-size:12px" ${existing.autoSellAmmo ? '' : 'disabled'}>${pKeepOpts}</select>
+            <label><input type="checkbox" data-press-auto-sell="${wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 本台自动卖弹（仅直售本台新产）</label>
           </div>
         </div>`;
       } else if (existing.type === 'loader') {
@@ -1288,8 +1288,7 @@ function productionView(s: GameState): string {
       </div>
       <div class="ws-qs-auto" data-k="ws-qs-auto-${cid}">
         <label><input type="checkbox" data-press-auto-buy="${cid}" ${cell.autoBuyMaterials ? 'checked' : ''}> 自动买料</label>
-        <label><input type="checkbox" data-press-auto-sell="${cid}" ${cell.autoSellAmmo ? 'checked' : ''}> 自动卖弹</label>
-        <select data-press-auto-keep="${cid}" ${cell.autoSellAmmo ? '' : 'disabled'}>${pKeepOpts}</select>
+        <label><input type="checkbox" data-press-auto-sell="${cid}" ${cell.autoSellAmmo ? 'checked' : ''}> 自动卖弹（直售新产）</label>
       </div>
     </div>`);
   });
@@ -1375,7 +1374,7 @@ function productionView(s: GameState): string {
           </div>
           <div class="muted" style="margin-top:4px;border-top:1px solid #495751;padding-top:6px">
             稳态产量：手枪弹 <b>${Math.round(wf.roundsPerMin.pistol1)}</b> 发/分${wf.roundsPerMin.rifle1 > 0 ? ` · 步枪弹 <b>${Math.round(wf.roundsPerMin.rifle1)}</b> 发/分` : ''}<br>
-            工坊预计净产金：<b class="ok">+${Math.round(wf.netGoldPerMin * 10) / 10} 金/分</b> · 耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分
+            预计现金流：<b class="${wf.netGoldPerMin > 0 ? 'ok' : wf.netGoldPerMin < 0 ? 'warn' : 'muted'}">${fmtNet(Math.round(wf.netGoldPerMin * 10) / 10)} 金/分</b> · 入库货值：<b class="${wf.stockedValuePerMin > 0 ? 'info' : 'muted'}">${wf.stockedValuePerMin > 0 ? `+${Math.round(wf.stockedValuePerMin * 10) / 10}` : '0'} 金/分</b> · 耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分
           </div>
           <div class="row" style="margin:6px 0 0;justify-content:space-between">
             <span class="muted" style="font-size:11.5px">点棋盘机台可切配方 / 转向 / 收回</span>
@@ -1764,56 +1763,113 @@ function marketView(s: GameState): string {
   </div>`;
 }
 
-function loadoutView(s: GameState): string {
+// ---------- 页签 ④：区域图（实景海岸海图 + 点选详情 + 目标专属出征整备弹窗） ----------
+
+interface SeaChartAnchor {
+  id: string;
+  /** 在 1280×720（16:9）实景海图上的百分比锚点坐标（与地标严格绑定） */
+  xPct: number;
+  yPct: number;
+}
+
+const SEA_CHART_ANCHORS: readonly SeaChartAnchor[] = [
+  { id: MAP_TILE_IDS.ark, xPct: 27.5, yPct: 51.5 },
+  { id: MAP_TILE_IDS.tutorialWreck, xPct: 49.5, yPct: 50.0 },
+  { id: MAP_TILE_IDS.exploreNorth, xPct: 57.5, yPct: 23.5 },
+  { id: MAP_TILE_IDS.salvageYard, xPct: 35.5, yPct: 24.0 },
+  { id: MAP_TILE_IDS.exploreSouth, xPct: 50.5, yPct: 78.5 },
+  { id: MAP_TILE_IDS.lighthouseOutpost, xPct: 76.5, yPct: 24.5 },
+  { id: MAP_TILE_IDS.oilTankerWreck, xPct: 79.0, yPct: 71.0 },
+];
+
+const SEA_CHART_ROUTES: ReadonlyArray<readonly [string, string, string]> = [
+  [MAP_TILE_IDS.ark, MAP_TILE_IDS.tutorialWreck, '#d9a441'],
+  [MAP_TILE_IDS.tutorialWreck, MAP_TILE_IDS.salvageYard, '#7fb069'],
+  [MAP_TILE_IDS.tutorialWreck, MAP_TILE_IDS.exploreNorth, '#7ea6d9'],
+  [MAP_TILE_IDS.tutorialWreck, MAP_TILE_IDS.exploreSouth, '#86b3d1'],
+  [MAP_TILE_IDS.salvageYard, MAP_TILE_IDS.lighthouseOutpost, '#f6c16a'],
+  [MAP_TILE_IDS.tutorialWreck, MAP_TILE_IDS.oilTankerWreck, '#e07a5f'],
+];
+
+function fmtCountdown(ms: number): string {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function initModalPresetCounts(s: GameState, targetTileId: string): Record<string, number> {
+  const counts: Record<string, number> = {};
   const idle = idleWorkers(s);
-  const cards = s.loadoutPresets
+  if (idle <= 0) return counts;
+  const tile = findTile(s.world, targetTileId);
+  // 战斗据点若已有完好步枪与弹药，可预选可用步枪套；否则预选首个可配齐方案（最多 1 人，由玩家确认或调整）
+  const ordered = [...s.loadoutPresets];
+  if (tile?.kind === 'resource_point') {
+    ordered.sort((a, b) => (a.weapon === 'ak47' ? -1 : b.weapon === 'ak47' ? 1 : 0));
+  }
+  const wantMax = tile?.kind === 'resource_point' ? Math.min(2, idle) : 1;
+  let picked = 0;
+  let remRifles = s.rifles;
+  let remPistolAmmo = s.ammo.pistol1;
+  let remRifleAmmo = s.ammo.rifle1;
+  for (const p of ordered) {
+    if (picked >= wantMax) break;
+    while (picked < wantMax) {
+      const needRifle = p.weapon === 'ak47' ? 1 : 0;
+      const needPAmmo = p.weapon === 'pistol' ? p.ammo : 0;
+      const needRAmmo = p.weapon === 'ak47' ? p.ammo : 0;
+      if (remRifles < needRifle || remPistolAmmo < needPAmmo || remRifleAmmo < needRAmmo) break;
+      counts[p.id] = (counts[p.id] ?? 0) + 1;
+      remRifles -= needRifle;
+      remPistolAmmo -= needPAmmo;
+      remRifleAmmo -= needRAmmo;
+      picked += 1;
+    }
+  }
+  return counts;
+}
+
+function dispatchPrepModalView(s: GameState, targetTileId: string): string {
+  const tile = findTile(s.world, targetTileId);
+  if (!tile || tile.kind === 'ark' || tile.kind === 'fog') return '';
+  const squad = act.buildSquadFromPresetCounts(s, expeditionPresetCounts);
+  const pvExp = act.previewExpedition(s, tile.id, squad);
+  const idle = idleWorkers(s);
+  const prod = productionWorkers(s);
+  const recBlock = act.recruitBlock(s);
+
+  const presetRows = s.loadoutPresets
     .map((p) => {
+      const cnt = expeditionPresetCounts[p.id] ?? 0;
       const info = act.evaluatePresetStock(s, p);
+      const addCheck = act.evaluateDispatchAddShortage(s, expeditionPresetCounts, p.id);
+      const ammoBuyPrice = RECIPES[info.ammoRecipe].buyBatchPrice;
       const wName = WEAPONS[p.weapon].name;
       const rName = RECIPES[info.ammoRecipe].name;
-      const iconSlot = p.weapon === 'ak47' ? 'ak47' : 'pistol';
-      const ammoBuyPrice = RECIPES[info.ammoRecipe].buyBatchPrice;
-      const needWeapon = info.weaponStock < 1;
-      const needAmmo = info.ammoStock < p.ammo;
       const mags = Math.max(1, Math.round(p.ammo / MAG_ROUNDS));
       const expanded = expandedPresetIds.has(p.id);
       const wBump = buyBumpKey === p.weapon ? 'stock-bump' : '';
       const aBump = buyBumpKey === info.ammoRecipe ? 'stock-bump' : '';
 
-      // RC7 #25：缺什么只给对应动作；备齐时只高亮单一主动作「去区域图选人」（绝不自动开战）
-      let actionHtml = '';
-      if (info.maxSets > 0) {
-        actionHtml = `
-          <div class="loadout-action-bar">
-            <span class="ok">装备已备齐</span>
-            <button data-tab="region" class="btn-primary" data-k="preset-go-region-${esc(p.id)}">去区域图选人</button>
-          </div>`;
-      } else {
-        const fixBtns: string[] = [];
-        if (needWeapon && p.weapon === 'pistol') {
-          fixBtns.push(
-            `<button data-act="quick-buy-pistol" class="btn-primary" ${s.money < ECONOMY.sparePistolPrice ? 'disabled' : ''}>买手枪（${ECONOMY.sparePistolPrice} 金）</button>`,
-          );
-        } else if (needWeapon && p.weapon === 'ak47') {
-          fixBtns.push(`<button data-act="go-workbench" class="btn-primary">去整备台 →</button>`);
+      const fixBtns: string[] = [];
+      for (const sh of addCheck.shortages) {
+        if (sh.kind === 'worker') {
+          if (prod > 0) fixBtns.push(`<button data-act="pull-worker" style="font-size:11px">产线抽调 1 人</button>`);
+          fixBtns.push(`<button data-act="recruit" style="font-size:11px" ${recBlock ? 'disabled' : ''}>招募 1 人（${ECONOMY.recruitFee}金）</button>`);
+        } else if (sh.kind === 'pistol') {
+          fixBtns.push(`<button data-act="quick-buy-pistol" style="font-size:11px" ${s.money < ECONOMY.sparePistolPrice ? 'disabled' : ''}>买手枪（${ECONOMY.sparePistolPrice}金）</button>`);
+        } else if (sh.kind === 'ak47') {
+          fixBtns.push(`<button data-act="go-workbench" style="font-size:11px">去整备台修枪</button>`);
+        } else if (sh.kind === 'pistol1' || sh.kind === 'rifle1') {
+          fixBtns.push(`<button data-act="quick-buy-ammo" data-recipe="${sh.kind}" style="font-size:11px" ${s.money < ammoBuyPrice ? 'disabled' : ''}>买12发弹（${ammoBuyPrice}金）</button>`);
         }
-        if (needAmmo) {
-          fixBtns.push(
-            `<button data-act="quick-buy-ammo" data-recipe="${info.ammoRecipe}" class="${needWeapon ? '' : 'btn-primary'}" ${s.money < ammoBuyPrice ? 'disabled' : ''}>买 12 发${rName.replace('一级', '')}（${ammoBuyPrice} 金）</button>`,
-          );
-          fixBtns.push(`<button data-act="go-production" class="v17-jump-btn">去生产间 →</button>`);
-        }
-        actionHtml = `
-          <div class="loadout-action-bar">
-            <span class="warn" data-k="preset-shortage-${esc(p.id)}">${esc(info.shortageText ?? '库存不足')}</span>
-            <div class="row" style="margin:0">${fixBtns.join('')}</div>
-          </div>`;
       }
 
-      const editPanel = expanded
+      const editDrawer = expanded
         ? `<div class="loadout-edit-drawer" data-k="preset-edit-${esc(p.id)}">
             <div class="muted" style="font-size:12px">
-              库存明细：<b>${wName}</b> <b class="${wBump}" data-k="stock-${p.weapon}">${info.weaponStock}</b> 把 ·
+              仓库库存：<b>${wName}</b> <b class="${wBump}" data-k="stock-${p.weapon}">${info.weaponStock}</b> 把 ·
               <b>${rName}</b> <b class="${aBump}" data-k="stock-${info.ammoRecipe}">${info.ammoStock}</b> 发
             </div>
             <div class="row" style="margin-top:6px">
@@ -1836,140 +1892,187 @@ function loadoutView(s: GameState): string {
           </div>`
         : '';
 
-      return `<div class="loadout-card compact" data-preset-card="${esc(p.id)}">
-        <div class="loadout-card-head">
-          <div class="loadout-title">
-            ${renderIcon(iconSlot, wName, 20)}
-            <div>
-              <b>${esc(p.name)}</b>
-              <div class="muted" style="font-size:12px">1 把${wName} + ${mags} 夹/${p.ammo} 发</div>
-            </div>
+      return `<div class="preset-pick-block" data-pick-block="${esc(p.id)}">
+        <div class="preset-pick-row">
+          <div>
+            <b>${renderIcon(p.weapon === 'ak47' ? 'ak47' : 'pistol', p.name, 16)} ${esc(p.name)}</b>
+            <span class="muted">（${wName}+${mags}夹/${p.ammo}发 · 装备够 ${info.maxSets} 人）</span>
           </div>
           <div class="row" style="margin:0">
-            <span class="badge ${info.maxSets > 0 ? 'ok' : 'warn'}" data-k="preset-sets-${esc(p.id)}">装备够 ${info.maxSets} 人</span>
-            <button data-act="preset-toggle-edit" data-pid="${esc(p.id)}" class="btn-subtle">${expanded ? '收起调整' : '调整方案'}</button>
+            <button data-act="preset-toggle-edit" data-pid="${esc(p.id)}" class="btn-subtle" style="font-size:11.5px;padding:3px 8px">${expanded ? '收起方案' : '改带弹'}</button>
+            <button data-act="exp-preset-delta" data-pid="${esc(p.id)}" data-d="-1" ${cnt <= 0 ? 'disabled' : ''}>−</button>
+            <b data-k="pick-${esc(p.id)}">${cnt}</b> 人
+            <button data-act="exp-preset-delta" data-pid="${esc(p.id)}" data-d="1" ${!addCheck.canAdd ? 'disabled' : ''}>＋</button>
           </div>
         </div>
-        ${actionHtml}
-        ${editPanel}
+        ${
+          !addCheck.canAdd
+            ? `<div class="pick-shortage-line" data-k="pick-hint-${esc(p.id)}">
+                <span class="warn">${esc(addCheck.reasonText)}</span>
+                ${fixBtns.length ? `<span class="row" style="margin:0">${fixBtns.join('')}</span>` : ''}
+              </div>`
+            : ''
+        }
+        ${editDrawer}
       </div>`;
     })
     .join('');
 
-  return `
-    <section class="panel" data-panel="loadout-main">
-      <div class="row" style="justify-content:space-between">
+  const targetMeta =
+    tile.kind === 'tutorial_wreck'
+      ? '安全首探 · 无战斗 · 10 秒必返'
+      : tile.kind === 'resource_point' && tile.resourcePoint
+        ? `2.5D 占领战 · 守军 ${tile.resourcePoint.garrisonAlive}/${tile.resourcePoint.garrisonMax}`
+        : tile.kind === 'explore_spot' && tile.testQuota
+          ? `普通探索点 · 剩余配额 ${totalQuotaRemaining(tile.testQuota)}/${totalQuotaInitial(tile.testQuota)}`
+          : '';
+
+  const ammoAdviceHtml = (() => {
+    if (tile.kind !== 'resource_point' || !tile.resourcePoint || tile.resourcePoint.owner !== 'neutral') return '';
+    const recMags = Math.max(2, Math.ceil(tile.resourcePoint.garrisonAlive / 2));
+    const recRounds = recMags * MAG_ROUNDS;
+    const underArmed = squad.some((u) => u.ammo < recRounds);
+    if (squad.length > 0 && underArmed) {
+      return `<div class="ammo-advice warn" data-k="dispatch-ammo-advice">
+        <span>⚠ 建议携弹：当前守军 ${tile.resourcePoint.garrisonAlive} 只，建议单人 ≥ <b>${recMags} 夹（${recRounds} 发）</b>，可点上方「改带弹」直接调整</span>
+      </div>`;
+    }
+    return `<div class="muted" data-k="dispatch-ammo-advice" style="margin-top:6px;font-size:12px">建议携弹：守军 ${tile.resourcePoint.garrisonAlive} 只，单人 ≥ ${recMags} 夹（${recRounds} 发）${squad.length > 0 ? ' · 已满足' : ''}</div>`;
+  })();
+
+  const newPresetHtml = showNewPresetForm
+    ? `<div class="dispatch-new-preset" data-k="new-preset-form">
         <div class="row" style="margin:0">
-          <h3 style="margin:0">出征装备方案</h3>
-          <span class="badge info" data-k="loadout-idle-badge">待命人力 ${idle} 人</span>
-          ${buyPopText ? `<span class="float-pop buy" data-k="buy-pop">${esc(buyPopText)}</span>` : ''}
+          <input id="new-preset-name" type="text" placeholder="方案名称（如：重装步枪）" value="${esc(newPresetName)}" style="width:160px">
+          <select id="new-preset-weapon">
+            <option value="pistol" ${newPresetWeapon === 'pistol' ? 'selected' : ''}>手枪（一级手枪弹）</option>
+            <option value="ak47" ${newPresetWeapon === 'ak47' ? 'selected' : ''}>AK-47（一级步枪弹）</option>
+          </select>
+          <span class="mag-stepper">
+            <button data-act="new-preset-mag-delta" data-d="-1" ${newPresetAmmo <= MAG_ROUNDS ? 'disabled' : ''}>−1 夹</button>
+            <b data-k="new-preset-mags">${Math.max(1, Math.round(newPresetAmmo / MAG_ROUNDS))} 夹（${newPresetAmmo} 发）</b>
+            <button data-act="new-preset-mag-delta" data-d="1" ${newPresetAmmo >= MAX_MAGS * MAG_ROUNDS ? 'disabled' : ''}>＋1 夹</button>
+          </span>
+          <button data-act="preset-add" class="btn-primary">保存方案</button>
         </div>
-        <button data-act="toggle-new-preset" class="${showNewPresetForm ? 'on' : ''}">${showNewPresetForm ? '收起新建' : '＋ 新建方案'}</button>
+      </div>`
+    : '';
+
+  return `<div class="modal" data-k="dispatch-prep-backdrop">
+    <div class="dispatch-prep-modal" data-k="dispatch-prep-modal" data-target-tile="${esc(tile.id)}">
+      <div class="dispatch-modal-head">
+        <div>
+          <h3>出征整备 · ${esc(tile.name)}</h3>
+          <div class="muted" style="font-size:12.5px">${esc(targetMeta)}</div>
+        </div>
+        <button data-act="close-dispatch-modal" class="v17-popover-close" aria-label="关闭整备弹窗">✕</button>
       </div>
-      <div class="loadout-grid" style="margin-top:10px">${cards}</div>
-    </section>
 
-    ${
-      showNewPresetForm
-        ? `<section class="panel" data-k="new-preset-form">
-            <h3>新建自定义装备方案</h3>
-            <div class="row">
-              <input id="new-preset-name" type="text" placeholder="方案名称（如：重装步枪）" value="${esc(newPresetName)}" style="width:180px">
-              <select id="new-preset-weapon">
-                <option value="pistol" ${newPresetWeapon === 'pistol' ? 'selected' : ''}>手枪（一级手枪弹）</option>
-                <option value="ak47" ${newPresetWeapon === 'ak47' ? 'selected' : ''}>AK-47（一级步枪弹）</option>
-              </select>
-              <span>带弹</span>
-              <span class="mag-stepper">
-                <button data-act="new-preset-mag-delta" data-d="-1" ${newPresetAmmo <= MAG_ROUNDS ? 'disabled' : ''}>−1 夹</button>
-                <b data-k="new-preset-mags">${Math.max(1, Math.round(newPresetAmmo / MAG_ROUNDS))} 夹（${newPresetAmmo} 发）</b>
-                <button data-act="new-preset-mag-delta" data-d="1" ${newPresetAmmo >= MAX_MAGS * MAG_ROUNDS ? 'disabled' : ''}>＋1 夹</button>
-              </span>
-              <span class="mag-presets">
-                ${([2, 4, 6, 8] as const)
-                  .map(
-                    (mg) =>
-                      `<button data-act="new-preset-mag-set" data-ammo="${mg * MAG_ROUNDS}" class="${newPresetAmmo === mg * MAG_ROUNDS ? 'on' : ''}">${mg} 夹</button>`,
-                  )
-                  .join('')}
-              </span>
-              <button data-act="preset-add" class="btn-primary">保存新方案</button>
-            </div>
-          </section>`
-        : ''
-    }`;
-}
+      <div class="dispatch-modal-stock">
+        <span>待命雇佣工 <b data-k="modal-idle">${idle}</b> 人</span>
+        <span>手枪 <b>${s.pistols}</b> 把</span>
+        <span>AK-47 <b>${s.rifles}</b> 把</span>
+        <span>手枪弹 <b>${s.ammo.pistol1}</b> 发</span>
+        <span>步枪弹 <b>${s.ammo.rifle1}</b> 发</span>
+        ${buyPopText ? `<span class="float-pop buy" data-k="buy-pop">${esc(buyPopText)}</span>` : ''}
+      </div>
 
-// ---------- 页签 ⑤：区域图（纯探索 + 选人选套出征） ----------
+      <div class="row" style="justify-content:space-between;margin:8px 0 6px">
+        <span class="muted">已选出征小队：<b>${squad.length}</b> 人（取消或切换目标不扣任何资源）</span>
+        <div class="row" style="margin:0">
+          ${idle < Math.max(1, squad.length) && prod > 0 ? '<button data-act="pull-worker">从产线抽调 1 人</button>' : ''}
+          ${idle < Math.max(1, squad.length) ? `<button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''}>就地招募（${ECONOMY.recruitFee} 金）</button>` : ''}
+          <button data-act="exp-quick-solo">单人手枪</button>
+          <button data-act="exp-quick-pair">双人手枪+步枪</button>
+          <button data-act="toggle-new-preset" class="${showNewPresetForm ? 'on' : ''}">${showNewPresetForm ? '收起新建' : '＋ 新建方案'}</button>
+        </div>
+      </div>
 
-function fmtCountdown(ms: number): string {
-  const sec = Math.max(0, Math.ceil(ms / 1000));
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+      ${newPresetHtml}
+      <div class="dispatch-preset-list">${presetRows}</div>
+      ${ammoAdviceHtml}
+      ${pvExp.blockReason ? `<div class="warn" data-k="dispatch-block" style="margin-top:8px">${esc(pvExp.blockReason)}</div>` : '<div class="ok" data-k="loadout-status" style="margin-top:8px">配装就绪 · 仅点「最终确认出征」后扣减资源并锁定快照</div>'}
+
+      <div class="dispatch-modal-foot">
+        <button data-act="close-dispatch-modal">取消</button>
+        <button data-act="confirm-dispatch" class="${pvExp.canDispatch ? 'btn-primary' : ''}" ${pvExp.canDispatch ? '' : 'disabled'}>最终确认出征 → ${esc(tile.name)}</button>
+      </div>
+    </div>
+  </div>`;
 }
 
 function regionView(s: GameState): string {
-  const tile = findTile(s.world, selectedTileId) ?? s.world.tiles[0]!;
-  const squad = act.buildSquadFromPresetCounts(s, expeditionPresetCounts);
-  const pvExp = act.previewExpedition(s, tile.id, squad);
-  const idle = idleWorkers(s);
-  const prod = productionWorkers(s);
-  const recBlock = act.recruitBlock(s);
+  const tile = findTile(s.world, selectedTileId) ?? findTile(s.world, MAP_TILE_IDS.tutorialWreck) ?? s.world.tiles[0]!;
+  const anchorById = new Map(SEA_CHART_ANCHORS.map((a) => [a.id, a]));
+  const readiness = act.evaluateMapDispatchReadiness(s);
 
-  const tilesHtml = s.world.tiles
-    .map((t) => {
-      const sel = t.id === tile.id ? 'selected' : '';
-      let sub = '';
-      if (t.kind === 'ark') sub = '大本营';
-      else if (t.kind === 'tutorial_wreck') sub = s.world.tutorialWreckClaimed ? '已领取' : '一次性首探';
-      else if (t.kind === 'resource_point' && t.resourcePoint) {
-        const rp = t.resourcePoint;
-        const yTxt = rp.yieldMoneyPerMin > 0 ? `+${rp.yieldMaterialsPerMin}料+${rp.yieldMoneyPerMin}金` : `+${rp.yieldMaterialsPerMin}料/分`;
-        sub = rp.owner === 'player' ? `已占领 ${yTxt}` : `守军 ${rp.garrisonAlive}/${rp.garrisonMax}`;
-      } else if (t.kind === 'explore_spot' && t.testQuota) {
-        if (s.expedition?.targetTileId === t.id) {
-          sub = `探索中 ${Math.ceil(s.expedition.remainingMs / 1000)}s`;
-        } else {
-          sub = isExploreSpotClosed(t)
-            ? '已关闭'
-            : `配额 ${totalQuotaRemaining(t.testQuota)}/${totalQuotaInitial(t.testQuota)}${s.autoLoopExplore[t.id] ? ' ↻' : ''}`;
-        }
+  const routeLinesHtml = SEA_CHART_ROUTES.map(([fromId, toId, color]) => {
+    const a = anchorById.get(fromId);
+    const b = anchorById.get(toId);
+    if (!a || !b) return '';
+    return `<line x1="${a.xPct}" y1="${a.yPct}" x2="${b.xPct}" y2="${b.yPct}" stroke="${color}" stroke-width="0.65" stroke-dasharray="1.8 1.4" opacity="0.82"/>`;
+  }).join('');
+
+  const markersHtml = SEA_CHART_ANCHORS.map((anchor) => {
+    const t = findTile(s.world, anchor.id);
+    if (!t) return '';
+    const sel = t.id === tile.id ? 'selected' : '';
+    let sub = '';
+    if (t.kind === 'ark') sub = '方舟大本营';
+    else if (t.kind === 'tutorial_wreck') sub = s.world.tutorialWreckClaimed ? '已回收' : '首探安全点';
+    else if (t.kind === 'resource_point' && t.resourcePoint) {
+      const rp = t.resourcePoint;
+      const yTxt = rp.yieldMoneyPerMin > 0 ? `+${rp.yieldMaterialsPerMin}料+${rp.yieldMoneyPerMin}金` : `+${rp.yieldMaterialsPerMin}料/分`;
+      sub = rp.owner === 'player' ? `已占领 ${yTxt}` : `守军 ${rp.garrisonAlive}/${rp.garrisonMax}`;
+    } else if (t.kind === 'explore_spot' && t.testQuota) {
+      if (s.expedition?.targetTileId === t.id) {
+        sub = `在途 ${Math.ceil(s.expedition.remainingMs / 1000)}s`;
       } else {
-        sub = '战术迷雾';
+        sub = isExploreSpotClosed(t)
+          ? '配额已空'
+          : `配额 ${totalQuotaRemaining(t.testQuota)}/${totalQuotaInitial(t.testQuota)}${s.autoLoopExplore[t.id] ? ' ↻' : ''}`;
       }
-      const expPct =
-        s.expedition?.targetTileId === t.id && s.expedition.durationMs > 0
-          ? Math.min(100, Math.round(((s.expedition.durationMs - s.expedition.remainingMs) / s.expedition.durationMs) * 100))
-          : null;
-      const ownedCls = t.resourcePoint?.owner === 'player' ? 'owned' : '';
-      const iconSlot: IconSlot =
-        t.id === MAP_TILE_IDS.lighthouseOutpost
-          ? 'map_lighthouse'
-          : t.id === MAP_TILE_IDS.oilTankerWreck
-            ? 'map_oil_tanker'
-            : t.kind;
-      const badgesHtml =
-        t.kind === 'resource_point' && t.resourcePoint
-          ? `<span class="tile-badges" data-k="tile-badges">
-              <i class="tb-diff">${t.resourcePoint.garrisonMax}守</i>
-              <i class="tb-yield ${t.resourcePoint.yieldMoneyPerMin > 0 ? 'gold' : ''}">${t.resourcePoint.yieldMoneyPerMin > 0 ? '料+金' : '产料'}</i>
-            </span>`
-          : '';
-      return `<button class="map-tile ${t.kind} ${ownedCls} ${sel}${pulseCls(`tile-${t.id}`)}" data-act="select-tile" data-tile="${t.id}">
-        ${badgesHtml}
-        <span class="tile-icon">${renderIcon(iconSlot, t.name, 22)}</span>
-        <span class="tile-name">${esc(t.kind === 'fog' ? '迷雾海域' : t.name)}</span>
-        <span class="tile-sub">${esc(sub)}</span>
-        ${expPct !== null ? `<span class="tile-prog-bar"><i style="width:${expPct}%"></i></span>` : ''}
-      </button>`;
-    })
-    .join('');
+    }
+    const expPct =
+      s.expedition?.targetTileId === t.id && s.expedition.durationMs > 0
+        ? Math.min(100, Math.round(((s.expedition.durationMs - s.expedition.remainingMs) / s.expedition.durationMs) * 100))
+        : null;
+    const isTargetInTransit = s.expedition?.targetTileId === t.id || s.activeBattle?.targetTileId === t.id;
+    const ownedCls = t.resourcePoint?.owner === 'player' ? 'owned' : '';
+    const closedCls = isExploreSpotClosed(t) || (t.kind === 'tutorial_wreck' && s.world.tutorialWreckClaimed) ? 'completed' : '';
+    const iconSlot: IconSlot =
+      t.id === MAP_TILE_IDS.lighthouseOutpost
+        ? 'map_lighthouse'
+        : t.id === MAP_TILE_IDS.oilTankerWreck
+          ? 'map_oil_tanker'
+          : t.kind;
+    const diffBadge =
+      t.kind === 'resource_point' && t.resourcePoint && t.resourcePoint.owner !== 'player'
+        ? `<span class="chart-node-tag">${t.resourcePoint.garrisonAlive}/${t.resourcePoint.garrisonMax}守</span>`
+        : t.resourcePoint?.owner === 'player'
+          ? '<span class="chart-node-tag owned">我方</span>'
+          : isTargetInTransit
+            ? '<span class="chart-node-tag transit">在途</span>'
+            : '';
+
+    return `<button class="chart-node ${t.kind} ${ownedCls} ${closedCls} ${sel}${pulseCls(`tile-${t.id}`)}" data-act="select-tile" data-tile="${t.id}" style="left:${anchor.xPct}%;top:${anchor.yPct}%" aria-pressed="${t.id === tile.id}">
+      <span class="chart-node-pin" aria-hidden="true">${renderIcon(iconSlot, t.name, 22)}</span>
+      <span class="chart-node-label">
+        <b>${esc(t.name)}</b>
+        <small>${esc(sub)}</small>
+      </span>
+      ${diffBadge}
+      ${expPct !== null ? `<span class="tile-prog-bar"><i style="width:${expPct}%"></i></span>` : ''}
+    </button>`;
+  }).join('');
 
   let intelDetail = '';
+  let canOpenDispatch = false;
+  let dispatchDisabledReason = '';
   if (tile.kind === 'ark') {
-    intelDetail = '<p class="muted">方舟大本营：经营与出航起点，不可被攻占。</p>';
+    intelDetail = '<p class="muted">方舟大本营：经营与出航起点，不可被攻占。点击海图上的其他地标查看详情并发起出征。</p>';
   } else if (tile.kind === 'tutorial_wreck') {
+    canOpenDispatch = true;
     intelDetail = `
       <p><b>近海漂浮残骸</b>（首探安全点 · 无战斗、不扣配额）· <span data-k="wreck-claimed" class="${s.world.tutorialWreckClaimed ? 'muted' : 'ok'}">${s.world.tutorialWreckClaimed ? '已领取' : '未领取'}</span></p>
       <p class="muted">首探奖励：整备台图纸×1、设备零件×3、损坏武器×2（含待修 AK-47）、子弹原料×3。</p>`;
@@ -1981,6 +2084,7 @@ function regionView(s: GameState): string {
         : null;
     const regenRemMs = rp.garrisonAlive < rp.garrisonMax ? BATTLE.garrisonRegenIntervalMs - rp.garrisonRegenMs : 0;
     const yieldStr = rp.yieldMoneyPerMin > 0 ? `+${rp.yieldMaterialsPerMin} 料 +${rp.yieldMoneyPerMin} 金/分` : `+${rp.yieldMaterialsPerMin} 料/分`;
+    canOpenDispatch = rp.owner === 'neutral';
     intelDetail = `
       <p><b>状态：</b><span data-k="yard-owner" class="${rp.owner === 'player' ? 'ok' : ''}">${rp.owner === 'player' ? `我方已占领（${yieldStr}）` : `中立 · 2.5D 占领战（占领产出 ${yieldStr}）`}</span>${nextSec !== null ? ` · 下次入仓 ${nextSec}s` : ''}</p>
       ${
@@ -2002,6 +2106,8 @@ function regionView(s: GameState): string {
     const q = tile.testQuota;
     const rem = totalQuotaRemaining(q);
     const closed = isExploreSpotClosed(tile);
+    canOpenDispatch = !closed;
+    if (closed) dispatchDisabledReason = '该探索点配额已耗尽并关闭';
     const rows = (Object.keys(q.remaining) as Array<keyof typeof q.remaining>)
       .map((g) => `<tr><td>${LOOT_GRADE_NAMES[g]}</td><td data-k="quota-${g}">${q.remaining[g]} / ${q.initial[g]}</td></tr>`)
       .join('');
@@ -2051,105 +2157,37 @@ function regionView(s: GameState): string {
         </div>
       </section>`;
   } else if (tile.kind !== 'ark' && tile.kind !== 'fog') {
-    const presetRows = s.loadoutPresets
-      .map((p) => {
-        const cnt = expeditionPresetCounts[p.id] ?? 0;
-        const info = act.evaluatePresetStock(s, p);
-        const addCheck = act.evaluateDispatchAddShortage(s, expeditionPresetCounts, p.id);
-        const ammoBuyPrice = RECIPES[info.ammoRecipe].buyBatchPrice;
-        const fixBtns: string[] = [];
-        for (const sh of addCheck.shortages) {
-          if (sh.kind === 'worker') {
-            if (prod > 0) fixBtns.push(`<button data-act="pull-worker" style="font-size:11px">产线抽调 1 人</button>`);
-            fixBtns.push(`<button data-act="recruit" style="font-size:11px" ${recBlock ? 'disabled' : ''}>招募 1 人（${ECONOMY.recruitFee}金）</button>`);
-          } else if (sh.kind === 'pistol') {
-            fixBtns.push(`<button data-act="quick-buy-pistol" style="font-size:11px" ${s.money < ECONOMY.sparePistolPrice ? 'disabled' : ''}>买手枪（${ECONOMY.sparePistolPrice}金）</button>`);
-          } else if (sh.kind === 'ak47') {
-            fixBtns.push(`<button data-act="go-workbench" style="font-size:11px">去整备台修枪</button>`);
-          } else if (sh.kind === 'pistol1' || sh.kind === 'rifle1') {
-            fixBtns.push(`<button data-act="quick-buy-ammo" data-recipe="${sh.kind}" style="font-size:11px" ${s.money < ammoBuyPrice ? 'disabled' : ''}>买12发弹（${ammoBuyPrice}金）</button>`);
-          }
-        }
-        return `<div class="preset-pick-block" data-pick-block="${esc(p.id)}">
-          <div class="preset-pick-row">
-            <div>
-              <b>${renderIcon(p.weapon === 'ak47' ? 'ak47' : 'pistol', p.name, 16)} ${esc(p.name)}</b>
-              <span class="muted">（${WEAPONS[p.weapon].name}+${p.ammo}发 · 装备够 ${info.maxSets} 人）</span>
-            </div>
-            <div class="row" style="margin:0">
-              <button data-act="exp-preset-delta" data-pid="${esc(p.id)}" data-d="-1" ${cnt <= 0 ? 'disabled' : ''}>−</button>
-              <b data-k="pick-${esc(p.id)}">${cnt}</b> 人
-              <button data-act="exp-preset-delta" data-pid="${esc(p.id)}" data-d="1" ${!addCheck.canAdd ? 'disabled' : ''}>＋</button>
-            </div>
-          </div>
-          ${
-            !addCheck.canAdd
-              ? `<div class="pick-shortage-line" data-k="pick-hint-${esc(p.id)}">
-                  <span class="warn">${esc(addCheck.reasonText)}</span>
-                  ${fixBtns.length ? `<span class="row" style="margin:0">${fixBtns.join('')}</span>` : ''}
-                </div>`
-              : ''
-          }
-        </div>`;
-      })
-      .join('');
-
     dispatchCard = `
       <section class="panel" data-panel="dispatch-card">
-        <div class="row" style="justify-content:space-between">
-          <h3>极简出征 · ${esc(tile.name)}</h3>
-          ${buyPopText ? `<span class="float-pop buy" data-k="buy-pop">${esc(buyPopText)}</span>` : ''}
+        <h3>出征行动 · ${esc(tile.name)}</h3>
+        <div class="${readiness.ready ? 'ok' : 'warn'}" data-k="region-readiness" style="font-size:13px;margin-bottom:8px">
+          ${esc(readiness.summary)}
         </div>
-        <div class="row" style="justify-content:space-between; margin-bottom:6px">
-          <span class="muted">待命雇佣工 <b>${idle}</b> 人 · 已选 <b>${squad.length}</b> 人</span>
-          <div class="row" style="margin:0">
-            ${idle < Math.max(1, squad.length) && prod > 0 ? '<button data-act="pull-worker">从产线抽调 1 人</button>' : ''}
-            ${idle < Math.max(1, squad.length) ? `<button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''}>就地招募（${ECONOMY.recruitFee} 金）</button>` : ''}
-            <button data-act="exp-quick-solo">单人手枪</button>
-            <button data-act="exp-quick-pair">双人手枪+步枪</button>
-          </div>
-        </div>
-        ${presetRows}
-        ${(() => {
-          if (tile.kind !== 'resource_point' || !tile.resourcePoint || tile.resourcePoint.owner !== 'neutral') return '';
-          const recMags = Math.max(2, Math.ceil(tile.resourcePoint.garrisonAlive / 2));
-          const recRounds = recMags * MAG_ROUNDS;
-          const underArmed = squad.some((u) => u.ammo < recRounds);
-          if (squad.length > 0 && underArmed) {
-            return `<div class="ammo-advice warn" data-k="dispatch-ammo-advice">
-              <span>⚠ 建议携弹：当前守军 ${tile.resourcePoint.garrisonAlive} 只，建议单人 ≥ <b>${recMags} 夹（${recRounds} 发）</b>，避免战中空枪</span>
-              <button data-tab="loadout" class="btn-subtle">去备战加弹夹</button>
-            </div>`;
-          }
-          return `<div class="muted" data-k="dispatch-ammo-advice" style="margin-top:6px;font-size:12px">建议携弹：守军 ${tile.resourcePoint.garrisonAlive} 只，单人 ≥ ${recMags} 夹（${recRounds} 发）${squad.length > 0 ? ' · 已满足' : ''}</div>`;
-        })()}
-        ${pvExp.blockReason ? `<div class="warn" data-k="dispatch-block" style="margin-top:6px">${esc(pvExp.blockReason)}</div>` : '<div class="ok" data-k="loadout-status" style="margin-top:6px">配装就绪 · 出发后快照锁定</div>'}
-        <div class="row" style="margin-top:10px">
-          <button data-act="dispatch" class="${pvExp.canDispatch ? 'btn-primary' : ''}" ${pvExp.canDispatch ? '' : 'disabled'}>立即出征 → ${esc(tile.name)}</button>
+        ${dispatchDisabledReason ? `<div class="warn" style="font-size:12.5px;margin-bottom:8px">${esc(dispatchDisabledReason)}</div>` : ''}
+        <div class="row" style="margin:0;justify-content:space-between">
+          <span class="muted" style="font-size:12px">点击「出征」打开目标专属整备弹窗配置人员与弹药</span>
+          <button data-act="open-dispatch-modal" data-tile="${esc(tile.id)}" class="${canOpenDispatch ? 'btn-primary' : ''}" ${canOpenDispatch ? '' : 'disabled'}>出征 → ${esc(tile.name)}</button>
         </div>
       </section>`;
   }
 
   return `
     <div class="region-layout">
-      <section class="panel">
-        <h3>${renderIcon('ark', '海岸战术海图', 22)} 海岸战术海图（5×5）</h3>
-        <div class="coastal-map-wrap" data-scene="coastal-chart" style="background-image:url('${SCENE_BGS.coastalChart}')">
-          <svg class="route-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <line x1="30" y1="50" x2="50" y2="50" stroke="#d9a441" stroke-width="0.9" stroke-dasharray="2.5 2" opacity="0.85"/>
-            <line x1="50" y1="50" x2="70" y2="50" stroke="#7fb069" stroke-width="0.9" stroke-dasharray="2.5 2" opacity="0.85"/>
-            <line x1="50" y1="50" x2="50" y2="30" stroke="#7ea6d9" stroke-width="0.8" stroke-dasharray="2 2" opacity="0.75"/>
-            <line x1="70" y1="50" x2="70" y2="70" stroke="#86b3d1" stroke-width="0.8" stroke-dasharray="2 2" opacity="0.75"/>
-            <line x1="70" y1="50" x2="90" y2="30" stroke="#f6c16a" stroke-width="0.85" stroke-dasharray="2.5 2" opacity="0.8"/>
-            <line x1="70" y1="50" x2="90" y2="70" stroke="#e07a5f" stroke-width="0.85" stroke-dasharray="2.5 2" opacity="0.8"/>
-          </svg>
-          <div class="map-grid" data-k="map-grid">${tilesHtml}</div>
+      <section class="panel region-chart-panel">
+        <div class="row" style="justify-content:space-between;margin:0 0 8px">
+          <h3 style="margin:0">${renderIcon('ark', '近海实景海图', 22)} 近海实景海图</h3>
+          <span class="muted" style="font-size:12px">点击地标查看情报 → 点「出征」打开专属整备弹窗</span>
         </div>
-        <div class="muted" style="margin-top:8px">点击任意节点查看情报与极简出征，绝不误开战。</div>
+        <div class="coastal-chart-stage" data-scene="coastal-chart" data-k="sea-chart" style="background-image:url('${SCENE_BGS.coastalChart}')">
+          <svg class="route-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            ${routeLinesHtml}
+          </svg>
+          <div class="chart-markers" data-k="map-grid">${markersHtml}</div>
+        </div>
       </section>
       <div>
         <section class="panel" data-panel="tile-intel">
-          <h3>${renderIcon(tile.kind, tile.name, 22)} ${esc(tile.kind === 'fog' ? '迷雾海域' : tile.name)}（${tile.x}, ${tile.y}）</h3>
+          <h3>${renderIcon(tile.kind, tile.name, 22)} ${esc(tile.name)}</h3>
           ${intelDetail}
         </section>
         ${dispatchCard}
@@ -2220,59 +2258,53 @@ function footer(): string {
     </footer>`;
 }
 
-function fmtDurationCompact(ms: number): string {
-  const totalMin = Math.round(ms / 60_000);
-  if (totalMin >= 60) {
-    const h = Math.floor(totalMin / 60);
-    const m = totalMin % 60;
-    return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
+function fmtOfflineDuration(ms: number): string {
+  const safeMs = Math.max(0, ms);
+  if (safeMs >= 3_600_000) {
+    return `${(safeMs / 3_600_000).toFixed(1)} 小时`;
   }
-  return `${(ms / 60_000).toFixed(1)} 分钟`;
+  if (safeMs >= 60_000) {
+    const mins = safeMs / 60_000;
+    return mins >= 10 ? `${Math.round(mins)} 分钟` : `${mins.toFixed(1)} 分钟`;
+  }
+  return `${Math.max(1, Math.round(safeMs / 1000))} 秒`;
 }
 
 function offlineView(r: Report): string {
-  const min = (r.elapsedMs / 60_000).toFixed(1);
-  const rawHrs = (r.rawGapMs / 3_600_000).toFixed(1);
+  const durationText = r.cappedByOfflineLimit
+    ? `实际离开 ${fmtOfflineDuration(r.rawGapMs)}，已按 8 小时上限结算`
+    : `实际离开 ${fmtOfflineDuration(r.rawGapMs)}`;
+
   if (r.offlineFrozenForLoss) {
     const frozenReasonHtml =
       r.stopReasons.length > 0
         ? `<div class="off-alerts" data-k="offline-frozen-reason">停工 / 锁定原因：${esc(r.stopReasons.join('；'))}</div>`
         : '';
-    const frozenCapHtml = r.cappedByOfflineLimit
-      ? `<div class="off-alerts" data-k="offline-frozen-cap">实际离开 ${rawHrs} 小时，已超出 8 小时离线结算上限（本档因防亏保护锁定为 0 收益 / 0 扣薪）。</div>`
-      : '';
     return `<div class="modal"><div data-k="offline-bill" class="off-modal">
       <h3>离线结算已锁定（防亏保护）</h3>
+      <div class="off-duration-line" data-k="off-duration">${esc(durationText)}</div>
       <div class="hint" data-k="offline-frozen-msg">本次离线期间预计净亏损或无法覆盖支出，已自动触发防亏保护（0 收益、0 扣薪）。</div>
       ${frozenReasonHtml}
-      ${frozenCapHtml}
       <div class="hint" data-k="offline-unlock-tip" style="font-size:12.5px">解除建议：开启加工台「自动卖弹」使预计净收益为正，或遣散暂不需要的雇佣工降低薪资，即可恢复离线结算。</div>
-      <table>
-        <tr><td>实际离开时长</td><td class="num">${fmtDurationCompact(r.rawGapMs)}${r.cappedByOfflineLimit ? '（超 8 小时上限）' : ''}</td></tr>
-        <tr><td>离线收益 / 扣薪</td><td class="num">+0 金 / 0 金</td></tr>
-      </table>
-      <div class="row" style="margin-top:12px"><button data-act="close-offline" class="btn-primary">确认并继续经营</button></div>
+      <div class="off-two-cards" data-k="off-two-cards">
+        <div class="off-card income" data-k="off-income-card">
+          <div class="off-card-head"><span>金币收入</span><b class="ok" data-k="off-income">+0 金</b></div>
+          <div class="off-card-empty">防亏锁定，未结算收益</div>
+        </div>
+        <div class="off-card expense" data-k="off-expense-card">
+          <div class="off-card-head"><span>金币支出</span><b class="muted" data-k="off-expense">0 金</b></div>
+          <div class="off-card-empty">防亏锁定，未扣除工资与采购</div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px;justify-content:flex-end"><button data-act="close-offline" class="btn-primary">确认并继续经营</button></div>
     </div></div>`;
   }
 
   const netGold = r.endMoney - r.startMoney;
   const totalIncome = r.autoSoldIncome + r.contractIncome + r.resourceMoneyGained + r.taskRewardIncome;
   const totalExpense = r.autoSpentMoney + r.wagesPaid;
-  const pistolDelta = r.endAmmo.pistol1 - r.startAmmo.pistol1;
-  const rifleDelta = r.endAmmo.rifle1 - r.startAmmo.rifle1;
 
-  const ammoSummaryParts: string[] = [];
-  if (pistolDelta !== 0 || r.ammoProduced.pistol1 > 0 || r.autoSoldRounds.pistol1 > 0) {
-    ammoSummaryParts.push(`手枪弹 ${fmtSigned(pistolDelta)} 发`);
-  }
-  if (rifleDelta !== 0 || r.ammoProduced.rifle1 > 0 || r.autoSoldRounds.rifle1 > 0) {
-    ammoSummaryParts.push(`步枪弹 ${fmtSigned(rifleDelta)} 发`);
-  }
-  const ammoHeroText = ammoSummaryParts.length > 0 ? ammoSummaryParts.join(' · ') : '无变动';
-
-  // 高亮异常提醒（8小时上限 / 欠薪 / 遣散 / 停工）
   const alerts: string[] = [];
-  if (r.cappedByOfflineLimit) alerts.push(`实际离开 ${rawHrs} 小时，已按 8 小时上限截断结算`);
   if (r.debtAdded > 0) alerts.push(`新增欠薪 ${fmtNum(r.debtAdded)} 金`);
   if (r.dismissedIdle + r.dismissedProduction > 0) {
     alerts.push(`因欠薪遣散：待命 ${r.dismissedIdle} 人、制造 ${r.dismissedProduction} 人`);
@@ -2280,7 +2312,7 @@ function offlineView(r: Report): string {
   if (r.stopReasons.length > 0) alerts.push(`停工原因：${r.stopReasons.join('；')}`);
 
   const incomeRows: Array<{ label: string; val: number; sub?: string }> = [
-    { label: '自动卖弹收入', val: r.autoSoldIncome, sub: r.autoSoldIncome > 0 ? `共 ${fmtNum(r.autoSoldBatches.pistol1 + r.autoSoldBatches.rifle1)} 批` : undefined },
+    { label: '自动卖弹收入', val: r.autoSoldIncome, sub: r.autoSoldIncome > 0 ? `${fmtNum(r.autoSoldBatches.pistol1 + r.autoSoldBatches.rifle1)} 批` : undefined },
     { label: '核心技师代加工', val: r.contractIncome, sub: r.contractsCompleted > 0 ? `${fmtNum(r.contractsCompleted)} 单` : undefined },
     { label: '资源点金币产出', val: r.resourceMoneyGained },
     { label: '启动任务奖励', val: r.taskRewardIncome },
@@ -2310,23 +2342,47 @@ function offlineView(r: Report): string {
 
   return `<div class="modal"><div data-k="offline-bill" class="off-modal">
     <h3>离线账单 · 离开期间结算</h3>
+    <div class="off-duration-line" data-k="off-duration">${esc(durationText)}</div>
 
-    <div class="off-hero">
-      <div class="off-hero-card">
-        <span class="label">有效离线时长</span>
-        <b class="val" data-k="off-min">${fmtDurationCompact(r.elapsedMs)}</b>
-        <small class="muted">${min} 分钟${r.cappedByOfflineLimit ? '（已达 8h 上限）' : ''}</small>
+    <div class="off-two-cards" data-k="off-two-cards">
+      <div class="off-card income" data-k="off-income-card">
+        <div class="off-card-head">
+          <span>金币收入</span>
+          <b class="ok" data-k="off-income">+${fmtNum(totalIncome)} 金</b>
+        </div>
+        ${
+          activeIncomeRows.length > 0
+            ? `<ul class="off-card-list">${activeIncomeRows
+                .map(
+                  (x) =>
+                    `<li><span>${x.label}${x.sub ? ` <small class="muted">(${x.sub})</small>` : ''}</span><b class="ok">+${fmtNum(x.val)} 金</b></li>`,
+                )
+                .join('')}</ul>`
+            : '<div class="off-card-empty">本期无金币收入</div>'
+        }
       </div>
-      <div class="off-hero-card">
-        <span class="label">金币净变化</span>
-        <b class="val ${netGold > 0 ? 'ok' : netGold < 0 ? 'warn' : ''}" data-k="off-net-gold">${fmtSigned(netGold)} 金</b>
-        <small class="muted">${fmtNum(r.startMoney)} → ${fmtNum(r.endMoney)} 金</small>
+
+      <div class="off-card expense" data-k="off-expense-card">
+        <div class="off-card-head">
+          <span>金币支出</span>
+          <b class="warn" data-k="off-expense">−${fmtNum(totalExpense)} 金</b>
+        </div>
+        ${
+          activeExpenseRows.length > 0
+            ? `<ul class="off-card-list">${activeExpenseRows
+                .map(
+                  (x) =>
+                    `<li><span>${x.label}${x.sub ? ` <small class="muted">(${x.sub})</small>` : ''}</span><b class="warn">−${fmtNum(x.val)} 金</b></li>`,
+                )
+                .join('')}</ul>`
+            : '<div class="off-card-empty">本期无金币支出</div>'
+        }
       </div>
-      <div class="off-hero-card">
-        <span class="label">弹药净库存变化</span>
-        <b class="val" data-k="off-ammo-net">${esc(ammoHeroText)}</b>
-        <small class="muted">完工 ${fmtNum(r.batchesCompleted)} 批</small>
-      </div>
+    </div>
+
+    <div class="off-balance-line" data-k="off-net-gold">
+      <span>余额变动：${fmtNum(r.startMoney)} → ${fmtNum(r.endMoney)} 金</span>
+      <b class="${netGold > 0 ? 'ok' : netGold < 0 ? 'warn' : ''}">${fmtSigned(netGold)} 金</b>
     </div>
 
     ${
@@ -2335,41 +2391,12 @@ function offlineView(r: Report): string {
         : ''
     }
 
-    <div class="off-ledger-grid">
-      <div class="off-group">
-        <div class="off-group-head"><b>收入项</b><b class="ok" data-k="off-income">+${fmtNum(totalIncome)} 金</b></div>
-        ${
-          activeIncomeRows.length > 0
-            ? `<table>${activeIncomeRows
-                .map(
-                  (x) =>
-                    `<tr><td>${x.label}${x.sub ? ` <span class="muted">(${x.sub})</span>` : ''}</td><td class="num ok">+${fmtNum(x.val)} 金</td></tr>`,
-                )
-                .join('')}</table>`
-            : '<div class="muted" style="font-size:12px;padding:4px 0">本期无金币收入</div>'
-        }
-      </div>
-      <div class="off-group">
-        <div class="off-group-head"><b>支出项</b><b class="warn" data-k="off-expense">−${fmtNum(totalExpense)} 金</b></div>
-        ${
-          activeExpenseRows.length > 0
-            ? `<table>${activeExpenseRows
-                .map(
-                  (x) =>
-                    `<tr><td>${x.label}${x.sub ? ` <span class="muted">(${x.sub})</span>` : ''}</td><td class="num warn">−${fmtNum(x.val)} 金</td></tr>`,
-                )
-                .join('')}</table>`
-            : '<div class="muted" style="font-size:12px;padding:4px 0">本期无金币支出</div>'
-        }
-      </div>
-    </div>
-
     ${
       ammoRows.length > 0
         ? `<div class="off-sec">
-            <div class="muted" style="font-size:12px;margin-bottom:4px">分弹种产销明细</div>
+            <div class="muted" style="font-size:12px;margin-bottom:4px">分弹种产销明细（共完工 ${fmtNum(r.batchesCompleted)} 批；自动直售不计入库）</div>
             <table>
-              <tr><th>弹种</th><th class="num">产出</th><th class="num">自动售出</th><th class="num">净入库</th></tr>
+              <tr><th>弹种</th><th class="num">产出</th><th class="num">自动直售</th><th class="num">净入库</th></tr>
               ${ammoRows.join('')}
             </table>
           </div>`
@@ -2377,10 +2404,10 @@ function offlineView(r: Report): string {
     }
 
     ${
-      r.resourceMaterialsGained > 0
+      r.resourceMaterialsGained > 0 || r.resourceMoneyGained > 0
         ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin-bottom:8px;font-size:12.5px">
-            <span>资源点产出原料</span>
-            <b class="ok">+${fmtNum(r.resourceMaterialsGained)} 份</b>
+            <span>资源点周期产出</span>
+            <b class="ok">${r.resourceMaterialsGained > 0 ? `原料 +${fmtNum(r.resourceMaterialsGained)} 份` : ''}${r.resourceMaterialsGained > 0 && r.resourceMoneyGained > 0 ? ' · ' : ''}${r.resourceMoneyGained > 0 ? `金币 +${fmtNum(r.resourceMoneyGained)} 金` : ''}</b>
           </div>`
         : ''
     }
@@ -2394,7 +2421,7 @@ function offlineView(r: Report): string {
         <tr><td>遣散人数</td><td class="num">待命 ${r.dismissedIdle} 人 · 制造 ${r.dismissedProduction} 人</td></tr>
         <tr><td>停工原因</td><td class="num">${r.stopReasons.length ? esc(r.stopReasons.join('；')) : '无停工'}</td></tr>
       </table>
-      <p class="muted" style="font-size:11.5px;margin:6px 0 0">结算规则：离线上限 8 小时，同刻先收后付；未售弹药入库保存不折现金币。</p>
+      <p class="muted" style="font-size:11.5px;margin:6px 0 0">结算规则：离线上限 8 小时，同刻先收后付；自动直售批次不入库，未售弹药入库保存不折现金币。</p>
       ${filteredEvents.length ? `<p class="muted" style="font-size:11.5px;margin:6px 0 0">${filteredEvents.map(esc).join('<br>')}</p>` : ''}
     </details>
 
@@ -2405,7 +2432,18 @@ function offlineView(r: Report): string {
 // ---------- 事件 ----------
 
 app.addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest('button');
+  const target = e.target as HTMLElement;
+  if (ammoBreakdownOpen && !target.closest('[data-k="ammo-dropdown-wrap"]')) {
+    ammoBreakdownOpen = false;
+    render();
+  }
+  if (dispatchModalTileId && target.dataset.k === 'dispatch-prep-backdrop') {
+    dispatchModalTileId = null;
+    expeditionPresetCounts = {};
+    render();
+    return;
+  }
+  const b = target.closest('button');
   if (b && !b.disabled) onClick(b);
 });
 app.addEventListener('input', (e) => {
@@ -2436,18 +2474,12 @@ app.addEventListener('change', (e) => {
   } else if (t.dataset.autoSell && state) {
     const lid = t.dataset.autoSell;
     run((s) => act.setLineAutomation(s, lid, { autoSellAmmo: (t as HTMLInputElement).checked }));
-  } else if (t.dataset.autoKeep && state) {
-    const lid = t.dataset.autoKeep;
-    run((s) => act.setLineAutomation(s, lid, { autoSellKeepRounds: Number(t.value) }));
   } else if (t.dataset.pressAutoBuy && state) {
     const pid = t.dataset.pressAutoBuy;
     run((s) => act.setPressAutomation(s, pid, { autoBuyMaterials: (t as HTMLInputElement).checked }));
   } else if (t.dataset.pressAutoSell && state) {
     const pid = t.dataset.pressAutoSell;
     run((s) => act.setPressAutomation(s, pid, { autoSellAmmo: (t as HTMLInputElement).checked }));
-  } else if (t.dataset.pressAutoKeep && state) {
-    const pid = t.dataset.pressAutoKeep;
-    run((s) => act.setPressAutomation(s, pid, { autoSellKeepRounds: Number(t.value) }));
   } else if ((t.dataset.topContract || t.dataset.wsContract) && state) {
     run((s) => act.toggleCaptainContract(s, (t as HTMLInputElement).checked));
   } else if (t.dataset.autoLoop && state) {
@@ -2473,6 +2505,19 @@ app.addEventListener('pointerout', (e) => {
   if (pr) pr.innerHTML = '';
 });
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (dispatchModalTileId) {
+      dispatchModalTileId = null;
+      expeditionPresetCounts = {};
+      render();
+      return;
+    }
+    if (ammoBreakdownOpen) {
+      ammoBreakdownOpen = false;
+      render();
+      return;
+    }
+  }
   if (!state || !isInProductionBay() || state.activeBattle) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const tag = (e.target as HTMLElement | null)?.tagName;
@@ -2851,8 +2896,7 @@ function onClick(b: HTMLButtonElement): void {
         let count = 0;
         for (const [cid, cell] of Object.entries(s.workshop.layout)) {
           if (cell.type !== 'press') continue;
-          const keep = Math.max(24, Math.floor(cell.autoSellKeepRounds ?? 24));
-          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true, autoSellKeepRounds: keep });
+          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true });
           count++;
         }
         if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };
@@ -3048,7 +3092,7 @@ function onClick(b: HTMLButtonElement): void {
       return run((s) => {
         const r = act.repairTutorialRifle(s);
         if (r.ok) {
-          showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「备战」武装小队即可攻占沿岸回收场！');
+          showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「区域图」点选沿岸回收场并配装出征！');
         }
         return r;
       }, '已修好教学 AK-47！教学保护解除，余料可正常交易');
@@ -3139,6 +3183,8 @@ function onClick(b: HTMLButtonElement): void {
       render();
       return;
     case 'go-workbench':
+      dispatchModalTileId = null;
+      expeditionPresetCounts = {};
       tab = 'workshop';
       workshopSub = 'workbench';
       render();
@@ -3168,7 +3214,7 @@ function onClick(b: HTMLButtonElement): void {
       } else if (tgt === 'market') {
         tab = 'market';
       } else if (tgt === 'loadout') {
-        tab = 'loadout';
+        tab = 'region';
       } else if (tgt === 'region-wreck') {
         tab = 'region';
         selectedTileId = MAP_TILE_IDS.tutorialWreck;
@@ -3215,8 +3261,37 @@ function onClick(b: HTMLButtonElement): void {
         }
         return r;
       }, '已保存新的装备配套方案');
+    case 'toggle-ammo-breakdown':
+      ammoBreakdownOpen = !ammoBreakdownOpen;
+      render();
+      return;
+    case 'close-ammo-breakdown':
+      ammoBreakdownOpen = false;
+      render();
+      return;
     case 'select-tile':
       selectedTileId = d.tile ?? MAP_TILE_IDS.tutorialWreck;
+      if (dispatchModalTileId && dispatchModalTileId !== selectedTileId) {
+        dispatchModalTileId = null;
+        expeditionPresetCounts = {};
+      }
+      render();
+      return;
+    case 'open-dispatch-modal': {
+      const targetId = d.tile ?? selectedTileId;
+      selectedTileId = targetId;
+      dispatchModalTileId = targetId;
+      showNewPresetForm = false;
+      if (state) {
+        expeditionPresetCounts = initModalPresetCounts(state, targetId);
+      }
+      render();
+      return;
+    }
+    case 'close-dispatch-modal':
+      dispatchModalTileId = null;
+      expeditionPresetCounts = {};
+      showNewPresetForm = false;
       render();
       return;
     case 'exp-preset-delta': {
@@ -3236,10 +3311,18 @@ function onClick(b: HTMLButtonElement): void {
       expeditionPresetCounts = { 'preset-pistol': 1, 'preset-rifle': 1 };
       render();
       return;
+    case 'confirm-dispatch':
     case 'dispatch':
       return run((s) => {
+        const targetId = dispatchModalTileId ?? selectedTileId;
         const squad = act.buildSquadFromPresetCounts(s, expeditionPresetCounts);
-        return act.dispatchExpedition(s, selectedTileId, squad);
+        const r = act.dispatchExpedition(s, targetId, squad);
+        if (r.ok) {
+          dispatchModalTileId = null;
+          expeditionPresetCounts = {};
+          showNewPresetForm = false;
+        }
+        return r;
       }, '已确认出征，快照已锁定');
     case 'exp-reinforce':
       return run(act.reinforceExpedition);
