@@ -1,6 +1,6 @@
 import { ECONOMY, PROFICIENCY_TIERS, RECIPES, type ProficiencyTier, type RecipeId } from './config.ts';
 import type { GameState, Line } from './state.ts';
-import { sellAmmoBatches } from './market.ts';
+import { sellDirectAmmoBatch } from './market.ts';
 import type { Report } from './report.ts';
 
 export function tierOf(batches: number): ProficiencyTier {
@@ -145,21 +145,17 @@ export function resolveLine(s: GameState, line: Line, report: Report): void {
     const need = RECIPES[b.recipe].stageMs[i]! * 100;
     if (b.progress < need) continue;
     if (i === 4) {
-      completeBatch(s, b.recipe, report);
+      const directSell = Boolean(line.autoSellAmmo);
+      completeBatch(s, b.recipe, report, directSell);
       st[4] = null;
-      // RC3：自动卖弹（超出保留数量的成品按当前自然日阶梯价卖出）
-      if (line.autoSellAmmo) {
-        const keep = Math.max(0, Math.floor(line.autoSellKeepRounds ?? 24));
-        const excess = s.ammo[b.recipe] - keep;
-        const batchesToSell = Math.floor(excess / RECIPES[b.recipe].roundsPerBatch);
-        if (batchesToSell > 0) {
-          const sold = sellAmmoBatches(s, b.recipe, batchesToSell);
-          if (sold.ok) {
-            report.income += sold.revenue;
-            report.autoSoldBatches[b.recipe] += sold.batchesSold;
-            report.autoSoldRounds[b.recipe] += sold.batchesSold * RECIPES[b.recipe].roundsPerBatch;
-            report.autoSoldIncome += sold.revenue;
-          }
+      // #22：自动卖弹仅直售本批新产弹药（不入仓、不动既有库存）
+      if (directSell) {
+        const sold = sellDirectAmmoBatch(s, b.recipe, 1, s.lastRealMs);
+        if (sold.ok) {
+          report.income += sold.revenue;
+          report.autoSoldBatches[b.recipe] += sold.batchesSold;
+          report.autoSoldRounds[b.recipe] += sold.batchesSold * RECIPES[b.recipe].roundsPerBatch;
+          report.autoSoldIncome += sold.revenue;
         }
       }
     } else if (!st[i + 1]) {
@@ -173,9 +169,9 @@ export function resolveLine(s: GameState, line: Line, report: Report): void {
   }
 }
 
-function completeBatch(s: GameState, recipe: RecipeId, report: Report): void {
+function completeBatch(s: GameState, recipe: RecipeId, report: Report, directSell = false): void {
   const r = RECIPES[recipe];
-  s.ammo[recipe] += r.roundsPerBatch;
+  if (!directSell) s.ammo[recipe] += r.roundsPerBatch;
   s.proficiency[recipe] += 1;
   report.ammoProduced[recipe] += r.roundsPerBatch;
   report.batchesCompleted += 1;
