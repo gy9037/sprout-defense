@@ -623,7 +623,9 @@ export function v17ProductionView(
     wf.supplyStatus === 'blocked'
       ? `堵料受阻${wf.blockedPressIds.length ? `(${wf.blockedPressIds.join('、')})` : ''}`
       : wf.supplyStatus === 'finite_stock'
-        ? '仅靠库存短期维持'
+        ? (wf.shortTermNetGoldPerMin !== null
+            ? `库存期 ${fmtNet(wf.shortTermNetGoldPerMin)} → 长期 ${fmtNet(topCash)}${wf.freeGoldPerMin > 0 ? `（含据点 ${fmtNet(r1(wf.netGoldPerMin + wf.freeGoldPerMin))}）` : ''}`
+            : '仅靠库存短期维持')
         : wf.supplyStatus === 'no_supply'
           ? '缺料停产'
           : wf.supplyStatus === 'low_cash'
@@ -963,11 +965,13 @@ export function v17OpsFooterView(
           <p><span>近 ${Math.max(1, Math.round(recentCash.windowMs / 1000))} 秒现金净流</span><b class="${recentCashCls}">${fmtNet(recentCash.net)} 金（入 +${fmtNum(recentCash.income)} / 买料 −${fmtNum(recentCash.autoBuy)} / 薪 −${fmtNum(recentCash.wages)}）</b></p>
           <p><span>稳态预计现金流（金/分）</span><b class="${wsCashCls}" data-k="drawer-cash-net">${fmtNet(wsCashNet)} 金/分（卖弹 +${wsSellIn} / 买料 −${wsBuyOut} / 工资 −${wsWagesOut}）</b></p>
           <p><span>稳态入库货值（金/分）</span><b class="${wsStockCls}" data-k="drawer-stock-val">${wsStockVal > 0 ? `+${wsStockVal}` : '0'} 金/分（耗料 ${wsMatPerMin} 份/分 · 未售不计现金）</b></p>
-          <p><span>供料与可持续状态</span><b class="${!wf.isReliableSteadyState || wf.supplyStatus !== 'sustainable' ? 'warn' : 'ok'}" data-k="drawer-supply-note">${esc(
+          <p><span>供料与可持续状态</span><b class="${!wf.isReliableSteadyState || wf.supplyStatus !== 'sustainable' || (offlineHint.workshopStopReason && wsCashNet < 0) ? 'warn' : 'ok'}" data-k="drawer-supply-note">${esc(
             wf.supplyNote ??
-              (wf.freeMaterialsPerMin > 0
-                ? `可持续供料正常（含据点免费 +${wf.freeMaterialsPerMin} 份/分）`
-                : '可持续供料正常（自动买料维持稳态）'),
+              (offlineHint.workshopStopReason && wsCashNet < 0
+                ? offlineHint.workshopStopReason.replace(/^工坊：/, '')
+                : wf.freeMaterialsPerMin > 0
+                  ? `可持续供料正常（含据点免费 +${wf.freeMaterialsPerMin} 份/分）`
+                  : '可持续供料正常（自动买料维持稳态）'),
           )}</b></p>
           <p class="muted" style="font-size:11.5px;margin-top:4px">口径说明：稳态按真实分流与可持续供料 1 分钟折算，工资全局仅扣一次；首分钟因流水线预热填满与整批离散结算，实测批数与现金流通常略低于稳态预估。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
