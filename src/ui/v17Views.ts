@@ -620,17 +620,19 @@ export function v17ProductionView(
   const topCashCls = topCash > 0 ? 'ok' : topCash < 0 ? 'warn' : 'muted';
   const topStockCls = topStock > 0 ? 'info' : 'muted';
   const topSupplyShort =
-    wf.supplyStatus === 'finite_stock'
-      ? '仅靠库存短期维持'
-      : wf.supplyStatus === 'no_supply'
-        ? '缺料停产'
-        : wf.supplyStatus === 'low_cash'
-          ? '金币不足'
-          : wf.supplyStatus === 'idle'
-            ? '产线待机'
-            : !wf.isReliableSteadyState
-              ? '现金即将见底'
-              : '';
+    wf.supplyStatus === 'blocked'
+      ? `堵料受阻${wf.blockedPressIds.length ? `(${wf.blockedPressIds.join('、')})` : ''}`
+      : wf.supplyStatus === 'finite_stock'
+        ? '仅靠库存短期维持'
+        : wf.supplyStatus === 'no_supply'
+          ? '缺料停产'
+          : wf.supplyStatus === 'low_cash'
+            ? '金币不足'
+            : wf.supplyStatus === 'idle'
+              ? '产线待机'
+              : !wf.isReliableSteadyState
+                ? '现金即将见底'
+                : '';
   const topCashTitle = `稳态口径（金/分）：自动卖弹 +${topSell} − 自动买料 ${topBuy} − 工资 ${topWages}（工资仅扣一次）；未售弹药仅计入入库货值，不计现金${wf.supplyNote ? ` · ${wf.supplyNote}` : ''}`;
   const topSupplyBadge = topSupplyShort
     ? ` · <span class="warn" data-k="ws-top-supply-note" title="${esc(wf.supplyNote ?? topSupplyShort)}">⚠ ${esc(topSupplyShort)}</span>`
@@ -993,11 +995,13 @@ export function v17OpsFooterView(
       <span data-k="ws-est-gold">预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${
         wsStockVal > 0 ? ` · 入库货值 <b class="info" data-k="ws-footer-stock">+${wsStockVal} 金/分</b>` : ''
       }${
-        offlineHint.workshopStopReason
-          ? ` · <b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
-          : wf.supplyStatus !== 'sustainable' || !wf.isReliableSteadyState
-            ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote ?? '非稳态供料')}</b>`
-            : ''
+        wf.supplyStatus === 'blocked' || wf.supplyStatus === 'low_cash' || wf.supplyStatus === 'no_supply' || wf.supplyStatus === 'finite_stock'
+          ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote ?? '非稳态供料')}</b>`
+          : offlineHint.workshopStopReason && wsCashNet < 0
+            ? ` · <b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
+            : !wf.isReliableSteadyState && wf.supplyNote
+              ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote)}</b>`
+              : ''
       }</span>
       <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
       ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}

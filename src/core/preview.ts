@@ -138,10 +138,12 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   let stopReason: string | null = null;
   let anyAutoBuyWithoutSell = false;
   let cashStarvedForKeep = false;
+  let workshopBlockedOrLowCash = false;
 
   if (s.workshop.active) {
     const snap = getWorkshopStaffSnapshot(s);
     const wf = evaluateWorkshopForecast(s, nowRealMs);
+    workshopBlockedOrLowCash = wf.supplyStatus === 'blocked' || (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0);
     const totalLoaderBatchesPerMin = snap.runningLoaderIds.reduce(
       (sum, lid) => sum + MINUTE_MS / loaderTargetMs(snap.loaderStaff[lid] ?? 1),
       0,
@@ -154,7 +156,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       return sum + MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1);
     }, 0);
     const scale = totalPressDemand > 0 ? Math.min(1, totalLoaderBatchesPerMin / totalPressDemand) : 0;
-    const useTrueSplit = wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0;
+    const useTrueSplit = (wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0) || wf.supplyStatus === 'blocked' || (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0);
 
     let anyRunnablePress = false;
     let starvedPressCount = 0;
@@ -215,7 +217,6 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
         anyAutoBuyWithoutSell = true;
         realizedWorkshopCashPerMin -= batchesPerMin * matCostPerBatch;
         unsoldValuePerMin += batchesPerMin * unitPrice;
-        if (!stopReason) stopReason = '工坊：已开自动买料但未开自动卖弹，持续消耗现金';
       } else if (allowBuy && allowSell) {
         // #22：本台新产批次完工即 100% 直售，无保留阈值门槛，仅检查能否开出首笔批次
         const needMats = wipBatches > 0 ? 0 : Math.max(0, r.materialsPerBatch - s.materials);
@@ -257,6 +258,10 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       stopReason = '工坊：装料台无人值守，停产';
     } else if (totalRunningPresses === 0) {
       stopReason = '工坊：加工台无人值守，停产';
+    } else if (wf.supplyStatus === 'blocked' && wf.supplyNote) {
+      stopReason = `工坊：${wf.supplyNote}`;
+    } else if (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0 && wf.supplyNote) {
+      stopReason = `工坊：${wf.supplyNote}`;
     } else if (!anyRunnablePress && starvedPressCount > 0 && !stopReason) {
       stopReason = '工坊：缺原料且未开自动买料，停开新批';
     }
@@ -288,8 +293,12 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   const actualCashNetPerMin =
     realizedWorkshopCashPerMin + resourceGoldPerMin + contractIncomePerMin - wagesPerMin;
 
+  if (!stopReason && anyAutoBuyWithoutSell && actualCashNetPerMin < 0) {
+    stopReason = '工坊：已开自动买料但未开自动卖弹，持续消耗现金';
+  }
   const isLoss =
     (anyAutoBuyWithoutSell && actualCashNetPerMin < 0) ||
+    (workshopBlockedOrLowCash && actualCashNetPerMin < 0) ||
     cashStarvedForKeep ||
     expectedIncomePerMin < wagesPerMin;
 

@@ -666,6 +666,40 @@ try {
     assert.ok(topStockOn.text.startsWith('0') && topStockOn.cls.includes('muted'), `开卖弹入库货值应 0/muted: ${JSON.stringify(topStockOn)}`);
     assert.ok(drOn.text.startsWith(topOn.text) && drOn.cls.includes('ok'), `开卖弹抽屉应与顶部一致: ${drOn.text} vs ${topOn.text}`);
     assert.equal(ftOn.text, topOn.text, `开卖弹底部应与顶部一致: ${ftOn.text} vs ${topOn.text}`);
+    // SD-7885180300 盈利混合售卖（+36 金/分）底栏严禁出现「持续消耗现金」矛盾警示
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.money = 2000;
+        raw.materials = 0;
+        raw.workers = 6;
+        raw.proficiency = { pistol1: 300, rifle1: 300 };
+        raw.lastRealMs = Date.now();
+        raw.workshop.layout['0,1'].staff = 2;
+        raw.workshop.layout['1,1'] = { type: 'splitter', dir: 0 };
+        raw.workshop.layout['1,0'] = { type: 'belt', dir: 0 };
+        raw.workshop.layout['2,0'] = { type: 'press', dir: 0, recipe: 'pistol1', staff: 3, autoBuyMaterials: true, autoSellAmmo: true };
+        raw.workshop.layout['3,0'] = { type: 'belt', dir: 0 };
+        raw.workshop.layout['4,0'] = { type: 'bin', dir: 0 };
+        raw.workshop.layout['2,1'] = { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, autoBuyMaterials: true, autoSellAmmo: false };
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+      Storage.prototype.setItem = () => {};
+    });
+    await page.reload();
+    await delay(220);
+    if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    const mixTop = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const mixFt = await page.$eval('[data-k=ws-footer-cash]', (e) => e.textContent.trim());
+    const mixStop = await page.$('[data-k=ws-stop-status]');
+    assert.equal(mixTop.text, '+36 金/分', `混合盈利组顶部应为 +36 金/分: ${JSON.stringify(mixTop)}`);
+    assert.ok(mixTop.cls.includes('ok'), `混合盈利组顶部应为 ok 态: ${JSON.stringify(mixTop)}`);
+    assert.equal(mixFt, '+36 金/分', `混合盈利组底部应为 +36 金/分: ${mixFt}`);
+    assert.equal(mixStop, null, '混合盈利组底栏严禁误显持续消耗现金或停工告警');
     await page.setViewport({ width: 1280, height: 800 });
   });
 
