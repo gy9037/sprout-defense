@@ -55,6 +55,11 @@ try {
   };
   const ff = async (ms) => click(`[data-act=ff][data-ms="${ms}"]`);
   const preset = async (id) => click(`[data-act=preset][data-id=${id}]`);
+  const dispatchViaModal = async () => {
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
+    await click('[data-act=confirm-dispatch]');
+  };
   const inspectBattle = () => page.evaluate(() => window.__battleInspect?.() ?? null);
 
   const cellCenter = async (cid) =>
@@ -97,7 +102,7 @@ try {
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
-    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '备战', '区域图']);
+    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '区域图']);
 
     // 2) A2 甲板与 4 个热区 + 标签默认开启且切换持久化到 localStorage
     await page.waitForSelector('[data-k=deck-scene]');
@@ -130,8 +135,56 @@ try {
     }
     await page.screenshot({ path: `${shotDir}/scene-deck-v17.png`, fullPage: false });
 
+    // #49-4 顶栏左右分区 + 弹药汇总展开/收起 + #25 四页签导航（移除独立备战页）
+    assert.equal(await page.$$eval('.v17-nav button', (els) => els.length), 4, '导航栏应为 4 页签（移除独立备战页）');
+    assert.equal(await page.$('[data-tab=loadout]'), null, '不应存在独立备战页签');
+    const topbarGeo = await page.evaluate(() => {
+      const left = document.querySelector('[data-k=topbar-left]')?.getBoundingClientRect();
+      const right = document.querySelector('[data-k=topbar-right]')?.getBoundingClientRect();
+      return {
+        hasLeft: Boolean(left && left.width > 0),
+        hasRight: Boolean(right && right.width > 0),
+        nonOverlap: Boolean(left && right && left.right <= right.left + 2),
+      };
+    });
+    assert.equal(topbarGeo.hasLeft && topbarGeo.hasRight && topbarGeo.nonOverlap, true, `顶栏左右布局异常: ${JSON.stringify(topbarGeo)}`);
+    await click('[data-act=toggle-ammo-breakdown]');
+    assert.ok(await page.$('[data-k=ammo-dropdown-wrap].open'), '点击弹药汇总应展开分弹种浮层');
+    await click('[data-act=close-ammo-breakdown]');
+    assert.equal(await page.$('[data-k=ammo-dropdown-wrap].open'), null, '点击关闭按钮应折叠弹药明细');
+
+    // #49-3 标签开关移出甲板场景外且滑块在开/关双态居中对称
+    const switchOutside = await page.evaluate(() => {
+      const sw = document.querySelector('[data-act=toggle-deck-labels]');
+      const scene = document.querySelector('[data-k=deck-scene]');
+      const toolbar = document.querySelector('[data-k=deck-toolbar]');
+      return Boolean(sw && scene && toolbar && toolbar.contains(sw) && !scene.contains(sw));
+    });
+    assert.equal(switchOutside, true, '标签开关应位于甲板场景外的工具栏');
+
+    const measureSwitch = () => page.evaluate(() => {
+      const track = document.querySelector('[data-act=toggle-deck-labels] i');
+      const tr = track.getBoundingClientRect();
+      const cs = getComputedStyle(track);
+      const after = getComputedStyle(track, '::after');
+      const w = parseFloat(after.width);
+      const h = parseFloat(after.height);
+      const padL = parseFloat(cs.paddingLeft);
+      const padT = parseFloat(cs.paddingTop);
+      const m = after.transform && after.transform !== 'none' ? after.transform.match(/matrix\(([^)]+)\)/) : null;
+      const tx = m ? parseFloat(m[1].split(',')[4]) : 0;
+      const leftInset = padL + tx;
+      const rightInset = tr.width - (leftInset + w);
+      const topInset = padT;
+      const botInset = tr.height - (topInset + h);
+      return { leftInset, rightInset, topInset, botInset, vDiff: Math.abs(topInset - botInset) };
+    });
+    const swOn = await measureSwitch();
+    assert.ok(swOn.vDiff <= 1 && Math.abs(swOn.rightInset - 3) <= 1, `标签开关开启态滑块未居中/对称: ${JSON.stringify(swOn)}`);
     await click('[data-act=toggle-deck-labels]');
     assert.ok(await page.$('[data-k=deck-scene].hidden-labels'), '关闭标签开关后应隐藏甲板常驻标签');
+    const swOff = await measureSwitch();
+    assert.ok(swOff.vDiff <= 1 && Math.abs(swOff.leftInset - 3) <= 1 && Math.abs(swOff.leftInset - swOn.rightInset) <= 1, `标签开关关闭态滑块未居中/对称: ${JSON.stringify(swOff)}`);
     assert.equal(await page.evaluate(() => localStorage.getItem('sprout-defense/deck-labels')), 'off');
     await click('[data-act=toggle-deck-labels]');
     assert.equal(await page.$('[data-k=deck-scene].hidden-labels'), null, '重新开启后标签应恢复显示');
@@ -255,10 +308,24 @@ try {
     assert.ok(await page.$('input[data-top-contract="1"]'), '收支抽屉应含核心技师代加工开关');
     await click('[data-act=toggle-ops-drawer]');
 
-    // 切至区域图验证缺口提示 + 3 个战斗点与零外网请求
+    // #22 加工台浮层严禁残留「保留发数」控件
+    await click('[data-ws-cell="2,1"]');
+    assert.equal(await page.$('[data-press-auto-keep]'), null, '加工台浮层不应存在保留发数下拉框');
+    assert.ok(!(await page.$eval('.v17-popover', (e) => e.innerText)).includes('保留发数'), '加工台浮层不应含保留发数文案');
+    await click('[data-ws-pop-close="1"]');
+
+    // 切至区域图验证 #25 实景海图 + 定向出征备战弹窗缺口提示 + 零成本取消 + 3 个战斗点与零外网请求
     await click('[data-tab=region]');
+    assert.ok(await page.$('[data-k=sea-chart]'), '区域图应渲染实景海岸战术海图');
+    assert.equal(await page.$('.map-grid'), null, '区域图不应再使用 5x5 矩形格子网');
     await click('[data-act=select-tile][data-tile="2,2"]');
-    assert.ok(await page.$('.pick-shortage-line'), '区域图无法加人时应直接展示缺口原因与补齐按钮');
+    const moneyBeforeModal = await num('money');
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
+    assert.ok(await page.$('.pick-shortage-line'), '出征备战弹窗无法加人时应直接展示缺口原因与补齐按钮');
+    await click('[data-act=close-dispatch-modal]');
+    assert.equal(await page.$('[data-k=dispatch-prep-modal]'), null, '关闭备战弹窗应立即收起');
+    assert.equal(await num('money'), moneyBeforeModal, '取消出征备战弹窗应零消耗');
     await click('[data-act=select-tile][data-tile="4,1"]');
     assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /8\/8/);
     await click('[data-act=select-tile][data-tile="4,3"]');
@@ -306,8 +373,10 @@ try {
     await click('[data-act=wb-repair-ak47]');
     assert.equal(await num('rifles'), 1);
 
-    await click('[data-tab=loadout]');
-    assert.ok(await page.$('.loadout-card.compact'), '备战页应展示极简结果优先卡片');
+    await click('[data-tab=region]');
+    await click('[data-act=select-tile][data-tile="2,2"]');
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
     await click('[data-act=preset-toggle-edit][data-pid=preset-pistol]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /1 夹（12 发）/);
     await click('[data-act=preset-mag-delta][data-pid=preset-pistol][data-d="1"]');
@@ -315,15 +384,16 @@ try {
     await click('[data-act=preset-ammo][data-pid=preset-pistol][data-ammo="48"]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /4 夹（48 发）/);
     await click('[data-act=quick-buy-ammo][data-recipe=pistol1]');
-    assert.equal(await num('pistol1'), 12);
+    assert.equal(await num('ammo-total'), 12);
     assert.match(await page.$eval('[data-k=buy-pop]', (e) => e.innerText), /\+12 一级手枪弹/);
+    await click('[data-act=close-dispatch-modal]');
   });
 
   // ---------- 4. 战斗单击开战修复（验证按钮 DOM 跨帧持久不销毁 + 真实鼠标单击立即开战） ----------
   await check('RC9-04-战斗单击开战修复与6守军占领胜利', async () => {
     await preset('A07');
     await click('[data-act=select-tile][data-tile="3,2"]');
-    await click('[data-act=dispatch]');
+    await dispatchViaModal();
     await page.waitForSelector('#battle-canvas canvas');
     await delay(250);
 
@@ -385,14 +455,16 @@ try {
   // ---------- 5. A11 普通探索点进度条与自动循环探索 ----------
   await check('RC9-05-A11探索进度条与自动循环探索', async () => {
     await preset('A11');
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
     await click('input[data-auto-loop]');
-    await click('[data-act=dispatch]');
+    await click('[data-act=confirm-dispatch]');
     await page.waitForSelector('[data-k=exp-rem]');
     await ff(5000);
     assert.ok(await page.$('[data-k=exp-rem]'));
     await ff(30000);
     assert.equal(await num('quota-total'), 0);
-    assert.ok(await page.$('[data-act=dispatch][disabled]'));
+    assert.ok(await page.$('[data-act=open-dispatch-modal][disabled]'));
   });
 
   // ---------- 6. A12 盈利态离线超 8 小时账单与刷新幂等 ----------
@@ -401,9 +473,11 @@ try {
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
-    assert.ok(await page.$('.off-hero'), '离线账单应包含顶部核心结论卡');
-    assert.ok(await page.$('.off-ledger-grid'), '离线账单应包含收入/支出分组对账栏');
-    assert.match(bill, /480\.0 分钟/);
+    assert.equal(await page.$('.off-hero'), null, '#21 不应再有顶部三卡总览');
+    assert.equal(await page.$('.off-ledger-grid'), null, '#21 不应再有下方重复双栏明细');
+    assert.ok(await page.$('.off-two-cards'), '#21 应展示金币收入/支出两张主卡');
+    assert.equal(await page.$$eval('.off-two-cards .off-card', (els) => els.length), 2, '#21 顶部主卡必须恰好为 2 张');
+    assert.match(bill, /已按 8 小时上限结算/);
     assert.match(bill, /1,?440 份/);
     assert.match(bill, /1,?920 金/);
     await click('[data-act=close-offline]');
@@ -416,7 +490,7 @@ try {
   // ---------- 7. A20 战中跨工资时点 + 真实单击撤退立即生效 ----------
   await check('RC9-07-A20战中跨工资与单击撤退修复', async () => {
     await preset('A20');
-    await click('[data-act=dispatch]');
+    await dispatchViaModal();
     await page.waitForSelector('#battle-canvas canvas');
     await ff(5000);
     assert.equal(await num('money'), 1);
@@ -427,9 +501,11 @@ try {
     await delay(120);
     assert.equal(await page.$('#battle-canvas canvas'), null);
 
-    await click('[data-act=dispatch]');
+    await dispatchViaModal();
     await page.waitForSelector('#battle-canvas canvas');
     await delay(200);
+    await page.$eval('#battle-host', (el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
+    await delay(80);
     await page.click('[data-battle-act="start-battle"]');
     await delay(120);
     await page.click('[data-battle-act="retreat"]');
@@ -449,7 +525,7 @@ try {
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
-    assert.match(bill, /480\.0 分钟/);
+    assert.match(bill, /已按 8 小时上限结算/);
     assert.match(bill, /\+1,?440 份/);
     assert.match(bill, /−960 金/);
     await click('[data-act=close-offline]');
@@ -461,6 +537,80 @@ try {
     assert.equal(await page.$('[data-k=offline-bill]'), null);
     assert.equal(await num('money'), 40);
     assert.equal(await num('materials'), 1445);
+  });
+
+  // ---------- 9. RC9-feedback49 #49-2 生产间多视口/多尺寸零越界与精确点击检验 ----------
+  await check('RC9-09-生产间6x4与10x5与12x5双视口零越界对称留白', async () => {
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await delay(180);
+    await click('[data-act=register]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    await page.waitForSelector('.v17-floor');
+
+    const checkLayout = async (label, expectedCols, expectedRows) => {
+      for (const vp of [{ width: 1707, height: 960 }, { width: 1366, height: 820 }]) {
+        await page.setViewport(vp);
+        await delay(120);
+        const geo = await page.evaluate(() => {
+          const fac = document.querySelector('.v17-factory').getBoundingClientRect();
+          const flr = document.querySelector('.v17-floor').getBoundingClientRect();
+          const well = document.querySelector('.v17-well').getBoundingClientRect();
+          return {
+            facL: fac.left, facR: fac.right,
+            flrL: flr.left, flrR: flr.right,
+            wellL: well.left, wellR: well.right, wellW: well.width, wellH: well.height,
+          };
+        });
+        assert.ok(geo.flrR <= geo.facR + 0.5, `${label} @${vp.width}x${vp.height} .v17-floor 右越界: ${JSON.stringify(geo)}`);
+        assert.ok(geo.flrL >= geo.facL - 0.5, `${label} @${vp.width}x${vp.height} .v17-floor 左越界: ${JSON.stringify(geo)}`);
+        const leftGap = geo.flrL - geo.facL;
+        const rightGap = geo.facR - geo.flrR;
+        assert.ok(Math.abs(leftGap - rightGap) <= 1.5, `${label} @${vp.width}x${vp.height} 左右留白不对称: L=${leftGap.toFixed(1)} R=${rightGap.toFixed(1)}`);
+        const ratio = geo.wellW / geo.wellH;
+        const expRatio = expectedCols / expectedRows;
+        assert.ok(Math.abs(ratio - expRatio) <= 0.03, `${label} @${vp.width}x${vp.height} 网格纵横比偏移: ${ratio.toFixed(3)} vs ${expRatio.toFixed(3)}`);
+        const cornerHit = await page.evaluate(([c, r]) => {
+          const tl = document.querySelector('[data-ws-cell="0,0"]');
+          const br = document.querySelector(`[data-ws-cell="${c - 1},${r - 1}"]`);
+          const hit = (el) => {
+            el.scrollIntoView({ behavior: 'instant', block: 'center' });
+            const b = el.getBoundingClientRect();
+            const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return Boolean(top && (top === el || el.contains(top)));
+          };
+          return Boolean(tl && br && hit(tl) && hit(br));
+        }, [expectedCols, expectedRows]);
+        assert.equal(cornerHit, true, `${label} @${vp.width}x${vp.height} 角格点击命中偏移`);
+      }
+    };
+
+    await checkLayout('6x4', 6, 4);
+
+    for (const [lv, cols, rows] of [[3, 10, 5], [4, 12, 5]]) {
+      await page.evaluate((targetLv) => {
+        for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+          const v = localStorage.getItem(key);
+          if (!v) continue;
+          const raw = JSON.parse(v);
+          raw.mechanicLevel = targetLv;
+          raw.lastRealMs = Date.now();
+          localStorage.setItem(key, JSON.stringify(raw));
+        }
+        Storage.prototype.setItem = () => {};
+      }, lv);
+      await page.reload();
+      await delay(220);
+      if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+      await click('[data-tab=workshop]');
+      if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+      await page.waitForSelector('[data-ws-act="expand"]');
+      await click('[data-ws-act="expand"]');
+      await delay(150);
+      await checkLayout(`${cols}x${rows}`, cols, rows);
+    }
+    await page.setViewport({ width: 1280, height: 800 });
   });
 
   if (errors.length) results.push('✖ 页面错误：' + JSON.stringify(errors));

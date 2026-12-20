@@ -5,7 +5,7 @@ import {
   WORKSHOP_GRID_BY_LEVEL,
   type RecipeId,
 } from './config.ts';
-import { getAmmoSellTierInfo, sellAmmoBatches } from './market.ts';
+import { getAmmoSellTierInfo, sellDirectAmmoBatch } from './market.ts';
 import { speedFactor } from './production.ts';
 import type { Report } from './report.ts';
 import type { GameState } from './state.ts';
@@ -1396,7 +1396,6 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       cell.inProgress = false;
       cell.progressMs = 0;
       cell.inProgressRecipe = undefined;
-      s.ammo[recipe] += r.roundsPerBatch;
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
       report.ammoProduced[recipe] += r.roundsPerBatch;
@@ -1419,27 +1418,16 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       const pressAutoSell =
         cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
       if (pressAutoSell) {
-        // RC7 #22：按单台执行自动卖弹，且不低于同弹种其他已开启自动卖弹加工台的最高保留阈值
-        let keep = Math.max(0, Math.floor(cell.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24));
-        for (const other of Object.values(s.workshop.layout)) {
-          if (other.type !== 'press') continue;
-          const oRec: RecipeId = other.recipe ?? 'pistol1';
-          if (oRec !== recipe) continue;
-          const oSell =
-            other.autoSellAmmo !== undefined ? Boolean(other.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
-          if (!oSell) continue;
-          keep = Math.max(keep, Math.max(0, Math.floor(other.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24)));
+        // #22：仅按该台完工瞬间开关直售本台新产批次（100% 直售，绝不入仓、绝不触碰既有仓库库存）
+        const sold = sellDirectAmmoBatch(s, recipe, 1, s.lastRealMs);
+        if (sold.ok && sold.batchesSold > 0) {
+          report.income += sold.revenue;
+          report.autoSoldBatches[recipe] += sold.batchesSold;
+          report.autoSoldRounds[recipe] += sold.batchesSold * r.roundsPerBatch;
+          report.autoSoldIncome += sold.revenue;
         }
-        const excessBatches = Math.floor((s.ammo[recipe] - keep) / r.roundsPerBatch);
-        if (excessBatches > 0) {
-          const sold = sellAmmoBatches(s, recipe, excessBatches, s.lastRealMs);
-          if (sold.ok && sold.batchesSold > 0) {
-            report.income += sold.revenue;
-            report.autoSoldBatches[recipe] += sold.batchesSold;
-            report.autoSoldRounds[recipe] += sold.batchesSold * r.roundsPerBatch;
-            report.autoSoldIncome += sold.revenue;
-          }
-        }
+      } else {
+        s.ammo[recipe] += r.roundsPerBatch;
       }
     }
   }

@@ -2,7 +2,6 @@ import { renderIcon } from '../assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART, machineSpriteStyle } from '../assets/scenes.ts';
 import * as act from '../core/actions.ts';
 import {
-  AUTO_SELL_KEEP_OPTIONS,
   ECONOMY,
   MAP_TILE_IDS,
   MINUTE_MS,
@@ -142,7 +141,12 @@ export function subCrumb(title: string, rightHtml = ''): string {
 /** 顶栏：金币 / 原料 / 弹药 / 待命船员 + 离线状态灯 + 欠薪内联条 */
 export function v17HeaderView(
   s: GameState,
-  opts: { wagePopText: string; repayInput: number | null; pulseCls: (t: string) => string },
+  opts: {
+    wagePopText: string;
+    repayInput: number | null;
+    pulseCls: (t: string) => string;
+    ammoBreakdownOpen?: boolean;
+  },
 ): string {
   const nowMs = Date.now();
   const offlineHint = evaluateOfflineLampHint(s, nowMs);
@@ -157,26 +161,67 @@ export function v17HeaderView(
     yardOwned && yard?.lastYieldClockMs !== null
       ? Math.max(1, Math.ceil((yard.lastYieldClockMs + MINUTE_MS - s.clockMs) / 1000))
       : null;
+  const totalAmmo = s.ammo.pistol1 + s.ammo.rifle1;
+  const ammoEntries: Array<{ id: 'pistol1' | 'rifle1'; name: string; count: number; learned: boolean }> = [
+    { id: 'pistol1', name: RECIPES.pistol1.name, count: s.ammo.pistol1, learned: s.learned.pistol1 },
+    { id: 'rifle1', name: RECIPES.rifle1.name, count: s.ammo.rifle1, learned: s.learned.rifle1 || s.ammo.rifle1 > 0 },
+  ];
+  const visibleAmmoEntries = ammoEntries.filter((e) => e.learned || e.count > 0);
 
   return `<header class="v17-topbar" data-k="v17-topbar">
     <div class="v17-topbar-main">
-      <div class="v17-brand">
-        <b>末世方舟</b>
-        <small>机械师 ${LEVEL_ROMAN[s.mechanicLevel]} · ${s.workshop.cols}×${s.workshop.rows}</small>
-        <span class="offline-lamp ${offlineHint.status}" data-k="offline-lamp" title="${esc(offlineHint.tooltip)}">
-          <span class="dot"></span>${esc(offlineHint.label)}
-        </span>
-        ${yardOwned ? `<span class="ok" style="font-size:12px" data-k="yard-yield">回收场 +3料/分（${nextYieldSec}s）</span>` : ''}
-        ${s.activeBattle ? `<span class="badge ok">交战中：${esc(s.activeBattle.targetName)}</span>` : s.expedition ? `<span class="badge ok">出征中：${esc(s.expedition.targetName)}</span>` : ''}
+      <div class="v17-topbar-left" data-k="topbar-left">
+        <div class="v17-brand">
+          <b>末世方舟</b>
+          <small>机械师 ${LEVEL_ROMAN[s.mechanicLevel]} · ${s.workshop.cols}×${s.workshop.rows}</small>
+          <span class="offline-lamp ${offlineHint.status}" data-k="offline-lamp" title="${esc(offlineHint.tooltip)}">
+            <span class="dot"></span>${esc(offlineHint.label)}
+          </span>
+          ${yardOwned ? `<span class="ok" style="font-size:12px" data-k="yard-yield">回收场 +3料/分（${nextYieldSec}s）</span>` : ''}
+          ${s.activeBattle ? `<span class="badge ok">交战中：${esc(s.activeBattle.targetName)}</span>` : s.expedition ? `<span class="badge ok">出征中：${esc(s.expedition.targetName)}</span>` : ''}
+        </div>
+        <div class="v17-crew-group" data-k="topbar-crew-group">
+          <span class="v17-cap">待命船员 <strong data-k="idle">${idle}</strong><span class="v17-cap-sub">/ 雇佣 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span></span>
+          <span class="v17-crew-quick">
+            <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${opts.pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
+          </span>
+        </div>
       </div>
-      <div class="v17-capsules">
+      <div class="v17-topbar-right v17-capsules" data-k="topbar-right">
         <span class="v17-cap gold">金币 <strong data-k="money">${fmtNum(s.money)}</strong>${opts.wagePopText ? `<span class="float-pop wage" data-k="wage-pop">${esc(opts.wagePopText)}</span>` : ''}</span>
         <span class="v17-cap">原料 <strong data-k="materials">${s.materials}</strong></span>
-        <span class="v17-cap">弹药 <strong data-k="pistol1">${s.ammo.pistol1}</strong>${s.learned.rifle1 || s.ammo.rifle1 > 0 ? `<span class="v17-cap-sub">步 <b data-k="rifle1">${s.ammo.rifle1}</b></span>` : ''}</span>
-        <span class="v17-cap">待命船员 <strong data-k="idle">${idle}</strong><span class="v17-cap-sub">/ 雇佣 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span></span>
-        <span class="v17-crew-quick">
-          <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${opts.pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
-        </span>
+        <div class="v17-ammo-wrap${opts.ammoBreakdownOpen ? ' open' : ''}" data-k="ammo-dropdown-wrap">
+          <button type="button" class="v17-cap v17-ammo-trigger" data-act="toggle-ammo-breakdown" aria-expanded="${Boolean(opts.ammoBreakdownOpen)}" title="悬停或点击查看各弹种库存明细">
+            <span>弹药</span>
+            <strong data-k="ammo-total">${fmtNum(totalAmmo)}</strong>
+            <span class="v17-cap-sub">发 ▾</span>
+          </button>
+          <div class="v17-ammo-popover" data-k="ammo-breakdown" role="region" aria-label="弹药库存明细">
+            <div class="v17-ammo-pop-head">
+              <b>库存弹药明细</b>
+              <button type="button" class="v17-ammo-pop-close" data-act="close-ammo-breakdown" aria-label="收起弹药明细">✕</button>
+            </div>
+            <div class="v17-ammo-pop-list">
+              ${visibleAmmoEntries
+                .map(
+                  (e) => `<div class="v17-ammo-pop-row">
+                    <span>${esc(e.name)}</span>
+                    <b><span data-k="${e.id}">${fmtNum(e.count)}</span> 发</b>
+                  </div>`,
+                )
+                .join('')}
+              ${
+                !s.learned.rifle1 && s.ammo.rifle1 === 0
+                  ? `<div class="v17-ammo-pop-row muted"><span>${esc(RECIPES.rifle1.name)}（未解锁）</span><span><b data-k="rifle1">0</b> 发</span></div>`
+                  : ''
+              }
+            </div>
+            <div class="v17-ammo-pop-foot">
+              <span>总计</span>
+              <b>${fmtNum(totalAmmo)} 发</b>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     ${
@@ -233,7 +278,7 @@ export function v17DeckView(
 
   const hotspotsHtml = DECK_HOTSPOTS.map((h) => {
     const info = badgeInfo[h.id];
-    const pulse = h.id === 'line' ? opts.pulseCls('ws-board-default') : h.id === 'workbench' ? opts.pulseCls('mk-sub-workbench') : '';
+    const pulse = h.id === 'line' ? (opts.pulseCls('deck-hot-line') || opts.pulseCls('ws-board-default')) : h.id === 'workbench' ? opts.pulseCls('mk-sub-workbench') : '';
     return `<button class="deck-hot${pulse}" data-deck-hot="${h.id}" aria-label="进入${esc(h.name)}（${esc(info.status)}）">
       <span class="deck-badge" style="--c:${info.color}">
         <b>${esc(h.name)}</b>
@@ -242,18 +287,23 @@ export function v17DeckView(
     </button>`;
   }).join('');
 
-  return `<section class="v17-deck-scene${opts.deckLabelsOn ? '' : ' hidden-labels'}" data-k="deck-scene" style="background-image:url('${SCENE_BGS.workshop}')">
-    <div class="v17-deck-veil" aria-hidden="true"></div>
-    <button class="v17-label-switch" data-act="toggle-deck-labels" aria-pressed="${opts.deckLabelsOn}" title="切换甲板热区标签显示（隐藏后悬停或键盘聚焦仍可逐个识别）">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-        <path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6Z"/>
-        <circle cx="12" cy="12" r="3"/>
-      </svg>
-      <span>标签</span>
-      <i aria-hidden="true"></i>
-    </button>
-    ${hotspotsHtml}
-  </section>`;
+  return `<div class="v17-deck-shell" data-k="deck-shell">
+    <div class="v17-deck-toolbar" data-k="deck-toolbar">
+      <span class="v17-deck-toolbar-hint">工坊甲板 · 点击各舱室入口进入操作</span>
+      <button class="v17-label-switch" data-act="toggle-deck-labels" aria-pressed="${opts.deckLabelsOn}" title="切换甲板热区标签显示（隐藏后悬停或键盘聚焦仍可逐个识别）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6Z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span>标签</span>
+        <i aria-hidden="true"></i>
+      </button>
+    </div>
+    <section class="v17-deck-scene${opts.deckLabelsOn ? '' : ' hidden-labels'}" data-k="deck-scene" style="background-image:url('${SCENE_BGS.workshop}')">
+      <div class="v17-deck-veil" aria-hidden="true"></div>
+      ${hotspotsHtml}
+    </section>
+  </div>`;
 }
 
 function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitterCell>): string {
@@ -484,10 +534,6 @@ export function v17ProductionView(
         const curRec = existing.recipe ?? 'pistol1';
         const effStaff = snap.pressStaff[opts.wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
         const mult = pressSpeedMultiplier(effStaff);
-        const pKeep = Math.max(0, Math.floor(existing.autoSellKeepRounds ?? 24));
-        const pKeepOpts = AUTO_SELL_KEEP_OPTIONS.map(
-          (v) => `<option value="${v}" ${pKeep === v ? 'selected' : ''}>保留 ${v} 发</option>`,
-        ).join('');
         body += `<div class="ws-pop-sec">
           <div class="muted" style="font-size:12px">本台配方</div>
           <div class="row" style="margin:4px 0 0">
@@ -508,8 +554,7 @@ export function v17ProductionView(
         <div class="ws-pop-sec ws-press-auto" data-k="pop-press-auto">
           <label style="display:block;font-size:12px"><input type="checkbox" data-press-auto-buy="${opts.wsSelected}" ${existing.autoBuyMaterials ? 'checked' : ''}> 缺料自动买料（${ECONOMY.materialPrice} 金/份）</label>
           <div class="row" style="margin:4px 0 0">
-            <label style="font-size:12px"><input type="checkbox" data-press-auto-sell="${opts.wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 自动卖弹</label>
-            <select data-press-auto-keep="${opts.wsSelected}" style="padding:2px 6px;font-size:12px" ${existing.autoSellAmmo ? '' : 'disabled'}>${pKeepOpts}</select>
+            <label style="font-size:12px"><input type="checkbox" data-press-auto-sell="${opts.wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 自动卖弹（仅直售本台新产）</label>
           </div>
         </div>`;
       } else if (existing.type === 'loader') {
@@ -777,7 +822,7 @@ export function v17WorkbenchView(
     <li class="${wbStep4Done ? 'done' : wbStep3Done ? 'active' : ''}"><span>4</span><b>拆修 AK-47</b></li>
   </ol>`;
 
-  let shortageText = '所有整备台关键材料已就绪，可直接前往备战或生产间扩充弹药。';
+  let shortageText = '所有整备台关键材料已就绪，可直接前往区域图点选目标出征，或在生产间扩充弹药。';
   let shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
   if (!wbStep1Done) {
     shortageText = '缺少整备台图纸：需先派遣 1 名船员探索「近海漂浮残骸」（无战斗，必得图纸与待修 AK-47）。';
@@ -792,8 +837,8 @@ export function v17WorkbenchView(
     shortageText = `修复教学 AK-47 还差 ${WORKBENCH.repairMoneyCost - s.money} 金：可在生产间自动卖弹获取资金。`;
     shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
   } else if (wb.firstRifleRepaired) {
-    shortageText = `教学 AK-47 已修复（现有完好 AK-47 ×${s.rifles}）：可前往备战配装，或去生产间制造步枪弹。`;
-    shortageBtn = '<button class="v17-jump-btn" data-tab="loadout">去备战配装 →</button>';
+    shortageText = `教学 AK-47 已修复（现有完好 AK-47 ×${s.rifles}）：可前往区域图点选据点并配装出征，或去生产间制造步枪弹。`;
+    shortageBtn = '<button class="v17-jump-btn" data-act="go-salvage">去区域图出征 →</button>';
   }
 
   return `${subCrumb('回收整备台', wb.deployed ? '已部署 · 机械师 Ⅱ 级解锁' : wb.researched ? '已研究待部署' : '未建成')}
