@@ -55,6 +55,11 @@ try {
   };
   const ff = async (ms) => click(`[data-act=ff][data-ms="${ms}"]`);
   const preset = async (id) => click(`[data-act=preset][data-id=${id}]`);
+  const dispatchViaModal = async () => {
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
+    await click('[data-act=confirm-dispatch]');
+  };
   const inspectBattle = () => page.evaluate(() => window.__battleInspect?.() ?? null);
 
   const cellCenter = async (cid) =>
@@ -68,7 +73,8 @@ try {
 
   const gridToPage = async (gx, gy) => {
     await page.$eval('#battle-host', (el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
-    const box = await page.$eval('#battle-canvas canvas', (c) => {
+    const box = await page.evaluate(() => {
+      const c = document.querySelector('#battle-canvas canvas');
       const r = c.getBoundingClientRect();
       return { x: r.x, y: r.y, w: r.width, h: r.height };
     });
@@ -97,11 +103,15 @@ try {
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
-    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '备战', '区域图']);
+    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '区域图']);
 
     // 2) A2 甲板与 4 个热区 + 标签默认开启且切换持久化到 localStorage
     await page.waitForSelector('[data-k=deck-scene]');
-    const deckBg = await page.$eval('[data-k=deck-scene]', (el) => getComputedStyle(el).backgroundImage);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const deckBg = await page.evaluate(() => {
+      const el = document.querySelector('[data-k=deck-scene]');
+      return el ? getComputedStyle(el).backgroundImage : '';
+    });
     assert.match(deckBg, /data:image\/webp;base64,/);
     const hotIds = await page.$$eval('[data-deck-hot]', (els) => els.map((e) => e.dataset.deckHot));
     assert.deepEqual(hotIds, ['line', 'research', 'workbench', 'warehouse']);
@@ -130,8 +140,56 @@ try {
     }
     await page.screenshot({ path: `${shotDir}/scene-deck-v17.png`, fullPage: false });
 
+    // #49-4 顶栏左右分区 + 弹药汇总展开/收起 + #25 四页签导航（移除独立备战页）
+    assert.equal(await page.$$eval('.v17-nav button', (els) => els.length), 4, '导航栏应为 4 页签（移除独立备战页）');
+    assert.equal(await page.$('[data-tab=loadout]'), null, '不应存在独立备战页签');
+    const topbarGeo = await page.evaluate(() => {
+      const left = document.querySelector('[data-k=topbar-left]')?.getBoundingClientRect();
+      const right = document.querySelector('[data-k=topbar-right]')?.getBoundingClientRect();
+      return {
+        hasLeft: Boolean(left && left.width > 0),
+        hasRight: Boolean(right && right.width > 0),
+        nonOverlap: Boolean(left && right && left.right <= right.left + 2),
+      };
+    });
+    assert.equal(topbarGeo.hasLeft && topbarGeo.hasRight && topbarGeo.nonOverlap, true, `顶栏左右布局异常: ${JSON.stringify(topbarGeo)}`);
+    await click('[data-act=toggle-ammo-breakdown]');
+    assert.ok(await page.$('[data-k=ammo-dropdown-wrap].open'), '点击弹药汇总应展开分弹种浮层');
+    await click('[data-act=close-ammo-breakdown]');
+    assert.equal(await page.$('[data-k=ammo-dropdown-wrap].open'), null, '点击关闭按钮应折叠弹药明细');
+
+    // #49-3 标签开关移出甲板场景外且滑块在开/关双态居中对称
+    const switchOutside = await page.evaluate(() => {
+      const sw = document.querySelector('[data-act=toggle-deck-labels]');
+      const scene = document.querySelector('[data-k=deck-scene]');
+      const toolbar = document.querySelector('[data-k=deck-toolbar]');
+      return Boolean(sw && scene && toolbar && toolbar.contains(sw) && !scene.contains(sw));
+    });
+    assert.equal(switchOutside, true, '标签开关应位于甲板场景外的工具栏');
+
+    const measureSwitch = () => page.evaluate(() => {
+      const track = document.querySelector('[data-act=toggle-deck-labels] i');
+      const tr = track.getBoundingClientRect();
+      const cs = getComputedStyle(track);
+      const after = getComputedStyle(track, '::after');
+      const w = parseFloat(after.width);
+      const h = parseFloat(after.height);
+      const padL = parseFloat(cs.paddingLeft);
+      const padT = parseFloat(cs.paddingTop);
+      const m = after.transform && after.transform !== 'none' ? after.transform.match(/matrix\(([^)]+)\)/) : null;
+      const tx = m ? parseFloat(m[1].split(',')[4]) : 0;
+      const leftInset = padL + tx;
+      const rightInset = tr.width - (leftInset + w);
+      const topInset = padT;
+      const botInset = tr.height - (topInset + h);
+      return { leftInset, rightInset, topInset, botInset, vDiff: Math.abs(topInset - botInset) };
+    });
+    const swOn = await measureSwitch();
+    assert.ok(swOn.vDiff <= 1 && Math.abs(swOn.rightInset - 3) <= 1, `标签开关开启态滑块未居中/对称: ${JSON.stringify(swOn)}`);
     await click('[data-act=toggle-deck-labels]');
     assert.ok(await page.$('[data-k=deck-scene].hidden-labels'), '关闭标签开关后应隐藏甲板常驻标签');
+    const swOff = await measureSwitch();
+    assert.ok(swOff.vDiff <= 1 && Math.abs(swOff.leftInset - 3) <= 1 && Math.abs(swOff.leftInset - swOn.rightInset) <= 1, `标签开关关闭态滑块未居中/对称: ${JSON.stringify(swOff)}`);
     assert.equal(await page.evaluate(() => localStorage.getItem('sprout-defense/deck-labels')), 'off');
     await click('[data-act=toggle-deck-labels]');
     assert.equal(await page.$('[data-k=deck-scene].hidden-labels'), null, '重新开启后标签应恢复显示');
@@ -161,7 +219,8 @@ try {
     await click('[data-deck-hot=line]');
     await page.waitForSelector('[data-k=ws-canvas]');
     assert.equal(await page.$('.ws-console'), null, '生产间应为全宽视图，已移除右侧常驻栏');
-    const canvasRect = await page.$eval('[data-k=ws-canvas]', (c) => {
+    const canvasRect = await page.evaluate(() => {
+      const c = document.querySelector('[data-k=ws-canvas]');
       const r = c.getBoundingClientRect();
       return { w: r.width, h: r.height, cw: c.width, ch: c.height };
     });
@@ -206,7 +265,9 @@ try {
     assert.match(popTxt, /1\/3 · 1\.0×/);
     assert.doesNotMatch(popTxt, /搬移/, 'L2 浮层不应包含搬移按钮');
     assert.ok(await page.$('[data-k=pop-press-auto]'), '加工台浮层应含单台自动买料/卖弹控件');
-    const popTheme = await page.$eval('[data-k=ws-cell-popover]', (el) => {
+    const popTheme = await page.evaluate(() => {
+      const el = document.querySelector('[data-k=ws-cell-popover]');
+      if (!el) return { bg: '', bgImg: '', color: '' };
       const cs = getComputedStyle(el);
       return { bg: cs.backgroundColor, bgImg: cs.backgroundImage, color: cs.color };
     });
@@ -255,10 +316,38 @@ try {
     assert.ok(await page.$('input[data-top-contract="1"]'), '收支抽屉应含核心技师代加工开关');
     await click('[data-act=toggle-ops-drawer]');
 
-    // 切至区域图验证缺口提示 + 3 个战斗点与零外网请求
+    // #22 加工台浮层严禁残留「保留发数」控件 + SD-7883662495 顶部与抽屉现金预估同步联动
+    await click('[data-ws-cell="2,1"]');
+    assert.equal(await page.$('[data-press-auto-keep]'), null, '加工台浮层不应存在保留发数下拉框');
+    assert.ok(!(await page.$eval('.v17-popover', (e) => e.innerText)).includes('保留发数'), '加工台浮层不应含保留发数文案');
+    // 新局 0 金 0 料时开启自动买料：绝不虚报盈利，顶部/抽屉/底部三处统一显示 0 金/分且提示金币不足
+    await click('input[data-press-auto-buy="2,1"]');
+    await click('[data-act=toggle-ops-drawer]');
+    const topCash0 = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drCash0 = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const ftCash0 = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drSupply0 = await page.$eval('[data-k=drawer-supply-note]', (e) => e.textContent.trim());
+    assert.equal(topCash0.text, '0 金/分', `0 金 0 料时不应虚报盈利或买料流出: ${JSON.stringify(topCash0)}`);
+    assert.equal(ftCash0.text, topCash0.text, `底部与顶部预计现金流必须一致: ${ftCash0.text} vs ${topCash0.text}`);
+    assert.ok(drCash0.text.startsWith('0 金/分'), `抽屉现金流应一致: ${drCash0.text}`);
+    assert.ok(drSupply0.includes('金币') || drSupply0.includes('缺原料'), `抽屉应提示供料受限原因: ${drSupply0}`);
+    // 还原开关并关闭抽屉与浮层
+    await click('input[data-press-auto-buy="2,1"]');
+    await click('[data-act=toggle-ops-drawer]');
+    await click('[data-ws-pop-close="1"]');
+
+    // 切至区域图验证 #25 实景海图 + 定向出征备战弹窗缺口提示 + 零成本取消 + 3 个战斗点与零外网请求
     await click('[data-tab=region]');
+    assert.ok(await page.$('[data-k=sea-chart]'), '区域图应渲染实景海岸战术海图');
+    assert.equal(await page.$('.map-grid'), null, '区域图不应再使用 5x5 矩形格子网');
     await click('[data-act=select-tile][data-tile="2,2"]');
-    assert.ok(await page.$('.pick-shortage-line'), '区域图无法加人时应直接展示缺口原因与补齐按钮');
+    const moneyBeforeModal = await num('money');
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
+    assert.ok(await page.$('.pick-shortage-line'), '出征备战弹窗无法加人时应直接展示缺口原因与补齐按钮');
+    await click('[data-act=close-dispatch-modal]');
+    assert.equal(await page.$('[data-k=dispatch-prep-modal]'), null, '关闭备战弹窗应立即收起');
+    assert.ok((await num('money')) >= moneyBeforeModal, '取消出征备战弹窗应零消耗（不扣金币）');
     await click('[data-act=select-tile][data-tile="4,1"]');
     assert.match(await page.$eval('[data-k=node-garrison]', (e) => e.innerText), /8\/8/);
     await click('[data-act=select-tile][data-tile="4,3"]');
@@ -291,10 +380,11 @@ try {
     assert.equal(await page.$('[data-k=debt-bar]'), null);
 
     const wBefore = await num('workers');
-    await click('[data-act=toggle-ops-drawer]');
+    if (!(await page.$('[data-k=ops-drawer]'))) await click('[data-act=toggle-ops-drawer]');
+    await page.waitForSelector('[data-k=ops-drawer]');
     await click('[data-act=dismiss-idle]');
     assert.equal(await num('workers'), wBefore - 1);
-    await click('[data-act=toggle-ops-drawer]');
+    if (await page.$('[data-k=ops-drawer]')) await click('[data-act=toggle-ops-drawer]');
   });
 
   // ---------- 3. A18 全宽整备台 + 备战弹夹制（1 弹夹 = 12 发，步进器 + 2/4/6/8 夹快捷档位） ----------
@@ -306,8 +396,10 @@ try {
     await click('[data-act=wb-repair-ak47]');
     assert.equal(await num('rifles'), 1);
 
-    await click('[data-tab=loadout]');
-    assert.ok(await page.$('.loadout-card.compact'), '备战页应展示极简结果优先卡片');
+    await click('[data-tab=region]');
+    await click('[data-act=select-tile][data-tile="2,2"]');
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
     await click('[data-act=preset-toggle-edit][data-pid=preset-pistol]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /1 夹（12 发）/);
     await click('[data-act=preset-mag-delta][data-pid=preset-pistol][data-d="1"]');
@@ -315,15 +407,16 @@ try {
     await click('[data-act=preset-ammo][data-pid=preset-pistol][data-ammo="48"]');
     assert.match(await page.$eval('[data-k="preset-mags-preset-pistol"]', (e) => e.innerText), /4 夹（48 发）/);
     await click('[data-act=quick-buy-ammo][data-recipe=pistol1]');
-    assert.equal(await num('pistol1'), 12);
+    assert.equal(await num('ammo-total'), 12);
     assert.match(await page.$eval('[data-k=buy-pop]', (e) => e.innerText), /\+12 一级手枪弹/);
+    await click('[data-act=close-dispatch-modal]');
   });
 
   // ---------- 4. 战斗单击开战修复（验证按钮 DOM 跨帧持久不销毁 + 真实鼠标单击立即开战） ----------
   await check('RC9-04-战斗单击开战修复与6守军占领胜利', async () => {
     await preset('A07');
     await click('[data-act=select-tile][data-tile="3,2"]');
-    await click('[data-act=dispatch]');
+    await dispatchViaModal();
     await page.waitForSelector('#battle-canvas canvas');
     await delay(250);
 
@@ -385,14 +478,16 @@ try {
   // ---------- 5. A11 普通探索点进度条与自动循环探索 ----------
   await check('RC9-05-A11探索进度条与自动循环探索', async () => {
     await preset('A11');
+    await click('[data-act=open-dispatch-modal]');
+    await page.waitForSelector('[data-k=dispatch-prep-modal]');
     await click('input[data-auto-loop]');
-    await click('[data-act=dispatch]');
+    await click('[data-act=confirm-dispatch]');
     await page.waitForSelector('[data-k=exp-rem]');
     await ff(5000);
     assert.ok(await page.$('[data-k=exp-rem]'));
     await ff(30000);
     assert.equal(await num('quota-total'), 0);
-    assert.ok(await page.$('[data-act=dispatch][disabled]'));
+    assert.ok(await page.$('[data-act=open-dispatch-modal][disabled]'));
   });
 
   // ---------- 6. A12 盈利态离线超 8 小时账单与刷新幂等 ----------
@@ -401,9 +496,11 @@ try {
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
-    assert.ok(await page.$('.off-hero'), '离线账单应包含顶部核心结论卡');
-    assert.ok(await page.$('.off-ledger-grid'), '离线账单应包含收入/支出分组对账栏');
-    assert.match(bill, /480\.0 分钟/);
+    assert.equal(await page.$('.off-hero'), null, '#21 不应再有顶部三卡总览');
+    assert.equal(await page.$('.off-ledger-grid'), null, '#21 不应再有下方重复双栏明细');
+    assert.ok(await page.$('.off-two-cards'), '#21 应展示金币收入/支出两张主卡');
+    assert.equal(await page.$$eval('.off-two-cards .off-card', (els) => els.length), 2, '#21 顶部主卡必须恰好为 2 张');
+    assert.match(bill, /已按 8 小时上限结算/);
     assert.match(bill, /1,?440 份/);
     assert.match(bill, /1,?920 金/);
     await click('[data-act=close-offline]');
@@ -416,7 +513,7 @@ try {
   // ---------- 7. A20 战中跨工资时点 + 真实单击撤退立即生效 ----------
   await check('RC9-07-A20战中跨工资与单击撤退修复', async () => {
     await preset('A20');
-    await click('[data-act=dispatch]');
+    await dispatchViaModal();
     await page.waitForSelector('#battle-canvas canvas');
     await ff(5000);
     assert.equal(await num('money'), 1);
@@ -427,9 +524,11 @@ try {
     await delay(120);
     assert.equal(await page.$('#battle-canvas canvas'), null);
 
-    await click('[data-act=dispatch]');
+    await dispatchViaModal();
     await page.waitForSelector('#battle-canvas canvas');
     await delay(200);
+    await page.$eval('#battle-host', (el) => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
+    await delay(80);
     await page.click('[data-battle-act="start-battle"]');
     await delay(120);
     await page.click('[data-battle-act="retreat"]');
@@ -449,7 +548,7 @@ try {
     await click('[data-act=sim-offline-9h]');
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
-    assert.match(bill, /480\.0 分钟/);
+    assert.match(bill, /已按 8 小时上限结算/);
     assert.match(bill, /\+1,?440 份/);
     assert.match(bill, /−960 金/);
     await click('[data-act=close-offline]');
@@ -461,6 +560,186 @@ try {
     assert.equal(await page.$('[data-k=offline-bill]'), null);
     assert.equal(await num('money'), 40);
     assert.equal(await num('materials'), 1445);
+  });
+
+  // ---------- 9. RC9-feedback49 #49-2 生产间多视口/多尺寸零越界与精确点击检验 ----------
+  await check('RC9-09-生产间6x4与10x5与12x5双视口零越界对称留白', async () => {
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await delay(180);
+    await click('[data-act=register]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    await page.waitForSelector('.v17-floor');
+
+    const checkLayout = async (label, expectedCols, expectedRows) => {
+      for (const vp of [{ width: 1707, height: 960 }, { width: 1366, height: 820 }]) {
+        await page.setViewport(vp);
+        await delay(120);
+        const geo = await page.evaluate(() => {
+          const fac = document.querySelector('.v17-factory').getBoundingClientRect();
+          const flr = document.querySelector('.v17-floor').getBoundingClientRect();
+          const well = document.querySelector('.v17-well').getBoundingClientRect();
+          return {
+            facL: fac.left, facR: fac.right,
+            flrL: flr.left, flrR: flr.right,
+            wellL: well.left, wellR: well.right, wellW: well.width, wellH: well.height,
+          };
+        });
+        assert.ok(geo.flrR <= geo.facR + 0.5, `${label} @${vp.width}x${vp.height} .v17-floor 右越界: ${JSON.stringify(geo)}`);
+        assert.ok(geo.flrL >= geo.facL - 0.5, `${label} @${vp.width}x${vp.height} .v17-floor 左越界: ${JSON.stringify(geo)}`);
+        const leftGap = geo.flrL - geo.facL;
+        const rightGap = geo.facR - geo.flrR;
+        assert.ok(Math.abs(leftGap - rightGap) <= 1.5, `${label} @${vp.width}x${vp.height} 左右留白不对称: L=${leftGap.toFixed(1)} R=${rightGap.toFixed(1)}`);
+        const ratio = geo.wellW / geo.wellH;
+        const expRatio = expectedCols / expectedRows;
+        assert.ok(Math.abs(ratio - expRatio) <= 0.03, `${label} @${vp.width}x${vp.height} 网格纵横比偏移: ${ratio.toFixed(3)} vs ${expRatio.toFixed(3)}`);
+        const cornerHit = await page.evaluate(([c, r]) => {
+          const tl = document.querySelector('[data-ws-cell="0,0"]');
+          const br = document.querySelector(`[data-ws-cell="${c - 1},${r - 1}"]`);
+          const hit = (el) => {
+            el.scrollIntoView({ behavior: 'instant', block: 'center' });
+            const b = el.getBoundingClientRect();
+            const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+            return Boolean(top && (top === el || el.contains(top)));
+          };
+          return Boolean(tl && br && hit(tl) && hit(br));
+        }, [expectedCols, expectedRows]);
+        assert.equal(cornerHit, true, `${label} @${vp.width}x${vp.height} 角格点击命中偏移`);
+      }
+    };
+
+    await checkLayout('6x4', 6, 4);
+
+    for (const [lv, cols, rows] of [[3, 10, 5], [4, 12, 5]]) {
+      await page.evaluate((targetLv) => {
+        for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+          const v = localStorage.getItem(key);
+          if (!v) continue;
+          const raw = JSON.parse(v);
+          raw.mechanicLevel = targetLv;
+          raw.lastRealMs = Date.now();
+          localStorage.setItem(key, JSON.stringify(raw));
+        }
+        Storage.prototype.setItem = () => {};
+      }, lv);
+      await page.reload();
+      await delay(220);
+      if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+      await click('[data-tab=workshop]');
+      if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+      await page.waitForSelector('[data-ws-act="expand"]');
+      await click('[data-ws-act="expand"]');
+      await delay(150);
+      await checkLayout(`${cols}x${rows}`, cols, rows);
+    }
+    // SD-7884385447 有资金态三处 UI 现金口径同步核验（关卖弹负/warn + 入库 info；开卖弹正/ok + 入库 0）
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.money = 2000;
+        raw.materials = 0;
+        raw.workers = 1;
+        raw.lastRealMs = Date.now();
+        if (raw.workshop?.layout?.['2,1']) {
+          raw.workshop.layout['2,1'].autoBuyMaterials = true;
+          raw.workshop.layout['2,1'].autoSellAmmo = false;
+        }
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+      Storage.prototype.setItem = () => {};
+    });
+    await page.reload();
+    await delay(220);
+    if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    await click('[data-act=toggle-ops-drawer]');
+    const topOff = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const topStockOff = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drOff = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const ftOff = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(topOff.text.startsWith('−') && topOff.cls.includes('warn'), `有资金关卖弹顶部应负/warn: ${JSON.stringify(topOff)}`);
+    assert.ok(topStockOff.text.startsWith('+') && topStockOff.cls.includes('info'), `有资金关卖弹入库货值应正/info: ${JSON.stringify(topStockOff)}`);
+    assert.ok(drOff.text.startsWith(topOff.text) && drOff.cls.includes('warn'), `抽屉应与顶部一致: ${drOff.text} vs ${topOff.text}`);
+    assert.equal(ftOff.text, topOff.text, `底部应与顶部一致: ${ftOff.text} vs ${topOff.text}`);
+    await click('[data-ws-cell="2,1"]');
+    await click('input[data-press-auto-sell="2,1"]');
+    const topOn = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const topStockOn = await page.$eval('[data-k=ws-top-stock]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const drOn = await page.$eval('[data-k=drawer-cash-net]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const ftOn = await page.$eval('[data-k=ws-footer-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    assert.ok(topOn.text.startsWith('+') && topOn.cls.includes('ok'), `开卖弹顶部应正/ok: ${JSON.stringify(topOn)}`);
+    assert.ok(topStockOn.text.startsWith('0') && topStockOn.cls.includes('muted'), `开卖弹入库货值应 0/muted: ${JSON.stringify(topStockOn)}`);
+    assert.ok(drOn.text.startsWith(topOn.text) && drOn.cls.includes('ok'), `开卖弹抽屉应与顶部一致: ${drOn.text} vs ${topOn.text}`);
+    assert.equal(ftOn.text, topOn.text, `开卖弹底部应与顶部一致: ${ftOn.text} vs ${topOn.text}`);
+    // SD-7885180300 盈利混合售卖（+36 金/分）底栏严禁出现「持续消耗现金」矛盾警示
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.money = 2000;
+        raw.materials = 0;
+        raw.workers = 6;
+        raw.proficiency = { pistol1: 300, rifle1: 300 };
+        raw.lastRealMs = Date.now();
+        raw.workshop.layout['0,1'].staff = 2;
+        raw.workshop.layout['1,1'] = { type: 'splitter', dir: 0 };
+        raw.workshop.layout['1,0'] = { type: 'belt', dir: 0 };
+        raw.workshop.layout['2,0'] = { type: 'press', dir: 0, recipe: 'pistol1', staff: 3, autoBuyMaterials: true, autoSellAmmo: true };
+        raw.workshop.layout['3,0'] = { type: 'belt', dir: 0 };
+        raw.workshop.layout['4,0'] = { type: 'bin', dir: 0 };
+        raw.workshop.layout['2,1'] = { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, autoBuyMaterials: true, autoSellAmmo: false };
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+      Storage.prototype.setItem = () => {};
+    });
+    await page.reload();
+    await delay(220);
+    if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    const mixTop = await page.$eval('[data-k=ws-top-cash]', (e) => ({ text: e.textContent.trim(), cls: e.className }));
+    const mixFt = await page.$eval('[data-k=ws-footer-cash]', (e) => e.textContent.trim());
+    const mixStop = await page.$('[data-k=ws-stop-status]');
+    assert.equal(mixTop.text, '+36 金/分', `混合盈利组顶部应为 +36 金/分: ${JSON.stringify(mixTop)}`);
+    assert.ok(mixTop.cls.includes('ok'), `混合盈利组顶部应为 ok 态: ${JSON.stringify(mixTop)}`);
+    assert.equal(mixFt, '+36 金/分', `混合盈利组底部应为 +36 金/分: ${mixFt}`);
+    assert.equal(mixStop, null, '混合盈利组底栏严禁误显持续消耗现金或停工告警');
+    // SD-7885870114 部分直售亏损组（−6 金/分）底栏应明确区分「部分机台直售不足以覆盖买料与工资」，严禁误称「未开自动卖弹」
+    await page.evaluate(() => {
+      for (const key of ['sprout-defense/save', 'sprout-defense/test-save']) {
+        const v = localStorage.getItem(key);
+        if (!v) continue;
+        const raw = JSON.parse(v);
+        raw.money = 2000;
+        raw.materials = 0;
+        raw.workers = 6;
+        raw.proficiency = { pistol1: 300, rifle1: 300 };
+        raw.lastRealMs = Date.now();
+        raw.workshop.layout['0,1'].staff = 2;
+        raw.workshop.layout['2,0'].staff = 1;
+        raw.workshop.layout['2,0'].autoSellAmmo = false;
+        raw.workshop.layout['2,1'].staff = 3;
+        raw.workshop.layout['2,1'].autoSellAmmo = true;
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
+      Storage.prototype.setItem = () => {};
+    });
+    await page.reload();
+    await delay(220);
+    if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+    await click('[data-tab=workshop]');
+    if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
+    const lossFt = await page.$eval('[data-k=ws-footer-cash]', (e) => e.textContent.trim());
+    const lossStop = await page.$eval('[data-k=ws-stop-status]', (e) => e.textContent.trim());
+    assert.equal(lossFt, '−6 金/分', `部分直售亏损组底部应为 −6 金/分: ${lossFt}`);
+    assert.ok(lossStop.includes('部分机台直售（+128 金/分）不足以覆盖买料与工资'), `部分直售亏损底栏文案应精准: ${lossStop}`);
+    assert.ok(!lossStop.includes('未开自动卖弹'), `部分机台已开直售时严禁称未开自动卖弹: ${lossStop}`);
+    await page.setViewport({ width: 1280, height: 800 });
   });
 
   if (errors.length) results.push('✖ 页面错误：' + JSON.stringify(errors));

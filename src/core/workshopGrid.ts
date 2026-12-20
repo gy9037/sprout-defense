@@ -5,9 +5,9 @@ import {
   WORKSHOP_GRID_BY_LEVEL,
   type RecipeId,
 } from './config.ts';
-import { getAmmoSellTierInfo, sellAmmoBatches } from './market.ts';
+import { getAmmoSellTierInfo, sellDirectAmmoBatch } from './market.ts';
 import { speedFactor } from './production.ts';
-import type { Report } from './report.ts';
+import { emptyReport, type Report } from './report.ts';
 import type { GameState } from './state.ts';
 
 export type WorkshopTileType = 'belt' | 'splitter' | 'source' | 'loader' | 'press' | 'bin';
@@ -1124,9 +1124,9 @@ function tryDeliverFromLoader(
 }
 
 /** 下一次工坊装料台或加工台完工的剩余毫秒数（供 advance 事件驱动步进，保证切片完全一致） */
-export function nextWorkshopEventMs(s: GameState): number {
+export function nextWorkshopEventMs(s: GameState, precomputedSnap?: WorkshopStaffSnapshot): number {
   if (!s.workshop.active) return Infinity;
-  const snap = getWorkshopStaffSnapshot(s);
+  const snap = precomputedSnap ?? getWorkshopStaffSnapshot(s);
   let next = Infinity;
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
@@ -1326,10 +1326,14 @@ function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnaps
 }
 
 /** 尝试为所有空闲加工台领半成品开批，并为所有空闲装料台按在途预留上限领原料开批 */
-export function settleWorkshopGrid(s: GameState, report: Report): void {
+export function settleWorkshopGrid(
+  s: GameState,
+  report: Report,
+  precomputedSnap?: WorkshopStaffSnapshot,
+): void {
   if (!s.workshop.active) return;
-  syncWorkshopStaffToBaseLine(s);
-  const snap = getWorkshopStaffSnapshot(s);
+  if (!precomputedSnap) syncWorkshopStaffToBaseLine(s);
+  const snap = precomputedSnap ?? getWorkshopStaffSnapshot(s);
 
   reassignInvalidInProgressLoaders(s, snap);
   flushPendingLoaderDeliveries(s, snap);
@@ -1350,9 +1354,14 @@ export function settleWorkshopGrid(s: GameState, report: Report): void {
 }
 
 /** 推进网格工坊装料台与加工台真实进度、按连通可达性投递半成品、结算成品与自动卖弹 */
-export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void {
+export function stepWorkshopGrid(
+  s: GameState,
+  dt: number,
+  report: Report,
+  precomputedSnap?: WorkshopStaffSnapshot,
+): void {
   if (!s.workshop.active || dt <= 0) return;
-  const snap = getWorkshopStaffSnapshot(s);
+  const snap = precomputedSnap ?? getWorkshopStaffSnapshot(s);
 
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
@@ -1396,7 +1405,6 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       cell.inProgress = false;
       cell.progressMs = 0;
       cell.inProgressRecipe = undefined;
-      s.ammo[recipe] += r.roundsPerBatch;
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
       report.ammoProduced[recipe] += r.roundsPerBatch;
@@ -1419,36 +1427,56 @@ export function stepWorkshopGrid(s: GameState, dt: number, report: Report): void
       const pressAutoSell =
         cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
       if (pressAutoSell) {
-        // RC7 #22：按单台执行自动卖弹，且不低于同弹种其他已开启自动卖弹加工台的最高保留阈值
-        let keep = Math.max(0, Math.floor(cell.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24));
-        for (const other of Object.values(s.workshop.layout)) {
-          if (other.type !== 'press') continue;
-          const oRec: RecipeId = other.recipe ?? 'pistol1';
-          if (oRec !== recipe) continue;
-          const oSell =
-            other.autoSellAmmo !== undefined ? Boolean(other.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
-          if (!oSell) continue;
-          keep = Math.max(keep, Math.max(0, Math.floor(other.autoSellKeepRounds ?? s.workshop.autoSellKeepRounds ?? 24)));
+        // #22：仅按该台完工瞬间开关直售本台新产批次（100% 直售，绝不入仓、绝不触碰既有仓库库存）
+        const sold = sellDirectAmmoBatch(s, recipe, 1, s.lastRealMs);
+        if (sold.ok && sold.batchesSold > 0) {
+          report.income += sold.revenue;
+          report.autoSoldBatches[recipe] += sold.batchesSold;
+          report.autoSoldRounds[recipe] += sold.batchesSold * r.roundsPerBatch;
+          report.autoSoldIncome += sold.revenue;
         }
-        const excessBatches = Math.floor((s.ammo[recipe] - keep) / r.roundsPerBatch);
-        if (excessBatches > 0) {
-          const sold = sellAmmoBatches(s, recipe, excessBatches, s.lastRealMs);
-          if (sold.ok && sold.batchesSold > 0) {
-            report.income += sold.revenue;
-            report.autoSoldBatches[recipe] += sold.batchesSold;
-            report.autoSoldRounds[recipe] += sold.batchesSold * r.roundsPerBatch;
-            report.autoSoldIncome += sold.revenue;
-          }
-        }
+      } else {
+        s.ammo[recipe] += r.roundsPerBatch;
       }
     }
   }
 }
 
+export type WorkshopSupplyStatus = 'sustainable' | 'blocked' | 'finite_stock' | 'no_supply' | 'low_cash' | 'idle';
+
 export interface WorkshopForecast {
   roundsPerMin: Record<RecipeId, number>;
+  /** 稳态未自动售出、进入仓库的各弹种产出（发/分） */
+  stockedRoundsPerMin: Record<RecipeId, number>;
   materialsPerMin: number;
+  /** 已占领资源点免费原料供给（份/分） */
+  freeMaterialsPerMin: number;
+  /** 已占领资源点免费金币供给（金/分） */
+  freeGoldPerMin: number;
+  /** 存在有限库存耗尽风险时，库存充足期的短期工坊现金净流（金/分）；其余为 null */
+  shortTermNetGoldPerMin: number | null;
+  /** 存在有限库存耗尽风险时，预计仓库原料耗尽所需分钟数；其余为 null */
+  stockRunwayMins: number | null;
+  /** 稳态自动卖弹预计现金销售收入（金/分；仅计入可持续供料且开启 autoSellAmmo 的运转压弹台） */
+  autoSellIncomePerMin: number;
+  /** 稳态自动买料预计现金支出（金/分；已扣减免费资源点原料抵扣） */
+  autoBuyExpensePerMin: number;
+  /** 船员工资现金支出（金/分；核心技师免薪，全局仅扣一次） */
+  wagesPerMin: number;
+  /** 稳态预计现金净流（金/分）= autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin */
   netGoldPerMin: number;
+  /** 稳态未售入库货值（金/分；按当前阶梯收购价折算，仅计入关闭 autoSellAmmo 的运转压弹台，不计现金收入） */
+  stockedValuePerMin: number;
+  /** 逐台加工台稳态可持续完工速率（批/分；严格按真实传送带/分流器路由、背压与单台供料核算） */
+  batchesByPress: Record<string, number>;
+  /** 因在途物料无法卸货而导致共享线路堵死的受阻加工台坐标列表 */
+  blockedPressIds: string[];
+  /** 供料可持续状态 */
+  supplyStatus: WorkshopSupplyStatus;
+  /** 供料状态或瞬态不可靠估算原因提示 */
+  supplyNote: string | null;
+  /** 当前预估是否属于可长期维持的稳态估算（有限库存耗尽前或资金见底风险时为 false） */
+  isReliableSteadyState: boolean;
   connectedLoaderCount: number;
   runningLoaderCount: number;
   connectedPressCount: number;
@@ -1458,41 +1486,546 @@ export interface WorkshopForecast {
   balanceStatus: BalanceStatus;
 }
 
-/** 稳态每分钟工坊产量与净产金预览（按真实两工序瓶颈节流，联动离线盈利/防亏冻结判定） */
-export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): WorkshopForecast {
-  const snap = getWorkshopStaffSnapshot(s);
-  const bal = evaluateWorkshopBalance(s, snap);
-  const roundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
-  let materialsPerMin = 0;
-  let netGoldPerMin = 0;
+interface BlockedLoaderInfo {
+  loaderId: string;
+  recipe: RecipeId;
+  blockedPressIds: string[];
+}
 
-  for (const id of snap.runningPressIds) {
-    const cell = s.workshop.layout[id];
+interface SteadyProbeResult {
+  batchesByPress: Record<string, number>;
+  autoSpentMoneyPerMin: number;
+  totalBatchesPerMin: number;
+  warmupBatches: number;
+  warmupSpentMoney: number;
+  lastMinBatches: number;
+  endMoney: number;
+  endMaterials: number;
+  blockedLoaders: BlockedLoaderInfo[];
+}
+
+/**
+ * 纯无副作用稳态微模拟：
+ * - 完整保留真实在途物料/队列/装料状态（cloneLayout）与真实工资周期相位（initialClockMs），
+ *   准确检出在途撤人堵料死锁与发薪前临界资金断流；
+ * - 冻结熟练度与当日阶梯价，先预热 1 分钟再采样 4 分钟（末分钟单独统计以识别中途耗尽资金），
+ *   得出与实机 100% 同源的逐台稳态吞吐。
+ */
+function runWorkshopSteadyProbe(
+  s: GameState,
+  snap: WorkshopStaffSnapshot,
+  nowRealMs: number | undefined,
+  opts: {
+    freeMatPerMin: number;
+    freeGoldPerMin: number;
+    initialMaterials: number;
+    initialMoney: number;
+    wagesPerMin: number;
+    allowAutoBuy: boolean;
+    preserveRuntimeWip: boolean;
+    initialClockMs?: number;
+  },
+): SteadyProbeResult {
+  const clonedLayout = opts.preserveRuntimeWip
+    ? cloneLayout(s.workshop.layout)
+    : cloneStructuralLayout(s.workshop.layout);
+  if (!opts.allowAutoBuy) {
+    for (const cell of Object.values(clonedLayout)) {
+      if (cell.type === 'press') cell.autoBuyMaterials = false;
+    }
+  }
+  const startClockMs = opts.initialClockMs ?? (opts.preserveRuntimeWip ? s.clockMs : 0);
+  const sim: GameState = {
+    ...s,
+    clockMs: startClockMs,
+    lastRealMs: nowRealMs ?? s.lastRealMs,
+    money: Math.max(0, opts.initialMoney),
+    materials: Math.max(0, opts.initialMaterials),
+    ammo: { pistol1: 0, rifle1: 0 },
+    proficiency: { ...s.proficiency },
+    learned: { ...s.learned },
+    dailySales: s.dailySales
+      ? { ...s.dailySales, batchesSold: { ...s.dailySales.batchesSold } }
+      : s.dailySales,
+    flags: { ...s.flags, firstAmmoTaskPaid: true },
+    lines: s.lines.map((l) => ({ ...l })),
+    workshop: {
+      ...s.workshop,
+      active: true,
+      layout: clonedLayout,
+      history: [],
+    },
+    recentCashLedger: [],
+  };
+
+  const WARMUP_MS = MINUTE_MS;
+  const MEASURE_MINS = 4;
+  const freeMat = Math.max(0, opts.freeMatPerMin);
+  const freeGold = Math.max(0, opts.freeGoldPerMin);
+  const wages = Math.max(0, opts.wagesPerMin);
+  const hasMinuteTick = freeMat > 0 || freeGold > 0 || wages > 0;
+  let nextMinAt = hasMinuteTick ? (Math.floor(sim.clockMs / MINUTE_MS) + 1) * MINUTE_MS : Infinity;
+
+  const runWindow = (durationMs: number): Report => {
+    const rep = emptyReport();
+    let rem = durationMs;
+    settleWorkshopGrid(sim, rep, snap);
+    while (rem > 0) {
+      let dt = Math.min(rem, nextWorkshopEventMs(sim, snap));
+      if (hasMinuteTick) {
+        dt = Math.min(dt, Math.max(1, nextMinAt - sim.clockMs));
+      }
+      if (!Number.isFinite(dt) || dt <= 0) break;
+      stepWorkshopGrid(sim, dt, rep, snap);
+      // 冻结熟练度与当日阶梯销量，确保稳态采样严格锚定当前状态
+      sim.proficiency.pistol1 = s.proficiency.pistol1;
+      sim.proficiency.rifle1 = s.proficiency.rifle1;
+      if (sim.dailySales && s.dailySales) {
+        sim.dailySales.batchesSold.pistol1 = s.dailySales.batchesSold.pistol1;
+        sim.dailySales.batchesSold.rifle1 = s.dailySales.batchesSold.rifle1;
+      }
+      sim.clockMs += dt;
+      rem -= dt;
+      if (hasMinuteTick && sim.clockMs >= nextMinAt) {
+        if (freeMat > 0) sim.materials += freeMat;
+        if (freeGold > 0) sim.money += freeGold;
+        if (wages > 0) sim.money = Math.max(0, sim.money - wages);
+        nextMinAt += MINUTE_MS;
+      }
+      settleWorkshopGrid(sim, rep, snap);
+    }
+    return rep;
+  };
+
+  let warmupRep = emptyReport();
+  let measurePreRep = emptyReport();
+  let measureLastRep = emptyReport();
+  withSuppressedWorkshopFlowEvents(() => {
+    warmupRep = runWindow(WARMUP_MS);
+    measurePreRep = runWindow((MEASURE_MINS - 1) * MINUTE_MS);
+    measureLastRep = runWindow(MINUTE_MS);
+  });
+
+  const byPressPre = measurePreRep.producedByPress ?? {};
+  const byPressLast = measureLastRep.producedByPress ?? {};
+  const batchesByPress: Record<string, number> = {};
+  let totalBatchesPerMin = 0;
+  for (const pid of snap.runningPressIds) {
+    const cell = s.workshop.layout[pid];
     if (!cell) continue;
-    const recipe: RecipeId = cell.recipe ?? 'pistol1';
-    if (!s.learned[recipe]) continue;
-    const ratio = bal.pressBalance[id]?.pressRatio ?? 0;
-    if (ratio <= 0) continue;
-    const r = RECIPES[recipe];
-    const target = pressTargetMs(s, recipe, snap.pressStaff[id] ?? 1);
-    const batchesPerMin = (MINUTE_MS / target) * ratio;
-    roundsPerMin[recipe] += batchesPerMin * r.roundsPerBatch;
-    materialsPerMin += batchesPerMin * r.materialsPerBatch;
-    const unitPrice = getAmmoSellTierInfo(s, recipe, nowRealMs).unitPrice;
-    const netPerBatch = Math.max(0, unitPrice - r.materialsPerBatch * ECONOMY.materialPrice);
-    netGoldPerMin += batchesPerMin * netPerBatch;
+    const rec: RecipeId = cell.recipe ?? 'pistol1';
+    const r = RECIPES[rec];
+    const totalRounds = (byPressPre[pid] ?? 0) + (byPressLast[pid] ?? 0);
+    const bpm = totalRounds / r.roundsPerBatch / MEASURE_MINS;
+    batchesByPress[pid] = bpm;
+    totalBatchesPerMin += bpm;
+  }
+
+  // 检测预热与采样结束后仍被在途物料挂起堵死的装料台及其受阻加工台坐标
+  const runningPressSet = new Set(snap.runningPressIds);
+  const blockedLoaders: BlockedLoaderInfo[] = [];
+  for (const lid of snap.runningLoaderIds) {
+    const lc = sim.workshop.layout[lid];
+    if (!lc || !lc.pendingDeliveryRecipe) continue;
+    const rec = lc.pendingDeliveryRecipe;
+    const reachable = snap.diagnosis.loaderToPresses[lid] ?? [];
+    const blockedPressIds = reachable.filter((pid) => {
+      const pc = s.workshop.layout[pid];
+      return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && !runningPressSet.has(pid);
+    });
+    blockedLoaders.push({
+      loaderId: lid,
+      recipe: rec,
+      blockedPressIds: blockedPressIds.length > 0 ? blockedPressIds : reachable,
+    });
   }
 
   return {
+    batchesByPress,
+    autoSpentMoneyPerMin: (measurePreRep.autoSpentMoney + measureLastRep.autoSpentMoney) / MEASURE_MINS,
+    totalBatchesPerMin,
+    warmupBatches: warmupRep.batchesCompleted,
+    warmupSpentMoney: warmupRep.autoSpentMoney,
+    lastMinBatches: measureLastRep.batchesCompleted,
+    endMoney: sim.money,
+    endMaterials: sim.materials,
+    blockedLoaders,
+  };
+}
+
+/**
+ * 稳态每分钟工坊产量、预计现金流与入库货值预览：
+ * 1. 保留真实在途物料、队列与工资周期相位，准确检测在途撤人堵料死锁与发薪前临界资金断流；
+ * 2. 显式分离有限库存短期收益与 0 初始仓料长期可持续收益（含据点免费料/金），杜绝短期盈利误标为可持续；
+ * 3. 稳态速率采用相位无关干净采样，消除运行态离散批数抖动，船员工资全局仅扣一次。
+ */
+export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): WorkshopForecast {
+  const snap = getWorkshopStaffSnapshot(s);
+  const bal = evaluateWorkshopBalance(s, snap);
+  const wagesPerMin = s.workers * ECONOMY.wagePerWorkerPerMinute;
+  let freeMaterialsPerMin = 0;
+  let freeGoldPerMin = 0;
+  for (const tile of s.world.tiles) {
+    const rp = tile.resourcePoint;
+    if (rp && rp.owner === 'player') {
+      freeMaterialsPerMin += Math.max(0, rp.yieldMaterialsPerMin ?? 0);
+      freeGoldPerMin += Math.max(0, rp.yieldMoneyPerMin ?? 0);
+    }
+  }
+
+  const roundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+  const stockedRoundsPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+  const batchesByPress: Record<string, number> = {};
+  let materialsPerMin = 0;
+  let autoSellIncomePerMin = 0;
+  let autoBuyExpensePerMin = 0;
+  let stockedValuePerMin = 0;
+
+  const activePressIds = snap.runningPressIds.filter((pid) => {
+    const cell = s.workshop.layout[pid];
+    if (!cell || cell.type !== 'press') return false;
+    const rec: RecipeId = cell.recipe ?? 'pistol1';
+    return Boolean(s.learned[rec]);
+  });
+
+  if (!s.workshop.active || snap.runningLoaderIds.length === 0 || activePressIds.length === 0) {
+    return {
+      roundsPerMin,
+      stockedRoundsPerMin,
+      materialsPerMin: 0,
+      freeMaterialsPerMin,
+      freeGoldPerMin,
+      shortTermNetGoldPerMin: null,
+      stockRunwayMins: null,
+      autoSellIncomePerMin: 0,
+      autoBuyExpensePerMin: 0,
+      wagesPerMin,
+      netGoldPerMin: -wagesPerMin,
+      stockedValuePerMin: 0,
+      batchesByPress,
+      blockedPressIds: [],
+      supplyStatus: 'idle',
+      supplyNote: !snap.diagnosis.ok
+        ? '流水线未连通（仅计工资）'
+        : '装料台或加工台无人值守（仅计工资）',
+      isReliableSteadyState: true,
+      connectedLoaderCount: snap.diagnosis.connectedLoaderIds.length,
+      runningLoaderCount: snap.runningLoaderIds.length,
+      connectedPressCount: snap.diagnosis.connectedPressIds.length,
+      runningPressCount: snap.runningPressIds.length,
+      understaffedPressCount: snap.understaffedPressIds.length,
+      effectiveBatchesPerMin: 0,
+      balanceStatus: bal.overallStatus,
+    };
+  }
+
+  let anyAutoBuyPress = false;
+  let anyNoBuyPress = false;
+  let minRecipeNeed = Infinity;
+
+  for (const pid of activePressIds) {
+    const cell = s.workshop.layout[pid]!;
+    const rec: RecipeId = cell.recipe ?? 'pistol1';
+    const need = RECIPES[rec].materialsPerBatch;
+    if (need < minRecipeNeed) minRecipeNeed = need;
+    if (cell.autoBuyMaterials) {
+      anyAutoBuyPress = true;
+    } else {
+      anyNoBuyPress = true;
+    }
+  }
+  if (!Number.isFinite(minRecipeNeed)) minRecipeNeed = 2;
+
+  const summarizeProbe = (p: SteadyProbeResult) => {
+    let sell = 0;
+    let buy = 0;
+    let mat = 0;
+    let stockVal = 0;
+    const rPerMin: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+    const sRounds: Record<RecipeId, number> = { pistol1: 0, rifle1: 0 };
+    const bByPress: Record<string, number> = {};
+    for (const pid of activePressIds) {
+      const cell = s.workshop.layout[pid]!;
+      const rec: RecipeId = cell.recipe ?? 'pistol1';
+      const r = RECIPES[rec];
+      const bpm = p.batchesByPress[pid] ?? 0;
+      bByPress[pid] = bpm;
+      const rounds = bpm * r.roundsPerBatch;
+      rPerMin[rec] += rounds;
+      mat += bpm * r.materialsPerBatch;
+      const unitPrice = getAmmoSellTierInfo(s, rec, nowRealMs).unitPrice;
+      const batchValue = bpm * unitPrice;
+      if (cell.autoSellAmmo) {
+        sell += batchValue;
+      } else {
+        sRounds[rec] += rounds;
+        stockVal += batchValue;
+      }
+      if (freeMaterialsPerMin === 0 && cell.autoBuyMaterials) {
+        buy += bpm * r.materialsPerBatch * ECONOMY.materialPrice;
+      }
+    }
+    if (freeMaterialsPerMin > 0) {
+      buy = p.autoSpentMoneyPerMin;
+    }
+    return {
+      sell,
+      buy,
+      mat,
+      stockVal,
+      net: sell - buy - wagesPerMin,
+      rPerMin,
+      sRounds,
+      bByPress,
+    };
+  };
+
+  const fmtSigned = (n: number): string => {
+    const v = Math.round(n * 10) / 10;
+    return v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0';
+  };
+
+  // 1. 真实钱包 + 真实在途态 + 真实工资周期相位存活/堵料探测（Step A）
+  let realProbe: SteadyProbeResult | null = null;
+  if (anyAutoBuyPress || freeMaterialsPerMin > 0) {
+    realProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+      freeMatPerMin: freeMaterialsPerMin,
+      freeGoldPerMin,
+      initialMaterials: s.materials,
+      initialMoney: s.money,
+      wagesPerMin,
+      allowAutoBuy: anyAutoBuyPress,
+      preserveRuntimeWip: true,
+      initialClockMs: s.clockMs,
+    });
+  } else {
+    // 全部关买料且无免费料时，也检测是否存在在途堵料死锁
+    const hasAnyWip = snap.runningLoaderIds.some((lid) => {
+      const lc = s.workshop.layout[lid];
+      return Boolean(lc && (lc.inProgress || lc.pendingDeliveryRecipe));
+    });
+    if (hasAnyWip) {
+      realProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+        freeMatPerMin: 0,
+        freeGoldPerMin: 0,
+        initialMaterials: 0,
+        initialMoney: 0,
+        wagesPerMin: 0,
+        allowAutoBuy: false,
+        preserveRuntimeWip: true,
+        initialClockMs: s.clockMs,
+      });
+    }
+  }
+
+  const blockedLoaders = realProbe?.blockedLoaders ?? [];
+  const blockedPressIdSet = new Set<string>();
+  for (const bl of blockedLoaders) {
+    for (const pid of bl.blockedPressIds) blockedPressIdSet.add(pid);
+  }
+  const blockedPressIds = [...blockedPressIdSet];
+
+  // 检测真实钱包是否因资金耗尽（含发薪前扣款断流或非售卖台耗尽）而在采样末分钟停摆
+  const minBuyCost = minRecipeNeed * ECONOMY.materialPrice;
+  const realStalledLowCash = Boolean(
+    anyAutoBuyPress &&
+      realProbe &&
+      blockedLoaders.length === 0 &&
+      (realProbe.totalBatchesPerMin <= 0 ||
+        (realProbe.lastMinBatches <= 0 && realProbe.endMoney < minBuyCost && freeMaterialsPerMin === 0)),
+  );
+
+  // 2. 相位无关长期稳态采样（Step B：0 初始仓料 + 充足资金 + 干净相位，消除运行态离散批数抖动与有限库存干扰）
+  let longProbe: SteadyProbeResult | null = null;
+  if (realProbe && !realStalledLowCash && blockedLoaders.length === 0 && (anyAutoBuyPress || freeMaterialsPerMin > 0)) {
+    longProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+      freeMatPerMin: freeMaterialsPerMin,
+      freeGoldPerMin: 0,
+      initialMaterials: 0,
+      initialMoney: 1_000_000,
+      wagesPerMin: 0,
+      allowAutoBuy: anyAutoBuyPress,
+      preserveRuntimeWip: false,
+      initialClockMs: 0,
+    });
+  } else if (realProbe && !realStalledLowCash && realProbe.totalBatchesPerMin > 0) {
+    // 局部支路堵料但仍有独立支路产出时，沿用真实在途探测结果
+    longProbe = realProbe;
+  }
+
+  const probe = longProbe;
+  const sustainableBatches = probe?.totalBatchesPerMin ?? 0;
+
+  if (probe && sustainableBatches > 0) {
+    const sum = summarizeProbe(probe);
+    roundsPerMin.pistol1 = sum.rPerMin.pistol1;
+    roundsPerMin.rifle1 = sum.rPerMin.rifle1;
+    stockedRoundsPerMin.pistol1 = sum.sRounds.pistol1;
+    stockedRoundsPerMin.rifle1 = sum.sRounds.rifle1;
+    materialsPerMin = sum.mat;
+    autoSellIncomePerMin = sum.sell;
+    autoBuyExpensePerMin = sum.buy;
+    stockedValuePerMin = sum.stockVal;
+    for (const pid of activePressIds) batchesByPress[pid] = sum.bByPress[pid] ?? 0;
+  } else {
+    for (const pid of activePressIds) batchesByPress[pid] = 0;
+  }
+
+  const formatBlockedNote = (): string => {
+    const first = blockedLoaders[0]!;
+    const recName = RECIPES[first.recipe].name.replace('一级', '');
+    const targetTxt = blockedPressIds.map((id) => `(${id})`).join('、');
+    return `在途${recName}料在${targetTxt}停工/缺人处堵死共享线路（0 产出），请为${targetTxt}复员、调整配方或清理线路`;
+  };
+
+  let supplyStatus: WorkshopSupplyStatus = 'sustainable';
+  let supplyNote: string | null = null;
+  let isReliableSteadyState = true;
+  let shortTermNetGoldPerMin: number | null = null;
+  let stockRunwayMins: number | null = null;
+
+  // 3. 堵料死锁、资金不足（含发薪前断流）、有限库存（含灯塔+仓料短期/长期分离）与缺料状态判定
+  if (sustainableBatches <= 0) {
+    if (blockedLoaders.length > 0) {
+      supplyStatus = 'blocked';
+      isReliableSteadyState = true;
+      supplyNote = formatBlockedNote();
+    } else if (anyAutoBuyPress) {
+      supplyStatus = 'low_cash';
+      isReliableSteadyState = false;
+      const wageRemMs = MINUTE_MS - (s.clockMs % MINUTE_MS);
+      let causedByPaydayPhase = false;
+      if (wagesPerMin > 0 && wageRemMs < MINUTE_MS) {
+        const phase0Probe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+          freeMatPerMin: freeMaterialsPerMin,
+          freeGoldPerMin,
+          initialMaterials: s.materials,
+          initialMoney: s.money,
+          wagesPerMin,
+          allowAutoBuy: anyAutoBuyPress,
+          preserveRuntimeWip: true,
+          initialClockMs: 0,
+        });
+        causedByPaydayPhase = phase0Probe.totalBatchesPerMin > 0 && phase0Probe.lastMinBatches > 0;
+      }
+      if (causedByPaydayPhase) {
+        const remSec = Math.max(1, Math.ceil(wageRemMs / 1000));
+        supplyNote = `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），发薪与非直售采购后余额不足以采购下一批直售料，无法维持生产（稳态按停产仅计工资）`;
+      } else if (realProbe && realProbe.warmupSpentMoney > 0) {
+        supplyNote = '当前金币按实际采购顺序将被非售卖台耗尽，无法形成持续现金回流（稳态按停产仅计工资）';
+      } else {
+        supplyNote = '金币不足以补齐首批原料，停开新批（仅计工资）';
+      }
+    } else if (s.materials >= minRecipeNeed) {
+      // 仅靠仓库现有库存短期维持：展示当前在产发数/未售入库货值，但绝不把有限库存计为稳态卖弹现金盈利
+      const shortProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+        freeMatPerMin: 0,
+        freeGoldPerMin: 0,
+        initialMaterials: 100_000,
+        initialMoney: 0,
+        wagesPerMin: 0,
+        allowAutoBuy: false,
+        preserveRuntimeWip: false,
+        initialClockMs: 0,
+      });
+      for (const pid of activePressIds) {
+        const cell = s.workshop.layout[pid]!;
+        const rec: RecipeId = cell.recipe ?? 'pistol1';
+        const r = RECIPES[rec];
+        const bpm = shortProbe.batchesByPress[pid] ?? 0;
+        const rounds = bpm * r.roundsPerBatch;
+        roundsPerMin[rec] += rounds;
+        materialsPerMin += bpm * r.materialsPerBatch;
+        if (!cell.autoSellAmmo) {
+          const unitPrice = getAmmoSellTierInfo(s, rec, nowRealMs).unitPrice;
+          stockedRoundsPerMin[rec] += rounds;
+          stockedValuePerMin += bpm * unitPrice;
+        }
+      }
+      const shortTermBatches = Math.floor(s.materials / minRecipeNeed);
+      supplyStatus = 'finite_stock';
+      isReliableSteadyState = false;
+      supplyNote = `仅靠现有 ${s.materials} 份库存短期维持（约可产 ${shortTermBatches} 批，耗尽后将停产），稳态现金按 0 产计`;
+    } else {
+      supplyStatus = 'no_supply';
+      isReliableSteadyState = true;
+      supplyNote = '缺原料且未开自动买料，当前停产（仅计工资）';
+    }
+  } else {
+    const netCheck = autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin;
+    // 检测存在有限仓料且正在净消耗（如灯塔+500料短期盈利但耗尽后长期亏损/降产）
+    let finiteStockDrift = false;
+    if (anyNoBuyPress && s.materials > 0 && realProbe && blockedLoaders.length === 0) {
+      const shortSum = summarizeProbe(realProbe);
+      const stockDraining = realProbe.endMaterials < s.materials;
+      const longWorseThanShort =
+        netCheck < shortSum.net - 0.5 || sustainableBatches < realProbe.totalBatchesPerMin - 0.05;
+      if (stockDraining && longWorseThanShort) {
+        finiteStockDrift = true;
+        const drainPerMin = Math.max(0.1, (s.materials - realProbe.endMaterials) / 5);
+        stockRunwayMins = Math.max(1, Math.round(s.materials / drainPerMin));
+        shortTermNetGoldPerMin = Math.round(shortSum.net * 10) / 10;
+        supplyStatus = 'finite_stock';
+        isReliableSteadyState = false;
+        const acctTxt =
+          freeGoldPerMin > 0
+            ? `（含据点 +${freeGoldPerMin} 金/分，账户净 ${fmtSigned(netCheck + freeGoldPerMin)} 金/分）`
+            : '';
+        supplyNote = `现有 ${s.materials} 份库存约 ${stockRunwayMins} 分钟耗尽：库存期工坊 ${fmtSigned(shortSum.net)} 金/分，耗尽后长期工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+      }
+    }
+
+    if (blockedLoaders.length > 0) {
+      supplyNote = formatBlockedNote();
+    } else if (!finiteStockDrift && netCheck < 0 && autoBuyExpensePerMin > 0) {
+      const runwayMins = s.money / Math.abs(netCheck);
+      if (runwayMins < 5) {
+        const minsTxt = Math.max(0.1, Math.round(runwayMins * 10) / 10);
+        supplyStatus = runwayMins < 1 ? 'low_cash' : 'sustainable';
+        isReliableSteadyState = false;
+        supplyNote = `现金持续净流出，按当前余额预计约 ${minsTxt} 分钟后见底`;
+      } else if (anyNoBuyPress && freeMaterialsPerMin === 0) {
+        supplyNote =
+          s.materials >= minRecipeNeed
+            ? `未开买料机台在现有 ${s.materials} 份库存耗尽后停产；稳态仅计可持续供料机台`
+            : '未开买料机台无可持续供料（稳态 0 产），开买料机台持续净流出';
+      }
+    } else if (!finiteStockDrift && freeMaterialsPerMin > 0 && !anyAutoBuyPress) {
+      supplyNote = `由已占领资源点免费供料（+${freeMaterialsPerMin} 份/分）维持稳态`;
+    } else if (!finiteStockDrift && anyNoBuyPress && freeMaterialsPerMin === 0) {
+      supplyNote =
+        s.materials >= minRecipeNeed
+          ? `未开买料机台在现有 ${s.materials} 份库存耗尽后停产；稳态仅计可持续供料机台`
+          : '未开买料机台缺料停产（稳态 0 产）';
+    }
+  }
+
+  const netGoldPerMin = autoSellIncomePerMin - autoBuyExpensePerMin - wagesPerMin;
+
+  return {
     roundsPerMin,
+    stockedRoundsPerMin,
     materialsPerMin,
+    freeMaterialsPerMin,
+    freeGoldPerMin,
+    shortTermNetGoldPerMin,
+    stockRunwayMins,
+    autoSellIncomePerMin,
+    autoBuyExpensePerMin,
+    wagesPerMin,
     netGoldPerMin,
+    stockedValuePerMin,
+    batchesByPress,
+    blockedPressIds,
+    supplyStatus,
+    supplyNote,
+    isReliableSteadyState,
     connectedLoaderCount: snap.diagnosis.connectedLoaderIds.length,
     runningLoaderCount: snap.runningLoaderIds.length,
     connectedPressCount: snap.diagnosis.connectedPressIds.length,
     runningPressCount: snap.runningPressIds.length,
     understaffedPressCount: snap.understaffedPressIds.length,
-    effectiveBatchesPerMin: bal.effectiveBatchesPerMin,
+    effectiveBatchesPerMin: sustainableBatches,
     balanceStatus: bal.overallStatus,
   };
 }
