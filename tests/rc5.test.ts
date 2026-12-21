@@ -113,7 +113,9 @@ test('RC5 稳态产量与离线盈利/防亏判定随 1/2/3 人加速精确同�
   assert.equal(setPressStaff(s, '2,1', 3).ok, true);
   const f3 = evaluateWorkshopForecast(s);
   assert.ok(f3.roundsPerMin.pistol1 > 260 && f3.roundsPerMin.pistol1 < 268); // 2.2× ≈ 264 发/分
-  assert.ok(f3.netGoldPerMin > f2.netGoldPerMin && f2.netGoldPerMin > f1.netGoldPerMin);
+  assert.ok(f3.stockedValuePerMin > f2.stockedValuePerMin && f2.stockedValuePerMin > f1.stockedValuePerMin);
+  assert.equal(f1.netGoldPerMin, -2);
+  assert.equal(f3.netGoldPerMin, -3);
 
   // 3 人运转盈利，离线应解锁可收益
   assert.equal(evaluateOfflineProfitability(s).isLoss, false);
