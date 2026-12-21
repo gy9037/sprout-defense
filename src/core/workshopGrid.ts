@@ -1936,9 +1936,10 @@ function runWorkshopSteadyProbe(
           if (sustBurn > 0.05) {
             burnPerMin = sustBurn;
             sustainedAutoSpentPerMin = sustProbe.autoSpentMoneyPerMin;
-            // 若 5 分钟主采样窗内尚未耗尽初始库存（如手购 250 / 500 份料），继续推进轻量尾窗捕获真实首次付费补料时刻
+            // 若 5 分钟主采样窗内尚未耗尽初始库存（如手购 250 / 500 / 1025 / 1100 份料），
+            // 继续推进轻量尾窗捕获真实首次付费补料时刻（上限覆盖 8 小时离线窗 480 分钟，见首购或遣散即停）
             if (firstPaidBuyMs === null && dismissedWorkers === 0) {
-              while (firstPaidBuyMs === null && sim.clockMs - startClockMs < 30 * MINUTE_MS) {
+              while (firstPaidBuyMs === null && dismissedWorkers === 0 && sim.clockMs - startClockMs < 480 * MINUTE_MS) {
                 runWindow(MINUTE_MS);
               }
             }
@@ -1950,7 +1951,10 @@ function runWorkshopSteadyProbe(
                 moneyAtStockExhaust = sim.money;
               }
             } else {
-              localStockConsumeMins = 5;
+              // 超出探测上限时严禁回退为误导性的固定「5 分钟」
+              localStockConsumeMins = null;
+              stockExhaustMinFloat = (sim.clockMs - startClockMs) / MINUTE_MS;
+              moneyAtStockExhaust = sim.money;
             }
           }
         }
@@ -2778,9 +2782,10 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
             ? '含据点'
             : '含代加工';
       const curWages = s.workers * ECONOMY.wagePerWorkerPerMinute;
-      // 当剩余 disMin 分钟全部落入 5 分钟实测窗内（如第 416/417/418 分钟），直接按余额耗至遣散的真实均值计算，避免 4 分钟尾窗均值漏算首分钟采购
+      // 只要已定位到余额耗尽并触发首次欠薪遣散的完整时段（如第 410/414/416/417 分钟），
+      // 均按完整时段真实均值（-s.money / disMin）计算，避免仅取 4 分钟尾窗均值导致跨段偏差
       const buyPhaseAcct =
-        disMin <= 5 && realProbe.endMoney <= 0
+        realProbe.firstDismissalMs !== null && realProbe.postDismissalEndWorkers !== null
           ? -s.money / disMin
           : -realProbe.autoSpentMoneyPerMin - curWages + fixedExtraGold;
       const buyPhaseNet = buyPhaseAcct - fixedExtraGold;
@@ -2837,14 +2842,19 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
           const buyAcctTxt =
             fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned(buyPhaseAcct)} 金/分` : '';
           if (realProbe.settledCycleEstimatedDismissal > 0 && realProbe.settledCycleEstimatedEndWorkers !== null) {
-            supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟末将欠薪遣散 ${realProbe.settledCycleEstimatedDismissal} 人（降至 ${realProbe.settledCycleEstimatedEndWorkers} 人），此后长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+            // 距首次欠薪遣散 ≤15 分钟时（如第 410/414 分钟），停购尾段显著拉低剩余均值，直接按余额耗尽完整时段均值计算
+            const disBuyPhaseAcct = transMins <= 15 ? -s.money / transMins : buyPhaseAcct;
+            const disBuyPhaseNet = disBuyPhaseAcct - fixedExtraGold;
+            const disBuyAcctTxt =
+              fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned2(disBuyPhaseAcct)} 金/分` : '';
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned2(disBuyPhaseNet)} 金/分${disBuyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟末将欠薪遣散 ${realProbe.settledCycleEstimatedDismissal} 人（降至 ${realProbe.settledCycleEstimatedEndWorkers} 人），此后长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           } else if (realProbe.settledCycleStockConsumeMins !== null && realProbe.settledCycleStockConsumeMins > 0) {
             const cMins = realProbe.settledCycleStockConsumeMins;
             const firstBuySecTxt =
               realProbe.settledCycleStockConsumeSec !== null && realProbe.settledCycleStockConsumeSec > 0
                 ? `（约第 ${realProbe.settledCycleStockConsumeSec}s 首次付费补料）`
                 : '';
-            supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${cMins} 分钟先消耗库存${firstBuySecTxt}，仅离线 ≤${cMins} 分钟盈利不冻结；随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，跨入采购期离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${cMins} 分钟先消耗库存${firstBuySecTxt}，实际离线冻结临界取决于离开状态与离线时长，不等同于首次付料时刻；随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，持续采购期离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           } else {
             supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           }
