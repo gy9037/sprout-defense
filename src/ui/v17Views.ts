@@ -2,7 +2,6 @@ import { renderIcon } from '../assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART, machineSpriteStyle } from '../assets/scenes.ts';
 import * as act from '../core/actions.ts';
 import {
-  AUTO_SELL_KEEP_OPTIONS,
   ECONOMY,
   MAP_TILE_IDS,
   MINUTE_MS,
@@ -142,7 +141,12 @@ export function subCrumb(title: string, rightHtml = ''): string {
 /** 顶栏：金币 / 原料 / 弹药 / 待命船员 + 离线状态灯 + 欠薪内联条 */
 export function v17HeaderView(
   s: GameState,
-  opts: { wagePopText: string; repayInput: number | null; pulseCls: (t: string) => string },
+  opts: {
+    wagePopText: string;
+    repayInput: number | null;
+    pulseCls: (t: string) => string;
+    ammoBreakdownOpen?: boolean;
+  },
 ): string {
   const nowMs = Date.now();
   const offlineHint = evaluateOfflineLampHint(s, nowMs);
@@ -157,26 +161,67 @@ export function v17HeaderView(
     yardOwned && yard?.lastYieldClockMs !== null
       ? Math.max(1, Math.ceil((yard.lastYieldClockMs + MINUTE_MS - s.clockMs) / 1000))
       : null;
+  const totalAmmo = s.ammo.pistol1 + s.ammo.rifle1;
+  const ammoEntries: Array<{ id: 'pistol1' | 'rifle1'; name: string; count: number; learned: boolean }> = [
+    { id: 'pistol1', name: RECIPES.pistol1.name, count: s.ammo.pistol1, learned: s.learned.pistol1 },
+    { id: 'rifle1', name: RECIPES.rifle1.name, count: s.ammo.rifle1, learned: s.learned.rifle1 || s.ammo.rifle1 > 0 },
+  ];
+  const visibleAmmoEntries = ammoEntries.filter((e) => e.learned || e.count > 0);
 
   return `<header class="v17-topbar" data-k="v17-topbar">
     <div class="v17-topbar-main">
-      <div class="v17-brand">
-        <b>末世方舟</b>
-        <small>机械师 ${LEVEL_ROMAN[s.mechanicLevel]} · ${s.workshop.cols}×${s.workshop.rows}</small>
-        <span class="offline-lamp ${offlineHint.status}" data-k="offline-lamp" title="${esc(offlineHint.tooltip)}">
-          <span class="dot"></span>${esc(offlineHint.label)}
-        </span>
-        ${yardOwned ? `<span class="ok" style="font-size:12px" data-k="yard-yield">回收场 +3料/分（${nextYieldSec}s）</span>` : ''}
-        ${s.activeBattle ? `<span class="badge ok">交战中：${esc(s.activeBattle.targetName)}</span>` : s.expedition ? `<span class="badge ok">出征中：${esc(s.expedition.targetName)}</span>` : ''}
+      <div class="v17-topbar-left" data-k="topbar-left">
+        <div class="v17-brand">
+          <b>末世方舟</b>
+          <small>机械师 ${LEVEL_ROMAN[s.mechanicLevel]} · ${s.workshop.cols}×${s.workshop.rows}</small>
+          <span class="offline-lamp ${offlineHint.status}" data-k="offline-lamp" title="${esc(offlineHint.tooltip)}">
+            <span class="dot"></span>${esc(offlineHint.label)}
+          </span>
+          ${yardOwned ? `<span class="ok" style="font-size:12px" data-k="yard-yield">回收场 +3料/分（${nextYieldSec}s）</span>` : ''}
+          ${s.activeBattle ? `<span class="badge ok">交战中：${esc(s.activeBattle.targetName)}</span>` : s.expedition ? `<span class="badge ok">出征中：${esc(s.expedition.targetName)}</span>` : ''}
+        </div>
+        <div class="v17-crew-group" data-k="topbar-crew-group">
+          <span class="v17-cap">待命船员 <strong data-k="idle">${idle}</strong><span class="v17-cap-sub">/ 雇佣 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span></span>
+          <span class="v17-crew-quick">
+            <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${opts.pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
+          </span>
+        </div>
       </div>
-      <div class="v17-capsules">
+      <div class="v17-topbar-right v17-capsules" data-k="topbar-right">
         <span class="v17-cap gold">金币 <strong data-k="money">${fmtNum(s.money)}</strong>${opts.wagePopText ? `<span class="float-pop wage" data-k="wage-pop">${esc(opts.wagePopText)}</span>` : ''}</span>
         <span class="v17-cap">原料 <strong data-k="materials">${s.materials}</strong></span>
-        <span class="v17-cap">弹药 <strong data-k="pistol1">${s.ammo.pistol1}</strong>${s.learned.rifle1 || s.ammo.rifle1 > 0 ? `<span class="v17-cap-sub">步 <b data-k="rifle1">${s.ammo.rifle1}</b></span>` : ''}</span>
-        <span class="v17-cap">待命船员 <strong data-k="idle">${idle}</strong><span class="v17-cap-sub">/ 雇佣 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span></span>
-        <span class="v17-crew-quick">
-          <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${opts.pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
-        </span>
+        <div class="v17-ammo-wrap${opts.ammoBreakdownOpen ? ' open' : ''}" data-k="ammo-dropdown-wrap">
+          <button type="button" class="v17-cap v17-ammo-trigger" data-act="toggle-ammo-breakdown" aria-expanded="${Boolean(opts.ammoBreakdownOpen)}" title="悬停或点击查看各弹种库存明细">
+            <span>弹药</span>
+            <strong data-k="ammo-total">${fmtNum(totalAmmo)}</strong>
+            <span class="v17-cap-sub">发 ▾</span>
+          </button>
+          <div class="v17-ammo-popover" data-k="ammo-breakdown" role="region" aria-label="弹药库存明细">
+            <div class="v17-ammo-pop-head">
+              <b>库存弹药明细</b>
+              <button type="button" class="v17-ammo-pop-close" data-act="close-ammo-breakdown" aria-label="收起弹药明细">✕</button>
+            </div>
+            <div class="v17-ammo-pop-list">
+              ${visibleAmmoEntries
+                .map(
+                  (e) => `<div class="v17-ammo-pop-row">
+                    <span>${esc(e.name)}</span>
+                    <b><span data-k="${e.id}">${fmtNum(e.count)}</span> 发</b>
+                  </div>`,
+                )
+                .join('')}
+              ${
+                !s.learned.rifle1 && s.ammo.rifle1 === 0
+                  ? `<div class="v17-ammo-pop-row muted"><span>${esc(RECIPES.rifle1.name)}（未解锁）</span><span><b data-k="rifle1">0</b> 发</span></div>`
+                  : ''
+              }
+            </div>
+            <div class="v17-ammo-pop-foot">
+              <span>总计</span>
+              <b>${fmtNum(totalAmmo)} 发</b>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
     ${
@@ -233,7 +278,7 @@ export function v17DeckView(
 
   const hotspotsHtml = DECK_HOTSPOTS.map((h) => {
     const info = badgeInfo[h.id];
-    const pulse = h.id === 'line' ? opts.pulseCls('ws-board-default') : h.id === 'workbench' ? opts.pulseCls('mk-sub-workbench') : '';
+    const pulse = h.id === 'line' ? (opts.pulseCls('deck-hot-line') || opts.pulseCls('ws-board-default')) : h.id === 'workbench' ? opts.pulseCls('mk-sub-workbench') : '';
     return `<button class="deck-hot${pulse}" data-deck-hot="${h.id}" aria-label="进入${esc(h.name)}（${esc(info.status)}）">
       <span class="deck-badge" style="--c:${info.color}">
         <b>${esc(h.name)}</b>
@@ -242,18 +287,23 @@ export function v17DeckView(
     </button>`;
   }).join('');
 
-  return `<section class="v17-deck-scene${opts.deckLabelsOn ? '' : ' hidden-labels'}" data-k="deck-scene" style="background-image:url('${SCENE_BGS.workshop}')">
-    <div class="v17-deck-veil" aria-hidden="true"></div>
-    <button class="v17-label-switch" data-act="toggle-deck-labels" aria-pressed="${opts.deckLabelsOn}" title="切换甲板热区标签显示（隐藏后悬停或键盘聚焦仍可逐个识别）">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-        <path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6Z"/>
-        <circle cx="12" cy="12" r="3"/>
-      </svg>
-      <span>标签</span>
-      <i aria-hidden="true"></i>
-    </button>
-    ${hotspotsHtml}
-  </section>`;
+  return `<div class="v17-deck-shell" data-k="deck-shell">
+    <div class="v17-deck-toolbar" data-k="deck-toolbar">
+      <span class="v17-deck-toolbar-hint">工坊甲板 · 点击各舱室入口进入操作</span>
+      <button class="v17-label-switch" data-act="toggle-deck-labels" aria-pressed="${opts.deckLabelsOn}" title="切换甲板热区标签显示（隐藏后悬停或键盘聚焦仍可逐个识别）">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M2 12s3.8-6 10-6 10 6 10 6-3.8 6-10 6-10-6-10-6Z"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+        <span>标签</span>
+        <i aria-hidden="true"></i>
+      </button>
+    </div>
+    <section class="v17-deck-scene${opts.deckLabelsOn ? '' : ' hidden-labels'}" data-k="deck-scene" style="background-image:url('${SCENE_BGS.workshop}')">
+      <div class="v17-deck-veil" aria-hidden="true"></div>
+      ${hotspotsHtml}
+    </section>
+  </div>`;
 }
 
 function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitterCell>): string {
@@ -484,10 +534,6 @@ export function v17ProductionView(
         const curRec = existing.recipe ?? 'pistol1';
         const effStaff = snap.pressStaff[opts.wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
         const mult = pressSpeedMultiplier(effStaff);
-        const pKeep = Math.max(0, Math.floor(existing.autoSellKeepRounds ?? 24));
-        const pKeepOpts = AUTO_SELL_KEEP_OPTIONS.map(
-          (v) => `<option value="${v}" ${pKeep === v ? 'selected' : ''}>保留 ${v} 发</option>`,
-        ).join('');
         body += `<div class="ws-pop-sec">
           <div class="muted" style="font-size:12px">本台配方</div>
           <div class="row" style="margin:4px 0 0">
@@ -508,8 +554,7 @@ export function v17ProductionView(
         <div class="ws-pop-sec ws-press-auto" data-k="pop-press-auto">
           <label style="display:block;font-size:12px"><input type="checkbox" data-press-auto-buy="${opts.wsSelected}" ${existing.autoBuyMaterials ? 'checked' : ''}> 缺料自动买料（${ECONOMY.materialPrice} 金/份）</label>
           <div class="row" style="margin:4px 0 0">
-            <label style="font-size:12px"><input type="checkbox" data-press-auto-sell="${opts.wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 自动卖弹</label>
-            <select data-press-auto-keep="${opts.wsSelected}" style="padding:2px 6px;font-size:12px" ${existing.autoSellAmmo ? '' : 'disabled'}>${pKeepOpts}</select>
+            <label style="font-size:12px"><input type="checkbox" data-press-auto-sell="${opts.wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 自动卖弹（仅直售本台新产）</label>
           </div>
         </div>`;
       } else if (existing.type === 'loader') {
@@ -566,7 +611,42 @@ export function v17ProductionView(
       ? `<button class="v17-tool-btn${canExpand ? ' nextpick' : ''}${opts.pulseCls('ws-expand-door')}" data-ws-act="expand" title="${canExpand ? `扩建至 ${capNow.cols}×${capNow.rows}` : `需晋升机械师 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${canExpand ? `扩舱至 ${capNow.cols}×${capNow.rows}` : `下级舱 ${nextCap.cols}×${nextCap.rows}`}</button>`
       : '';
 
-  const crumbRight = `装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} · 稳态 +${Math.round(wf.netGoldPerMin * 10) / 10} 金/分`;
+  const r1 = (n: number): number => Math.round(n * 10) / 10;
+  const topCash = r1(wf.netGoldPerMin);
+  const topStock = r1(wf.stockedValuePerMin);
+  const topSell = r1(wf.autoSellIncomePerMin);
+  const topBuy = r1(wf.autoBuyExpensePerMin);
+  const topWages = r1(wf.wagesPerMin);
+  const topCashCls = topCash > 0 ? 'ok' : topCash < 0 ? 'warn' : 'muted';
+  const topStockCls = topStock > 0 ? 'info' : 'muted';
+  const topExtraGold = wf.freeGoldPerMin + wf.contractGoldPerMin;
+  const topExtraLabel =
+    wf.freeGoldPerMin > 0 && wf.contractGoldPerMin > 0
+      ? '含据点+代加工'
+      : wf.freeGoldPerMin > 0
+        ? '含据点'
+        : '含代加工';
+  const topSupplyShort =
+    wf.supplyStatus === 'blocked'
+      ? `堵料受阻${wf.blockedPressIds.length ? `(${wf.blockedPressIds.join('、')})` : ''}`
+      : wf.supplyStatus === 'finite_stock'
+        ? (wf.shortTermNetGoldPerMin !== null
+            ? `库存期 ${fmtNet(wf.shortTermNetGoldPerMin)}${topExtraGold > 0 ? `（${topExtraLabel} ${fmtNet(r1(wf.shortTermNetGoldPerMin + topExtraGold))}）` : ''} → 长期 ${fmtNet(topCash)}${topExtraGold > 0 ? `（${topExtraLabel} ${fmtNet(r1(wf.netGoldPerMin + topExtraGold))}）` : ''}`
+            : '仅靠库存短期维持')
+        : wf.supplyStatus === 'no_supply'
+          ? '缺料停产'
+          : wf.supplyStatus === 'low_cash'
+            ? '金币不足'
+            : wf.supplyStatus === 'idle'
+              ? '产线待机'
+              : !wf.isReliableSteadyState
+                ? '现金即将见底'
+                : '';
+  const topCashTitle = `稳态口径（金/分）：自动卖弹 +${topSell} − 自动买料 ${topBuy} − 工资 ${topWages}（工资仅扣一次）；未售弹药仅计入入库货值，不计现金${wf.supplyNote ? ` · ${wf.supplyNote}` : ''}`;
+  const topSupplyBadge = topSupplyShort
+    ? ` · <span class="warn" data-k="ws-top-supply-note" title="${esc(wf.supplyNote ?? topSupplyShort)}">⚠ ${esc(topSupplyShort)}</span>`
+    : '';
+  const crumbRight = `装料 ${snap.runningLoaderIds.length}/${diag.connectedLoaderIds.length} · 加工 ${snap.runningPressIds.length}/${diag.connectedPressIds.length} · <span title="${esc(topCashTitle)}">预计现金流 <b class="${topCashCls}" data-k="ws-top-cash">${fmtNet(topCash)} 金/分</b></span> · <span title="未开启自动卖弹的压弹台稳态产出折算货值（按当前阶梯收购价，不计现金）">入库货值 <b class="${topStockCls}" data-k="ws-top-stock">${topStock > 0 ? `+${topStock}` : '0'} 金/分</b></span>${topSupplyBadge}`;
 
   return `${subCrumb('生产间', crumbRight)}
   <section class="v17-factory" data-scene="workshop">
@@ -777,7 +857,7 @@ export function v17WorkbenchView(
     <li class="${wbStep4Done ? 'done' : wbStep3Done ? 'active' : ''}"><span>4</span><b>拆修 AK-47</b></li>
   </ol>`;
 
-  let shortageText = '所有整备台关键材料已就绪，可直接前往备战或生产间扩充弹药。';
+  let shortageText = '所有整备台关键材料已就绪，可直接前往区域图点选目标出征，或在生产间扩充弹药。';
   let shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
   if (!wbStep1Done) {
     shortageText = '缺少整备台图纸：需先派遣 1 名船员探索「近海漂浮残骸」（无战斗，必得图纸与待修 AK-47）。';
@@ -792,8 +872,8 @@ export function v17WorkbenchView(
     shortageText = `修复教学 AK-47 还差 ${WORKBENCH.repairMoneyCost - s.money} 金：可在生产间自动卖弹获取资金。`;
     shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
   } else if (wb.firstRifleRepaired) {
-    shortageText = `教学 AK-47 已修复（现有完好 AK-47 ×${s.rifles}）：可前往备战配装，或去生产间制造步枪弹。`;
-    shortageBtn = '<button class="v17-jump-btn" data-tab="loadout">去备战配装 →</button>';
+    shortageText = `教学 AK-47 已修复（现有完好 AK-47 ×${s.rifles}）：可前往区域图点选据点并配装出征，或去生产间制造步枪弹。`;
+    shortageBtn = '<button class="v17-jump-btn" data-act="go-salvage">去区域图出征 →</button>';
   }
 
   return `${subCrumb('回收整备台', wb.deployed ? '已部署 · 机械师 Ⅱ 级解锁' : wb.researched ? '已研究待部署' : '未建成')}
@@ -869,8 +949,32 @@ export function v17OpsFooterView(
   const idle = idleWorkers(s);
   const prod = productionWorkers(s);
   const isContract = s.captain.kind === 'contract';
-  const wsNetRounded = Math.round(wf.netGoldPerMin * 10) / 10;
-  const netLoss = Math.max(0, Math.round((prof.wagesPerMin - prof.expectedIncomePerMin) * 10) / 10);
+  const r1 = (n: number): number => Math.round(n * 10) / 10;
+  const wsCashNet = r1(wf.netGoldPerMin);
+  const wsSellIn = r1(wf.autoSellIncomePerMin);
+  const wsBuyOut = r1(wf.autoBuyExpensePerMin);
+  const wsWagesOut = r1(wf.wagesPerMin);
+  const wsStockVal = r1(wf.stockedValuePerMin);
+  const wsMatPerMin = r1(wf.materialsPerMin);
+  const wsCashCls = wsCashNet > 0 ? 'ok' : wsCashNet < 0 ? 'warn' : 'muted';
+  const wsFooterCashCls = wsCashNet > 0 ? 'green' : wsCashNet < 0 ? 'warn' : 'muted';
+  const wsStockCls = wsStockVal > 0 ? 'info' : 'muted';
+  const recentCashCls = recentCash.net > 0 ? 'ok' : recentCash.net < 0 ? 'warn' : 'muted';
+  const recentFooterCls = recentCash.net > 0 ? 'green' : recentCash.net < 0 ? 'warn' : 'muted';
+  const totalCashLoss = Math.max(0, Math.round(-prof.actualCashNetPerMin * 10) / 10);
+  const lossWarnLabel =
+    wsBuyOut > 0 && wsSellIn === 0
+      ? `总净耗 -${totalCashLoss}/分（买料 -${wsBuyOut} · 工资 -${wsWagesOut}）`
+      : wsWagesOut > 0
+        ? `总净耗 -${totalCashLoss}/分（含工资 -${wsWagesOut}）`
+        : `总净耗 -${totalCashLoss}/分`;
+  const fixedExtraGold = wf.freeGoldPerMin + wf.contractGoldPerMin;
+  const fixedExtraLabel =
+    wf.freeGoldPerMin > 0 && wf.contractGoldPerMin > 0
+      ? '含据点+代加工'
+      : wf.freeGoldPerMin > 0
+        ? '含据点'
+        : '含代加工';
   const pTier = act.getAmmoSellTierInfo(s, 'pistol1');
   const rTier = act.getAmmoSellTierInfo(s, 'rifle1');
 
@@ -878,8 +982,22 @@ export function v17OpsFooterView(
     ? `<div class="v17-ops-drawer" data-k="ops-drawer">
         <section>
           <h4>实账收支明细与人力</h4>
-          <p><span>近 ${Math.max(1, Math.round(recentCash.windowMs / 1000))} 秒现金净流</span><b class="${recentCash.net >= 0 ? 'ok' : 'warn'}">${fmtNet(recentCash.net)} 金（入 +${fmtNum(recentCash.income)} / 买料 −${fmtNum(recentCash.autoBuy)} / 薪 −${fmtNum(recentCash.wages)}）</b></p>
-          <p><span>稳态工坊预计净产金</span><b class="ok">+${wsNetRounded} 金/分（耗料 ${Math.round(wf.materialsPerMin * 10) / 10} 份/分）</b></p>
+          <p><span>近 ${Math.max(1, Math.round(recentCash.windowMs / 1000))} 秒现金净流</span><b class="${recentCashCls}">${fmtNet(recentCash.net)} 金（入 +${fmtNum(recentCash.income)} / 买料 −${fmtNum(recentCash.autoBuy)} / 薪 −${fmtNum(recentCash.wages)}）</b></p>
+          <p><span>稳态预计现金流（金/分）</span><b class="${wsCashCls}" data-k="drawer-cash-net">${fmtNet(wsCashNet)} 金/分（卖弹 +${wsSellIn} / 买料 −${wsBuyOut} / 工资 −${wsWagesOut}${fixedExtraGold > 0 ? ` · ${fixedExtraLabel}账户 ${fmtNet(r1(prof.actualCashNetPerMin))} 金/分` : ''}）</b></p>
+          <p><span>稳态入库货值（金/分）</span><b class="${wsStockCls}" data-k="drawer-stock-val">${wsStockVal > 0 ? `+${wsStockVal}` : '0'} 金/分（耗料 ${wsMatPerMin} 份/分 · 未售不计现金）</b></p>
+          <p><span>供料与可持续状态</span><b class="${!wf.isReliableSteadyState || wf.supplyStatus !== 'sustainable' || (offlineHint.workshopStopReason && prof.actualCashNetPerMin < 0) ? 'warn' : 'ok'}" data-k="drawer-supply-note">${esc(
+            wf.supplyNote ??
+              (offlineHint.workshopStopReason && prof.actualCashNetPerMin < 0
+                ? offlineHint.workshopStopReason.replace(/^工坊：/, '')
+                : wf.freeMaterialsPerMin > 0
+                  ? fixedExtraGold > 0
+                    ? `可持续供料正常（含据点免费 +${wf.freeMaterialsPerMin} 份/分、${fixedExtraLabel} +${fixedExtraGold} 金/分，账户净 ${fmtNet(r1(prof.actualCashNetPerMin))} 金/分）`
+                    : `可持续供料正常（含据点免费 +${wf.freeMaterialsPerMin} 份/分）`
+                  : fixedExtraGold > 0
+                    ? `可持续供料正常（${fixedExtraLabel} +${fixedExtraGold} 金/分，账户净 ${fmtNet(r1(prof.actualCashNetPerMin))} 金/分）`
+                    : '可持续供料正常（自动买料维持稳态）'),
+          )}</b></p>
+          <p class="muted" style="font-size:11.5px;margin-top:4px">口径说明：稳态按真实分流与可持续供料 1 分钟折算，工资全局仅扣一次；首分钟因流水线预热填满与整批离散结算，实测批数与现金流通常略低于稳态预估。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
           <p><span>固定现金流（代加工+据点−工资）</span><b data-k="net-detail">${fmtNet(f.netPerMinute)} 金/分${s.workers > 0 ? ` · ${nextWageSec}s 后发薪` : ''}</b></p>
           <p><span>雇佣工分布（核心技师永久免薪）</span><span>待命 <b>${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span></p>
@@ -901,10 +1019,24 @@ export function v17OpsFooterView(
   return `${drawerHtml}
   <footer class="v17-ops-footer" data-k="ops-footer">
     <div class="v17-ops-metrics">
-      <span data-k="ws-actual-cash">实收 <b class="${recentCash.net >= 0 ? 'green' : 'warn'}">${fmtNet(recentCash.net)} 金/分</b></span>
-      <span data-k="ws-est-gold">${offlineHint.workshopStopReason ? `<b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>` : `稳态 <b class="green">+${wsNetRounded} 金/分</b>`}</span>
+      <span data-k="ws-actual-cash">实收 <b class="${recentFooterCls}">${fmtNet(recentCash.net)} 金/分</b></span>
+      <span data-k="ws-est-gold">预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${
+        fixedExtraGold > 0 && wf.supplyStatus === 'sustainable'
+          ? ` · ${fixedExtraLabel}账户 <b class="${prof.actualCashNetPerMin > 0 ? 'green' : prof.actualCashNetPerMin < 0 ? 'warn' : 'muted'}" data-k="ws-account-cash">${fmtNet(r1(prof.actualCashNetPerMin))} 金/分</b>`
+          : ''
+      }${
+        wsStockVal > 0 ? ` · 入库货值 <b class="info" data-k="ws-footer-stock">+${wsStockVal} 金/分</b>` : ''
+      }${
+        wf.supplyStatus === 'blocked' || wf.supplyStatus === 'low_cash' || wf.supplyStatus === 'no_supply' || wf.supplyStatus === 'finite_stock'
+          ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote ?? '非稳态供料')}</b>`
+          : offlineHint.workshopStopReason && wsCashNet < 0
+            ? ` · <b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
+            : !wf.isReliableSteadyState && wf.supplyNote
+              ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote)}</b>`
+              : ''
+      }</span>
       <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
-      ${offlineHint.workshopIsLoss && netLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">净耗 -${netLoss}/分</span>` : ''}
+      ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">${esc(lossWarnLabel)}</span>` : ''}
     </div>
     <div class="v17-ops-right">
       <button class="v17-drawer-btn" data-act="toggle-ops-drawer" aria-expanded="${opts.opsDrawerOpen}">${opts.opsDrawerOpen ? '收起收支/日志 ▾' : '收支 / 日志 ▴'}</button>
