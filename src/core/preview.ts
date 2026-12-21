@@ -167,7 +167,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
       return sum + MINUTE_MS / pressTargetMs(s, rec, snap.pressStaff[pid] ?? 1);
     }, 0);
     const scale = totalPressDemand > 0 ? Math.min(1, totalLoaderBatchesPerMin / totalPressDemand) : 0;
-    const useTrueSplit = (wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0) || wf.supplyStatus === 'blocked' || (wf.supplyStatus === 'finite_stock' && wf.effectiveBatchesPerMin > 0) || (wf.supplyStatus === 'low_cash' && wf.effectiveBatchesPerMin === 0);
+    const useTrueSplit = (wf.supplyStatus === 'sustainable' && wf.effectiveBatchesPerMin > 0) || wf.supplyStatus === 'blocked' || (wf.supplyStatus === 'finite_stock' && wf.effectiveBatchesPerMin > 0) || wf.supplyStatus === 'low_cash';
 
     const runningPressSet = new Set(snap.runningPressIds);
     const connectedPressSet = new Set(snap.diagnosis.connectedPressIds);
