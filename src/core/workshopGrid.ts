@@ -2078,7 +2078,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       dismissalAtNextPayday &&
       realProbe.lastMinBatches > 0,
   );
-  // 检测资金已见底导致自动买料完全停止、仅剩已占领资源点免费料维持产线（如 329 金第 6 分钟起 0 采购仅靠灯塔）
+  // 检测当前已资金见底导致自动买料完全停止、仅剩已占领资源点免费料维持产线（严禁把未来才停购提前报成当前状态）
   const autoBuyStoppedByLowCash = Boolean(
     anyAutoBuyPress &&
       realProbe &&
@@ -2086,13 +2086,37 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       !paydayDismissOnlineContinues &&
       blockedLoaders.length === 0 &&
       freeMaterialsPerMin > 0 &&
-      realProbe.lastMinAutoSpent === 0 &&
+      s.money < minBuyCost &&
+      realProbe.warmupSpentMoney === 0 &&
+      realProbe.autoSpentMoneyPerMin === 0 &&
       realProbe.endMoney < minBuyCost,
   );
+  // 检测当前已处于低余金自维持现金约束循环（如代加工+据点回款刚好覆盖工资与间歇采购，无遣散且余额始终低于单批采购价）
+  const cashConstrainedCycle = Boolean(
+    anyAutoBuyPress &&
+      realProbe &&
+      !realStalledLowCash &&
+      !paydayDismissOnlineContinues &&
+      !autoBuyStoppedByLowCash &&
+      blockedLoaders.length === 0 &&
+      s.money < minBuyCost &&
+      realProbe.dismissedWorkers === 0 &&
+      realProbe.totalBatchesPerMin > 0 &&
+      realProbe.endMoney < minBuyCost,
+  );
+  // 保留各已占据点之间的真实错时相位差（相对偏移），防止多据点错时供料被拍平为同步供料
+  const longRpSchedules =
+    rpSchedules.length > 0
+      ? rpSchedules.map((r) => ({
+          nextYieldMs: Math.max(1, r.nextYieldMs - s.clockMs),
+          mat: r.mat,
+          gold: r.gold,
+        }))
+      : undefined;
 
-  // 2. 相位无关长期稳态采样（Step B：0 初始仓料 + 充足资金 + 干净相位，消除运行态离散批数抖动与有限库存干扰）
+  // 2. 长期稳态采样（Step B：保留多据点错时相对相位；现金约束自维持循环直接采用真实钱包 4 分钟稳态均值）
   let longProbe: SteadyProbeResult | null = null;
-  if (paydayDismissOnlineContinues && realProbe) {
+  if ((paydayDismissOnlineContinues || cashConstrainedCycle) && realProbe) {
     longProbe = realProbe;
   } else if (realProbe && !realStalledLowCash && blockedLoaders.length === 0 && (anyAutoBuyPress || freeMaterialsPerMin > 0)) {
     longProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
@@ -2104,6 +2128,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       allowAutoBuy: anyAutoBuyPress && !autoBuyStoppedByLowCash,
       preserveRuntimeWip: false,
       initialClockMs: 0,
+      rpSchedules: longRpSchedules,
     });
   } else if (realProbe && !realStalledLowCash && realProbe.totalBatchesPerMin > 0) {
     // 局部支路堵料但仍有独立支路产出时，沿用真实在途探测结果
@@ -2119,7 +2144,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       effectiveWagesPerMin = realProbe.endWorkers * ECONOMY.wagePerWorkerPerMinute;
     }
     const sum = summarizeProbe(probe, {
-      useActualAutoSpent: paydayDismissOnlineContinues || freeMaterialsPerMin > 0,
+      useActualAutoSpent: paydayDismissOnlineContinues || cashConstrainedCycle || freeMaterialsPerMin > 0,
       wagesOverride: effectiveWagesPerMin,
     });
     roundsPerMin.pistol1 = sum.rPerMin.pistol1;
@@ -2327,6 +2352,23 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         fixedExtraGold > 0 ? `，${extraSrcLabel}账户 ${fmtSigned(netCheck + fixedExtraGold)} 金/分` : '';
       isReliableSteadyState = false;
       supplyNote = `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金）将欠薪遣散 ${realProbe.firstDismissalCount} 名雇佣工：离线将触发防亏冻结，在线遣散后核心技师仍可续产（预计工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}）`;
+    } else if (!finiteStockDrift && cashConstrainedCycle) {
+      const fixedExtraGold = freeGoldPerMin + contractGoldPerMin;
+      const extraSrcLabel =
+        freeGoldPerMin > 0 && contractGoldPerMin > 0
+          ? '含据点+代加工'
+          : freeGoldPerMin > 0
+            ? '含据点'
+            : '含代加工';
+      const remTxt =
+        s.captain.kind === 'contract'
+          ? `，待代加工回款（约 ${Math.max(1, Math.ceil((ECONOMY.contractMs - s.contractProgressMs) / 1000))}s）循环补购`
+          : '';
+      const acctTxt =
+        fixedExtraGold > 0
+          ? `，${extraSrcLabel} +${fixedExtraGold} 金/分，账户净 ${fmtSigned(netCheck + fixedExtraGold)} 金/分`
+          : '';
+      supplyNote = `即时余额 ${s.money} 金暂不足单批采购${remTxt}；长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
     } else if (
       !finiteStockDrift &&
       s.captain.kind === 'contract' &&
