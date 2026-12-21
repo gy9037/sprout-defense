@@ -1526,6 +1526,8 @@ interface SteadyProbeResult {
   settledCycleLastMinAutoSpent: number | null;
   settledCycleEndMoney: number | null;
   settledCycleTransitionMins: number | null;
+  settledCycleEstimatedBurn: boolean;
+  settledCyclePurchaseAutoSpentPerMin: number | null;
   firstResumeWorkMs: number | null;
   firstResumeByFreeSupply: boolean;
   firstPaidBuyMs: number | null;
@@ -1557,6 +1559,7 @@ function runWorkshopSteadyProbe(
     minRecipeNeed?: number;
     rpSchedules?: Array<{ nextYieldMs: number; mat: number; gold: number }>;
     cycleWalletCap?: number;
+    cycleEstimateGuard?: boolean;
   },
 ): SteadyProbeResult {
   const clonedLayout = opts.preserveRuntimeWip
@@ -1761,6 +1764,8 @@ function runWorkshopSteadyProbe(
   let settledCycleLastMinAutoSpent: number | null = null;
   let settledCycleEndMoney: number | null = null;
   let settledCycleTransitionMins: number | null = null;
+  let settledCycleEstimatedBurn = false;
+  let settledCyclePurchaseAutoSpentPerMin: number | null = null;
   withSuppressedWorkshopFlowEvents(() => {
     warmupRep = runWindow(WARMUP_MS);
     warmupEndMoney = sim.money;
@@ -1841,6 +1846,53 @@ function runWorkshopSteadyProbe(
           settledCycleEndMoney = sim.money;
           settledCycleTransitionMins = firstSettledToCycleMin ?? (5 + extraMins);
         }
+      } else if (sim.money > opts.cycleWalletCap && dismissedWorkers === 0 && !opts.cycleEstimateGuard) {
+        // 大额一次性回款（如黑市「清仓留24」数万金）在 30 分钟有限窗内尚未耗回稳态水位：
+        // 按实测稳态净耗速率推算预计回落分钟数，并以轻量零金探针验证余额回落后的真实无遣散稳态循环，避免卡顿与误报
+        const burnPerMin = (warmupEndMoney - mainEndMoney) / MEASURE_MINS;
+        if (burnPerMin > 0.05) {
+          const estTransMins = Math.max(
+            5 + extraMins,
+            Math.ceil((warmupEndMoney - opts.cycleWalletCap) / burnPerMin) + 1,
+          );
+          const zeroRpSchedules = activeRpSchedules
+            ? activeRpSchedules.map((r) => ({
+                nextYieldMs: Math.max(1, ((r.nextYieldMs - startClockMs) % MINUTE_MS + MINUTE_MS) % MINUTE_MS || MINUTE_MS),
+                mat: r.mat,
+                gold: r.gold,
+              }))
+            : undefined;
+          const zeroProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
+            freeMatPerMin: opts.freeMatPerMin,
+            freeGoldPerMin: opts.freeGoldPerMin,
+            initialMaterials: 0,
+            initialMoney: 0,
+            wagesPerMin: opts.wagesPerMin,
+            allowAutoBuy: opts.allowAutoBuy,
+            preserveRuntimeWip: false,
+            initialClockMs: 0,
+            simulateContract: opts.simulateContract,
+            simulateDismissal: opts.simulateDismissal,
+            minRecipeNeed: opts.minRecipeNeed,
+            rpSchedules: zeroRpSchedules,
+            cycleEstimateGuard: true,
+          });
+          if (
+            zeroProbe.dismissedWorkers === 0 &&
+            zeroProbe.totalBatchesPerMin > 0 &&
+            zeroProbe.endMoney <= opts.cycleWalletCap
+          ) {
+            settledCycleBatchesByPress = zeroProbe.batchesByPress;
+            settledCycleTotalBatchesPerMin = zeroProbe.totalBatchesPerMin;
+            settledCycleAutoSpentPerMin = zeroProbe.autoSpentMoneyPerMin;
+            settledCycleLastMinAutoSpent = zeroProbe.lastMinAutoSpent;
+            settledCycleEndMoney = zeroProbe.endMoney;
+            settledCycleTransitionMins = estTransMins;
+            settledCycleEstimatedBurn = true;
+            settledCyclePurchaseAutoSpentPerMin =
+              (measurePreRep.autoSpentMoney + measureLastRep.autoSpentMoney) / MEASURE_MINS;
+          }
+        }
       }
     }
     // 有限仓料动态尾窗追踪：不改动前 4 分钟稳态速率统计，仅延长观察以捕获 >300s 的首次不足一批与首次归零时刻
@@ -1920,6 +1972,8 @@ function runWorkshopSteadyProbe(
     settledCycleLastMinAutoSpent,
     settledCycleEndMoney,
     settledCycleTransitionMins,
+    settledCycleEstimatedBurn,
+    settledCyclePurchaseAutoSpentPerMin,
     firstResumeWorkMs,
     firstResumeByFreeSupply,
     firstPaidBuyMs,
@@ -2570,11 +2624,19 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
           realProbe.settledCycleTransitionMins > 1
             ? realProbe.settledCycleTransitionMins
             : 1;
-        const settleLead =
-          transMins > 1
-            ? `约 ${transMins} 分钟耗回稳态循环后离线正常结算`
-            : '耗回稳态循环后离线正常结算';
-        supplyNote = `当前余额 ${s.money} 金含一次性余金（非稳态过渡期，首分钟预计净耗 ${firstMinDrop} 金至 ${realProbe.warmupEndMoney} 金，直接离线将触发防亏冻结）；${settleLead}，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+        if (realProbe.settledCycleEstimatedBurn && realProbe.settledCyclePurchaseAutoSpentPerMin !== null) {
+          const buyPhaseNet = -realProbe.settledCyclePurchaseAutoSpentPerMin - effectiveWagesPerMin;
+          const buyPhaseAcct = buyPhaseNet + fixedExtraGold;
+          const buyAcctTxt =
+            fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned(buyPhaseAcct)} 金/分` : '';
+          supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+        } else {
+          const settleLead =
+            transMins > 1
+              ? `约 ${transMins} 分钟耗回稳态循环后离线正常结算`
+              : '耗回稳态循环后离线正常结算';
+          supplyNote = `当前余额 ${s.money} 金含一次性余金（非稳态过渡期，首分钟预计净耗 ${firstMinDrop} 金至 ${realProbe.warmupEndMoney} 金，直接离线将触发防亏冻结）；${settleLead}，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+        }
       } else {
         const balanceLead =
           s.money < minBuyCost
