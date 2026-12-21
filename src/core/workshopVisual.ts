@@ -1263,7 +1263,7 @@ export interface ResearchNodeView {
   costText: string;
   actionLabel: string;
   actionType: 'none' | 'expand' | 'wb-research' | 'recipe-rifle1' | 'wb-deploy' | 'jump';
-  jumpTarget?: 'production' | 'market' | 'workbench' | 'loadout' | 'region-wreck' | 'region-salvage' | 'region-lighthouse' | 'region-tanker';
+  jumpTarget?: 'production' | 'market' | 'workbench' | 'region-wreck' | 'region-salvage' | 'region-lighthouse' | 'region-tanker';
   prereqIndex?: number;
   /** 若图集图标与真实工程能力语义不完全一致，记录缺口说明 */
   iconGapNote?: string;
@@ -1332,7 +1332,7 @@ export function evaluateResearchTree(
       id: 'line-auto',
       name: '单台自动供销',
       state: 'good',
-      desc: '每台加工台可独立开启缺料自动买料与超额自动卖弹，稳定维持离线正现金流。',
+      desc: '每台加工台可独立开启缺料自动买料与本台新产自动卖弹（不动既有库存），稳定维持离线正现金流。',
       costText: '已装配到方舟（加工台浮层配置）',
       actionLabel: '✓ 已完成',
       actionType: 'none',
@@ -1468,13 +1468,13 @@ export function evaluateResearchTree(
         ? '查看出征进度 →'
         : dispatch.reasonKind === 'ammo'
           ? '去工坊补弹 →'
-          : '去备战整备 →';
+          : '去区域图整备 →';
       const blockedJump = (
         regionTarget: 'region-wreck' | 'region-salvage' | 'region-lighthouse' | 'region-tanker',
       ): ResearchNodeView['jumpTarget'] => {
         if (isBusy) return regionTarget;
         if (dispatch.reasonKind === 'ammo') return 'production';
-        return 'loadout';
+        return regionTarget;
       };
 
       const navList: ResearchNodeView[] = [

@@ -363,10 +363,19 @@ export function evaluateOfflineLampHint(s: GameState, nowRealMs = s.lastRealMs):
       workshopIsLoss = false;
     }
   } else if (!workshopStopReason && probeHasDebtOrDismissal) {
+    const hasAnyAutoSell = s.workshop.active
+      ? Object.values(s.workshop.layout).some((c) => c?.type === 'press' && Boolean(c.autoSellAmmo))
+      : s.lines.some((l) => l.active && Boolean(l.autoSellAmmo));
+    const nextPaydayRemMs = MINUTE_MS - (s.clockMs % MINUTE_MS);
+    const debtAtNextPayday =
+      probeRep.firstDebtOrDismissElapsedMs !== null &&
+      probeRep.firstDebtOrDismissElapsedMs <= nextPaydayRemMs + 1000;
     workshopStopReason =
-      !probeFirstSaleBeforeDebt && probeRep.autoSpentMoney > 0
+      hasAnyAutoSell && !probeFirstSaleBeforeDebt && debtAtNextPayday && probeRep.autoSpentMoney > 0
         ? '工坊：首卖前资金不足，发薪时预计欠薪'
-        : '工坊：当前现金流预计无法支付工资';
+        : !hasAnyAutoSell && probeRep.autoSpentMoney > 0
+          ? '工坊：已开自动买料但未开自动卖弹，持续采购后预计欠薪遣散'
+          : '工坊：当前现金流预计后续发薪时欠薪遣散';
     workshopIsLoss = true;
   }
 
