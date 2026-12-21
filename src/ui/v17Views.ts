@@ -1016,31 +1016,43 @@ export function v17OpsFooterView(
       </div>`
     : '';
 
+  const stopFullText =
+    wf.supplyStatus === 'blocked' || wf.supplyStatus === 'low_cash' || wf.supplyStatus === 'no_supply' || wf.supplyStatus === 'finite_stock'
+      ? wf.supplyNote ?? '非稳态供料'
+      : offlineHint.workshopStopReason && wsCashNet < 0
+        ? offlineHint.workshopStopReason.replace(/^工坊：/, '')
+        : !wf.isReliableSteadyState && wf.supplyNote
+          ? wf.supplyNote
+          : '';
+  const stopDisplayText =
+    !wf.isReliableSteadyState &&
+    wf.supplyStatus === 'sustainable' &&
+    !(offlineHint.workshopStopReason && wsCashNet < 0) &&
+    wf.supplyNote?.includes('一次性余金')
+      ? '过渡耗金→稳态（离线防亏冻结）'
+      : stopFullText;
+
   return `${drawerHtml}
   <footer class="v17-ops-footer" data-k="ops-footer">
     <div class="v17-ops-metrics">
-      <span data-k="ws-actual-cash">实收 <b class="${recentFooterCls}">${fmtNet(recentCash.net)} 金/分</b></span>
-      <span data-k="ws-est-gold">预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${
+      <span class="v17-ops-metric-fixed" data-k="ws-actual-cash">实收 <b class="${recentFooterCls}">${fmtNet(recentCash.net)} 金/分</b></span>
+      <span class="v17-ops-est-wrap" data-k="ws-est-gold"><span class="v17-ops-est-core">预计现金流 <b class="${wsFooterCashCls}" data-k="ws-footer-cash">${fmtNet(wsCashNet)} 金/分</b>${
         fixedExtraGold > 0 && wf.supplyStatus === 'sustainable'
           ? ` · ${fixedExtraLabel}账户 <b class="${prof.actualCashNetPerMin > 0 ? 'green' : prof.actualCashNetPerMin < 0 ? 'warn' : 'muted'}" data-k="ws-account-cash">${fmtNet(r1(prof.actualCashNetPerMin))} 金/分</b>`
           : ''
       }${
         wsStockVal > 0 ? ` · 入库货值 <b class="info" data-k="ws-footer-stock">+${wsStockVal} 金/分</b>` : ''
-      }${
-        wf.supplyStatus === 'blocked' || wf.supplyStatus === 'low_cash' || wf.supplyStatus === 'no_supply' || wf.supplyStatus === 'finite_stock'
-          ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote ?? '非稳态供料')}</b>`
-          : offlineHint.workshopStopReason && wsCashNet < 0
-            ? ` · <b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
-            : !wf.isReliableSteadyState && wf.supplyNote
-              ? ` · <b class="warn" data-k="ws-stop-status" title="${esc(wf.supplyNote)}">${esc(wf.supplyNote.includes('一次性余金') ? '过渡耗金→稳态（离线防亏冻结）' : wf.supplyNote)}</b>`
-              : ''
+      }</span>${
+        stopDisplayText
+          ? `<span class="v17-ops-sep" aria-hidden="true">·</span><b class="warn v17-ops-stop-status" data-k="ws-stop-status" title="${esc(stopFullText)}">${esc(stopDisplayText)}</b>`
+          : ''
       }</span>
-      <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
-      ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">${esc(lossWarnLabel)}</span>` : ''}
+      <span class="v17-ops-metric-fixed" data-k="ws-fixed-flow">固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
+      ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn v17-ops-metric-fixed" data-k="loss-warn">${esc(lossWarnLabel)}</span>` : ''}
     </div>
     <div class="v17-ops-right">
       <button class="v17-drawer-btn" data-act="toggle-ops-drawer" aria-expanded="${opts.opsDrawerOpen}">${opts.opsDrawerOpen ? '收起收支/日志 ▾' : '收支 / 日志 ▴'}</button>
-      <span class="muted" style="font-size:11.5px">${esc(opts.buildId)}</span>
+      <span class="muted v17-ops-build" style="font-size:11.5px">${esc(opts.buildId)}</span>
       ${opts.mode === 'play' ? '<button data-act="mode-test">验收测试</button>' : ''}
       ${
         opts.confirmingReset
