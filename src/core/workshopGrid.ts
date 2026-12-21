@@ -1529,6 +1529,7 @@ interface SteadyProbeResult {
   settledCycleEstimatedBurn: boolean;
   settledCyclePurchaseAutoSpentPerMin: number | null;
   settledCycleStockConsumeMins: number | null;
+  settledCycleStockConsumeSec: number | null;
   settledCycleEstimatedDismissal: number;
   settledCycleEstimatedEndWorkers: number | null;
   firstResumeWorkMs: number | null;
@@ -1770,6 +1771,7 @@ function runWorkshopSteadyProbe(
   let settledCycleEstimatedBurn = false;
   let settledCyclePurchaseAutoSpentPerMin: number | null = null;
   let settledCycleStockConsumeMins: number | null = null;
+  let settledCycleStockConsumeSec: number | null = null;
   let settledCycleEstimatedDismissal = 0;
   let settledCycleEstimatedEndWorkers: number | null = null;
   withSuppressedWorkshopFlowEvents(() => {
@@ -1911,6 +1913,9 @@ function runWorkshopSteadyProbe(
             }))
           : undefined;
         let localStockConsumeMins: number | null = null;
+        let localStockConsumeSec: number | null = null;
+        let moneyAtStockExhaust = mainEndMoney;
+        let stockExhaustMinFloat = 5;
         if (hadSubstantialInitialStock) {
           const sustProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
             freeMatPerMin: opts.freeMatPerMin,
@@ -1931,18 +1936,35 @@ function runWorkshopSteadyProbe(
           if (sustBurn > 0.05) {
             burnPerMin = sustBurn;
             sustainedAutoSpentPerMin = sustProbe.autoSpentMoneyPerMin;
-            localStockConsumeMins =
-              firstPaidBuyMs !== null
-                ? Math.max(1, Math.floor(firstPaidBuyMs / MINUTE_MS))
-                : 5;
+            // 若 5 分钟主采样窗内尚未耗尽初始库存（如手购 250 / 500 份料），继续推进轻量尾窗捕获真实首次付费补料时刻
+            if (firstPaidBuyMs === null && dismissedWorkers === 0) {
+              while (firstPaidBuyMs === null && sim.clockMs - startClockMs < 30 * MINUTE_MS) {
+                runWindow(MINUTE_MS);
+              }
+            }
+            if (firstPaidBuyMs !== null) {
+              localStockConsumeSec = Math.max(1, Math.round(firstPaidBuyMs / 1000));
+              localStockConsumeMins = Math.max(1, Math.floor(firstPaidBuyMs / MINUTE_MS));
+              if (firstPaidBuyMs > 5 * MINUTE_MS) {
+                stockExhaustMinFloat = (sim.clockMs - startClockMs) / MINUTE_MS;
+                moneyAtStockExhaust = sim.money;
+              }
+            } else {
+              localStockConsumeMins = 5;
+            }
           }
         }
         if (burnPerMin > 0.05) {
           const estTransMins = hadSubstantialInitialStock
-            ? Math.max(
-                5 + extraMins,
-                5 + Math.ceil((mainEndMoney - opts.cycleWalletCap) / burnPerMin),
-              )
+            ? stockExhaustMinFloat > 5
+              ? Math.max(
+                  5 + extraMins,
+                  Math.ceil(stockExhaustMinFloat + (moneyAtStockExhaust - opts.cycleWalletCap) / burnPerMin),
+                )
+              : Math.max(
+                  5 + extraMins,
+                  5 + Math.ceil((mainEndMoney - opts.cycleWalletCap) / burnPerMin),
+                )
             : Math.max(
                 5 + extraMins,
                 Math.ceil((warmupEndMoney - opts.cycleWalletCap) / burnPerMin) + 1,
@@ -1973,6 +1995,7 @@ function runWorkshopSteadyProbe(
               settledCycleEstimatedBurn = true;
               settledCyclePurchaseAutoSpentPerMin = sustainedAutoSpentPerMin;
               settledCycleStockConsumeMins = localStockConsumeMins;
+              settledCycleStockConsumeSec = localStockConsumeSec;
             } else if (
               zeroProbe.endWorkers > 0 &&
               zeroProbe.postDismissalBatchesByPress !== null &&
@@ -1995,6 +2018,7 @@ function runWorkshopSteadyProbe(
                 settledCycleEstimatedBurn = true;
                 settledCyclePurchaseAutoSpentPerMin = sustainedAutoSpentPerMin;
                 settledCycleStockConsumeMins = localStockConsumeMins;
+                settledCycleStockConsumeSec = localStockConsumeSec;
                 settledCycleEstimatedDismissal = Math.max(0, s.workers - zeroProbe.postDismissalEndWorkers);
                 settledCycleEstimatedEndWorkers = zeroProbe.postDismissalEndWorkers;
               }
@@ -2083,6 +2107,7 @@ function runWorkshopSteadyProbe(
     settledCycleEstimatedBurn,
     settledCyclePurchaseAutoSpentPerMin,
     settledCycleStockConsumeMins,
+    settledCycleStockConsumeSec,
     settledCycleEstimatedDismissal,
     settledCycleEstimatedEndWorkers,
     firstResumeWorkMs,
@@ -2240,6 +2265,10 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
 
   const fmtSigned = (n: number): string => {
     const v = Math.round(n * 10) / 10;
+    return v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0';
+  };
+  const fmtSigned2 = (n: number): string => {
+    const v = Math.round(n * 100) / 100;
     return v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0';
   };
 
@@ -2749,16 +2778,20 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
             ? '含据点'
             : '含代加工';
       const curWages = s.workers * ECONOMY.wagePerWorkerPerMinute;
-      const buyPhaseNet = -realProbe.autoSpentMoneyPerMin - curWages;
-      const buyPhaseAcct = buyPhaseNet + fixedExtraGold;
+      // 当剩余 disMin 分钟全部落入 5 分钟实测窗内（如第 416/417/418 分钟），直接按余额耗至遣散的真实均值计算，避免 4 分钟尾窗均值漏算首分钟采购
+      const buyPhaseAcct =
+        disMin <= 5 && realProbe.endMoney <= 0
+          ? -s.money / disMin
+          : -realProbe.autoSpentMoneyPerMin - curWages + fixedExtraGold;
+      const buyPhaseNet = buyPhaseAcct - fixedExtraGold;
       const buyAcctTxt =
-        fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned(buyPhaseAcct)} 金/分` : '';
+        fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned2(buyPhaseAcct)} 金/分` : '';
       const acctTxt =
         fixedExtraGold > 0
           ? `，${extraSrcLabel} +${fixedExtraGold} 金/分，账户净 ${fmtSigned(netCheck + fixedExtraGold)} 金/分`
           : '';
       isReliableSteadyState = false;
-      supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${disMin} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${disMin} 分钟末将欠薪遣散 ${realProbe.firstDismissalCount} 人（降至 ${realProbe.postDismissalEndWorkers} 人），此后长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+      supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${disMin} 分钟预计工坊 ${fmtSigned2(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${disMin} 分钟末将欠薪遣散 ${realProbe.firstDismissalCount} 人（降至 ${realProbe.postDismissalEndWorkers} 人），此后长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
     } else if (paydayDismissOnlineContinues && realProbe) {
       const remSec = Math.max(1, Math.ceil((MINUTE_MS - (s.clockMs % MINUTE_MS)) / 1000));
       const fixedExtraGold = freeGoldPerMin + contractGoldPerMin;
@@ -2806,7 +2839,12 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
           if (realProbe.settledCycleEstimatedDismissal > 0 && realProbe.settledCycleEstimatedEndWorkers !== null) {
             supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟末将欠薪遣散 ${realProbe.settledCycleEstimatedDismissal} 人（降至 ${realProbe.settledCycleEstimatedEndWorkers} 人），此后长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           } else if (realProbe.settledCycleStockConsumeMins !== null && realProbe.settledCycleStockConsumeMins > 0) {
-            supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${realProbe.settledCycleStockConsumeMins} 分钟先消耗库存，随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+            const cMins = realProbe.settledCycleStockConsumeMins;
+            const firstBuySecTxt =
+              realProbe.settledCycleStockConsumeSec !== null && realProbe.settledCycleStockConsumeSec > 0
+                ? `（约第 ${realProbe.settledCycleStockConsumeSec}s 首次付费补料）`
+                : '';
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${cMins} 分钟先消耗库存${firstBuySecTxt}，仅离线 ≤${cMins} 分钟盈利不冻结；随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，跨入采购期离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           } else {
             supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           }
