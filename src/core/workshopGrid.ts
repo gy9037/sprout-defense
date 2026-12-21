@@ -1504,6 +1504,7 @@ interface SteadyProbeResult {
   totalBatchesPerMin: number;
   warmupBatches: number;
   warmupSpentMoney: number;
+  warmupEndMoney: number;
   lastMinBatches: number;
   endMoney: number;
   endMaterials: number;
@@ -1731,6 +1732,7 @@ function runWorkshopSteadyProbe(
   let warmupRep = emptyReport();
   let measurePreRep = emptyReport();
   let measureLastRep = emptyReport();
+  let warmupEndMoney = sim.money;
   let mainEndMoney = sim.money;
   let mainEndMaterials = sim.materials;
   let mainEndWorkers = sim.workers;
@@ -1740,6 +1742,7 @@ function runWorkshopSteadyProbe(
   let postDismissalEndWorkers: number | null = null;
   withSuppressedWorkshopFlowEvents(() => {
     warmupRep = runWindow(WARMUP_MS);
+    warmupEndMoney = sim.money;
     measurePreRep = runWindow((MEASURE_MINS - 1) * MINUTE_MS);
     measureLastRep = runWindow(MINUTE_MS);
     mainEndMoney = sim.money;
@@ -1818,6 +1821,7 @@ function runWorkshopSteadyProbe(
     totalBatchesPerMin,
     warmupBatches: warmupRep.batchesCompleted,
     warmupSpentMoney: warmupRep.autoSpentMoney,
+    warmupEndMoney,
     lastMinBatches: measureLastRep.batchesCompleted,
     lastMinAutoSpent: measureLastRep.autoSpentMoney,
     endMoney: mainEndMoney,
@@ -2121,7 +2125,16 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       realProbe.autoSpentMoneyPerMin === 0 &&
       realProbe.endMoney < minBuyCost,
   );
-  // 检测当前已处于低余金自维持现金约束循环（如代加工+据点或双据点低余金开局，无遣散且启动极少量批次后即锁定在现金约束循环内）
+  // 检测当前已处于（或一次性余金在预热内即回落至）现金约束自维持循环：
+  // 1) 稳态循环内余额在 [0, minBuyCost + fixedCashSurplus] 振荡（如双据点 +3 金 −1 薪 = +2 金/分时，
+  //    到账瞬间余额可触及 5 金再购 1 批回落至 1 金，绝不能因 endMoney > minBuyCost 误退回无限资金长探针）；
+  // 2) 一次性余金（如手动黑市卖弹 4→12 金）在 1 分钟预热内即耗回稳态循环，后续 4 分钟实测均值即为真实稳态。
+  const fixedCashSurplus = Math.max(0, freeGoldPerMin + contractGoldPerMin - wagesPerMin);
+  const cycleWalletCap = minBuyCost + fixedCashSurplus;
+  const maxCycleSingleMinBuy = Math.max(
+    minBuyCost,
+    Math.ceil(Math.max(1, fixedCashSurplus) / Math.max(1, minBuyCost)) * minBuyCost,
+  );
   const cashConstrainedCycle = Boolean(
     anyAutoBuyPress &&
       realProbe &&
@@ -2129,16 +2142,18 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       !paydayDismissOnlineContinues &&
       !autoBuyStoppedByLowCash &&
       blockedLoaders.length === 0 &&
-      (s.money < minBuyCost ||
-        (s.money <= minBuyCost * 2 &&
-          realProbe.warmupSpentMoney <= minBuyCost * 2 &&
-          realProbe.lastMinAutoSpent <= minBuyCost)) &&
       realProbe.dismissedWorkers === 0 &&
       realProbe.totalBatchesPerMin > 0 &&
-      (realProbe.endMoney < minBuyCost ||
-        (realProbe.endMoney <= minBuyCost &&
-          realProbe.lastMinAutoSpent <= minBuyCost &&
-          realProbe.autoSpentMoneyPerMin <= minBuyCost)),
+      realProbe.endMoney <= cycleWalletCap &&
+      realProbe.lastMinAutoSpent <= maxCycleSingleMinBuy &&
+      realProbe.autoSpentMoneyPerMin <= maxCycleSingleMinBuy,
+  );
+  const cashTransitionAboveCycle = Boolean(
+    cashConstrainedCycle &&
+      realProbe &&
+      s.money > cycleWalletCap &&
+      realProbe.endMoney < s.money &&
+      realProbe.warmupSpentMoney > maxCycleSingleMinBuy,
   );
   // 检测代加工期间当前停产等待（资金不足单批采购且无在制/仓料），但后续发薪仍会触发遣散并收敛到遣散后长期均值
   const contractWaitingLaterDismissal = Boolean(
@@ -2433,11 +2448,17 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         fixedExtraGold > 0
           ? `，${extraSrcLabel} +${fixedExtraGold} 金/分，账户净 ${fmtSigned(netCheck + fixedExtraGold)} 金/分`
           : '';
-      const balanceLead =
-        s.money < minBuyCost
-          ? `即时余额 ${s.money} 金暂不足单批采购${remTxt}`
-          : `当前余额 ${s.money} 金仅够启动少量批次${remTxt}`;
-      supplyNote = `${balanceLead}；长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+      if (cashTransitionAboveCycle && realProbe) {
+        isReliableSteadyState = false;
+        const firstMinDrop = Math.max(0, s.money - realProbe.warmupEndMoney);
+        supplyNote = `当前余额 ${s.money} 金含一次性余金（非稳态过渡期，首分钟预计净耗 ${firstMinDrop} 金至 ${realProbe.warmupEndMoney} 金，直接离线将触发防亏冻结）；耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+      } else {
+        const balanceLead =
+          s.money < minBuyCost
+            ? `即时余额 ${s.money} 金暂不足单批采购${remTxt}`
+            : `当前余额 ${s.money} 金仅够启动少量批次${remTxt}`;
+        supplyNote = `${balanceLead}；长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+      }
     } else if (
       !finiteStockDrift &&
       s.captain.kind === 'contract' &&

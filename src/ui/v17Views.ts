@@ -640,7 +640,7 @@ export function v17ProductionView(
             : wf.supplyStatus === 'idle'
               ? '产线待机'
               : !wf.isReliableSteadyState
-                ? '现金即将见底'
+                ? (wf.supplyNote?.includes('一次性余金') ? '过渡耗金→稳态' : '现金即将见底')
                 : '';
   const topCashTitle = `稳态口径（金/分）：自动卖弹 +${topSell} − 自动买料 ${topBuy} − 工资 ${topWages}（工资仅扣一次）；未售弹药仅计入入库货值，不计现金${wf.supplyNote ? ` · ${wf.supplyNote}` : ''}`;
   const topSupplyBadge = topSupplyShort
