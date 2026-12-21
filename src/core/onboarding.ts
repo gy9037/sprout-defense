@@ -51,6 +51,7 @@ export function evaluateOnboarding(
   s: GameState,
   opts: {
     activeTab: string;
+    inProductionBay?: boolean;
     marketSubTab?: string;
     isWorkshopJammed?: boolean;
   },
@@ -72,10 +73,15 @@ export function evaluateOnboarding(
     Boolean(s.world.tutorialWreckClaimed) ||
     Boolean(s.workbench.firstRifleRepaired);
 
+  const inProductionBay = opts.activeTab === 'production' && (opts.inProductionBay ?? true);
+  const onDeck = opts.activeTab === 'deck' || (opts.activeTab === 'production' && opts.inProductionBay === false);
+
   // Step 6 事件触发优先级最高（仅在条件达成瞬间触发一次）
   if (canExpand && !isTipSeen(s, 'step6_expand_door')) {
-    if (opts.activeTab === 'production') {
+    if (inProductionBay) {
       pulseTargets.add('ws-expand-door');
+    } else if (onDeck) {
+      pulseTargets.add('deck-hot-line');
     } else {
       pulseTargets.add('tab-production');
     }
@@ -84,9 +90,13 @@ export function evaluateOnboarding(
         id: 'step6_expand_door',
         stepTag: '舱段解锁',
         title: `可扩建至 ${wsCap.cols}×${wsCap.rows} 舱段`,
-        body: `机械师已达当前扩舱条件，点击工坊右侧闪光舱门即可免费扩充至 ${wsCap.cols * wsCap.rows} 格仓位。`,
-        ctaLabel: opts.activeTab === 'production' ? undefined : '去工坊扩舱',
-        ctaAct: opts.activeTab === 'production' ? undefined : 'go-production',
+        body: inProductionBay
+          ? `机械师已达当前扩舱条件，点击上方高亮的「扩舱至 ${wsCap.cols}×${wsCap.rows}」按钮即可免费扩充至 ${wsCap.cols * wsCap.rows} 格仓位（原布局与库存完整保留）。`
+          : onDeck
+            ? `机械师已达当前扩舱条件，请先点击甲板高亮的「生产间」入口进入，再点顶部「扩舱至 ${wsCap.cols}×${wsCap.rows}」按钮免费扩充至 ${wsCap.cols * wsCap.rows} 格仓位。`
+            : `机械师已达当前扩舱条件，请前往「生产间」并点击顶部「扩舱至 ${wsCap.cols}×${wsCap.rows}」按钮免费扩充至 ${wsCap.cols * wsCap.rows} 格仓位。`,
+        ctaLabel: inProductionBay ? undefined : '进入生产间扩舱',
+        ctaAct: inProductionBay ? undefined : 'go-production',
       },
       pulseTargets,
     };
