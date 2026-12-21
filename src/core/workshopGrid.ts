@@ -1528,6 +1528,8 @@ interface SteadyProbeResult {
   settledCycleTransitionMins: number | null;
   settledCycleEstimatedBurn: boolean;
   settledCyclePurchaseAutoSpentPerMin: number | null;
+  settledCycleEstimatedDismissal: number;
+  settledCycleEstimatedEndWorkers: number | null;
   firstResumeWorkMs: number | null;
   firstResumeByFreeSupply: boolean;
   firstPaidBuyMs: number | null;
@@ -1766,6 +1768,8 @@ function runWorkshopSteadyProbe(
   let settledCycleTransitionMins: number | null = null;
   let settledCycleEstimatedBurn = false;
   let settledCyclePurchaseAutoSpentPerMin: number | null = null;
+  let settledCycleEstimatedDismissal = 0;
+  let settledCycleEstimatedEndWorkers: number | null = null;
   withSuppressedWorkshopFlowEvents(() => {
     warmupRep = runWindow(WARMUP_MS);
     warmupEndMoney = sim.money;
@@ -1877,20 +1881,43 @@ function runWorkshopSteadyProbe(
             rpSchedules: zeroRpSchedules,
             cycleEstimateGuard: true,
           });
-          if (
-            zeroProbe.dismissedWorkers === 0 &&
-            zeroProbe.totalBatchesPerMin > 0 &&
-            zeroProbe.endMoney <= opts.cycleWalletCap
-          ) {
-            settledCycleBatchesByPress = zeroProbe.batchesByPress;
-            settledCycleTotalBatchesPerMin = zeroProbe.totalBatchesPerMin;
-            settledCycleAutoSpentPerMin = zeroProbe.autoSpentMoneyPerMin;
-            settledCycleLastMinAutoSpent = zeroProbe.lastMinAutoSpent;
-            settledCycleEndMoney = zeroProbe.endMoney;
-            settledCycleTransitionMins = estTransMins;
-            settledCycleEstimatedBurn = true;
-            settledCyclePurchaseAutoSpentPerMin =
-              (measurePreRep.autoSpentMoney + measureLastRep.autoSpentMoney) / MEASURE_MINS;
+          if (zeroProbe.totalBatchesPerMin > 0 && zeroProbe.endMoney <= opts.cycleWalletCap) {
+            if (zeroProbe.dismissedWorkers === 0) {
+              settledCycleBatchesByPress = zeroProbe.batchesByPress;
+              settledCycleTotalBatchesPerMin = zeroProbe.totalBatchesPerMin;
+              settledCycleAutoSpentPerMin = zeroProbe.autoSpentMoneyPerMin;
+              settledCycleLastMinAutoSpent = zeroProbe.lastMinAutoSpent;
+              settledCycleEndMoney = zeroProbe.endMoney;
+              settledCycleTransitionMins = estTransMins;
+              settledCycleEstimatedBurn = true;
+              settledCyclePurchaseAutoSpentPerMin =
+                (measurePreRep.autoSpentMoney + measureLastRep.autoSpentMoney) / MEASURE_MINS;
+            } else if (
+              zeroProbe.endWorkers > 0 &&
+              zeroProbe.postDismissalBatchesByPress !== null &&
+              zeroProbe.postDismissalAutoSpentPerMin !== null &&
+              zeroProbe.postDismissalEndWorkers !== null &&
+              zeroProbe.postDismissalEndWorkers > 0
+            ) {
+              const postTotal = Object.values(zeroProbe.postDismissalBatchesByPress).reduce((a, b) => a + b, 0);
+              if (postTotal > 0) {
+                settledCycleBatchesByPress = zeroProbe.postDismissalBatchesByPress;
+                settledCycleTotalBatchesPerMin = postTotal;
+                settledCycleAutoSpentPerMin = zeroProbe.postDismissalAutoSpentPerMin;
+                settledCycleLastMinAutoSpent = zeroProbe.postDismissalAutoSpentPerMin;
+                settledCycleEndMoney = zeroProbe.endMoney;
+                // 估算首次遣散分钟：当前采购期净耗至余额归零 + 次分钟欠薪遣散
+                settledCycleTransitionMins = Math.max(
+                  5 + extraMins,
+                  Math.ceil(opts.initialMoney / burnPerMin) + 2,
+                );
+                settledCycleEstimatedBurn = true;
+                settledCyclePurchaseAutoSpentPerMin =
+                  (measurePreRep.autoSpentMoney + measureLastRep.autoSpentMoney) / MEASURE_MINS;
+                settledCycleEstimatedDismissal = Math.max(0, s.workers - zeroProbe.postDismissalEndWorkers);
+                settledCycleEstimatedEndWorkers = zeroProbe.postDismissalEndWorkers;
+              }
+            }
           }
         }
       }
@@ -1974,6 +2001,8 @@ function runWorkshopSteadyProbe(
     settledCycleTransitionMins,
     settledCycleEstimatedBurn,
     settledCyclePurchaseAutoSpentPerMin,
+    settledCycleEstimatedDismissal,
+    settledCycleEstimatedEndWorkers,
     firstResumeWorkMs,
     firstResumeByFreeSupply,
     firstPaidBuyMs,
@@ -2194,7 +2223,13 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       minRecipeNeed,
       rpSchedules,
       cycleWalletCap:
-        anyAutoBuyPress && freeGoldPerMin + contractGoldPerMin >= wagesPerMin ? cycleWalletCap : undefined,
+        anyAutoBuyPress &&
+        (freeGoldPerMin + contractGoldPerMin >= wagesPerMin ||
+          (freeGoldPerMin + contractGoldPerMin >= ECONOMY.wagePerWorkerPerMinute &&
+            !activePressIds.some((pid) => Boolean(s.workshop.layout[pid]?.autoSellAmmo)) &&
+            s.money > cycleWalletCap))
+          ? cycleWalletCap
+          : undefined,
     });
   } else {
     // 全部关买料且无免费料时，也检测是否存在在途堵料死锁
@@ -2379,7 +2414,13 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
   let effectiveWagesPerMin = wagesPerMin;
 
   if (probe && sustainableBatches > 0) {
-    if ((paydayDismissOnlineContinues || contractWaitingLaterDismissal) && realProbe) {
+    if (
+      settledCashConstrainedCycle &&
+      realProbe &&
+      realProbe.settledCycleEstimatedEndWorkers !== null
+    ) {
+      effectiveWagesPerMin = realProbe.settledCycleEstimatedEndWorkers * ECONOMY.wagePerWorkerPerMinute;
+    } else if ((paydayDismissOnlineContinues || contractWaitingLaterDismissal) && realProbe) {
       effectiveWagesPerMin =
         (contractWaitingLaterDismissal && realProbe.postDismissalEndWorkers !== null
           ? realProbe.postDismissalEndWorkers
@@ -2505,7 +2546,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       realProbe &&
       blockedLoaders.length === 0 &&
       !paydayDismissOnlineContinues &&
-      !(cashConstrainedCycle && s.materials <= freeMaterialsPerMin)
+      !(cashConstrainedCycle && (cashTransitionAboveCycle || s.materials <= freeMaterialsPerMin))
     ) {
       const abundantProbe = runWorkshopSteadyProbe(s, snap, nowRealMs, {
         freeMatPerMin: freeMaterialsPerMin,
@@ -2625,11 +2666,16 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
             ? realProbe.settledCycleTransitionMins
             : 1;
         if (realProbe.settledCycleEstimatedBurn && realProbe.settledCyclePurchaseAutoSpentPerMin !== null) {
-          const buyPhaseNet = -realProbe.settledCyclePurchaseAutoSpentPerMin - effectiveWagesPerMin;
+          const curWages = s.workers * ECONOMY.wagePerWorkerPerMinute;
+          const buyPhaseNet = -realProbe.settledCyclePurchaseAutoSpentPerMin - curWages;
           const buyPhaseAcct = buyPhaseNet + fixedExtraGold;
           const buyAcctTxt =
             fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned(buyPhaseAcct)} 金/分` : '';
-          supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+          if (realProbe.settledCycleEstimatedDismissal > 0 && realProbe.settledCycleEstimatedEndWorkers !== null) {
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟末将欠薪遣散 ${realProbe.settledCycleEstimatedDismissal} 人（降至 ${realProbe.settledCycleEstimatedEndWorkers} 人），此后长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+          } else {
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+          }
         } else {
           const settleLead =
             transMins > 1
