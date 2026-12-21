@@ -1032,7 +1032,7 @@ export function v17OpsFooterView(
           : offlineHint.workshopStopReason && wsCashNet < 0
             ? ` · <b class="warn" data-k="ws-stop-status">${esc(offlineHint.workshopStopReason.replace(/^工坊：/, ''))}</b>`
             : !wf.isReliableSteadyState && wf.supplyNote
-              ? ` · <b class="warn" data-k="ws-stop-status">${esc(wf.supplyNote)}</b>`
+              ? ` · <b class="warn" data-k="ws-stop-status" title="${esc(wf.supplyNote)}">${esc(wf.supplyNote.includes('一次性余金') ? '过渡耗金→稳态（离线防亏冻结）' : wf.supplyNote)}</b>`
               : ''
       }</span>
       <span>固流 <b data-k="net">${fmtNet(f.netPerMinute)}</b>/分${s.workers > 0 ? `（${nextWageSec}s）` : ''}</span>
