@@ -2842,8 +2842,9 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
           const buyAcctTxt =
             fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned(buyPhaseAcct)} 金/分` : '';
           if (realProbe.settledCycleEstimatedDismissal > 0 && realProbe.settledCycleEstimatedEndWorkers !== null) {
-            // 距首次欠薪遣散 ≤15 分钟时（如第 410/414 分钟），停购尾段显著拉低剩余均值，直接按余额耗尽完整时段均值计算
-            const disBuyPhaseAcct = transMins <= 15 ? -s.money / transMins : buyPhaseAcct;
+            // 只要已定位到余额耗尽并触发首次欠薪遣散的完整时段（如第 360 及 382–414 分钟），
+            // 均按完整时段真实均值（-s.money / transMins）计算，避免仅取短尾窗均值导致高估亏损
+            const disBuyPhaseAcct = transMins > 0 ? -s.money / transMins : buyPhaseAcct;
             const disBuyPhaseNet = disBuyPhaseAcct - fixedExtraGold;
             const disBuyAcctTxt =
               fixedExtraGold > 0 ? `、${extraSrcLabel}账户 ${fmtSigned2(disBuyPhaseAcct)} 金/分` : '';
@@ -2854,7 +2855,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
               realProbe.settledCycleStockConsumeSec !== null && realProbe.settledCycleStockConsumeSec > 0
                 ? `（约第 ${realProbe.settledCycleStockConsumeSec}s 首次付费补料）`
                 : '';
-            supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${cMins} 分钟先消耗库存${firstBuySecTxt}，实际离线冻结临界取决于离开状态与离线时长，不等同于首次付料时刻；随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，持续采购期离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${cMins} 分钟先消耗库存${firstBuySecTxt}，实际离线冻结临界取决于离开状态与离线时长，不等同于首次付料时刻；随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，持续采购期离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           } else {
             supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           }
