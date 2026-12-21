@@ -142,6 +142,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   let anyDisconnectedAutoSellPress = false;
   let workshopAutoSellIncomePerMin = 0;
   let workshopNetGoldPerMin = 0;
+  let effectiveWagesPerMin = wagesPerMin;
   let cashStarvedForKeep = false;
   let workshopBlockedOrLowCash = false;
 
@@ -288,6 +289,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
 
     if (useTrueSplit && !cashStarvedForKeep) {
       realizedWorkshopCashPerMin = wf.autoSellIncomePerMin - wf.autoBuyExpensePerMin;
+      effectiveWagesPerMin = wf.wagesPerMin;
     }
 
     if (snap.diagnosis.connectedPressIds.length === 0) {
@@ -331,7 +333,7 @@ export function evaluateOfflineProfitability(s: GameState, nowRealMs?: number): 
   const expectedIncomePerMin = productionNetGoldPerMin + resourceValuePerMin + contractIncomePerMin;
   const netGoldPerMin = expectedIncomePerMin - wagesPerMin;
   const actualCashNetPerMin =
-    realizedWorkshopCashPerMin + resourceGoldPerMin + contractIncomePerMin - wagesPerMin;
+    realizedWorkshopCashPerMin + resourceGoldPerMin + contractIncomePerMin - effectiveWagesPerMin;
 
   if (!stopReason && anyAutoBuyWithoutSell && actualCashNetPerMin < 0) {
     const netVal = Math.round((s.workshop.active ? workshopNetGoldPerMin : actualCashNetPerMin) * 10) / 10;

@@ -1922,3 +1922,157 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 3）：329 金 4 人双入库�
   assert.equal(r6.wagesPaid, 1);
   assert.equal(sAct.workers, 1);
 });
+
+test('RC9-feedback49-fix9 #7（SD-7905692864 组 1）：双据点错时免费供料（延后 10/15/20/30s）精确报 56/51/46/36s 归零且付费采购为 0，保留 42 料同步 126s 对照', () => {
+  const t0 = new Date(2026, 11, 21, 10, 0, 0, 0).getTime();
+  const sWarm = newGame(t0);
+  sWarm.workshop.active = true;
+  sWarm.flags.firstAmmoTaskPaid = true;
+  sWarm.money = 19000;
+  sWarm.materials = 500;
+  sWarm.ammo.pistol1 = 100;
+  sWarm.workers = 4;
+  sWarm.proficiency.pistol1 = 300;
+  const lh = sWarm.world.tiles.find((t) => t.id === MAP_TILE_IDS.lighthouseOutpost)!;
+  lh.resourcePoint!.owner = 'player';
+  lh.resourcePoint!.lastYieldClockMs = 0;
+  assert.equal(removeWorkshopCell(sWarm, '1,1').ok, true);
+  assert.equal(placeWorkshopCell(sWarm, '1,1', 'splitter', 0).ok, true);
+  assert.equal(placeWorkshopCell(sWarm, '1,0', 'belt', 0).ok, true);
+  assert.equal(placeWorkshopCell(sWarm, '2,0', 'press', 0).ok, true);
+  assert.equal(placeWorkshopCell(sWarm, '3,0', 'belt', 0).ok, true);
+  assert.equal(placeWorkshopCell(sWarm, '4,0', 'bin', 0).ok, true);
+  assert.equal(setPressRecipe(sWarm, '2,0', 'pistol1').ok, true);
+  assert.equal(setPressRecipe(sWarm, '2,1', 'pistol1').ok, true);
+  assert.equal(setPressStaff(sWarm, '0,1', 1).ok, true);
+  assert.equal(setPressStaff(sWarm, '2,0', 1).ok, true);
+  assert.equal(setPressStaff(sWarm, '2,1', 1).ok, true);
+  assert.equal(setPressAutomation(sWarm, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+  assert.equal(setPressAutomation(sWarm, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
+  for (let m = 1; m <= 12; m++) advance(sWarm, 60_000);
+  assert.equal(sWarm.materials, 42);
+
+  for (const [delaySec, expectZeroSec] of [
+    [0, 126],
+    [10, 56],
+    [15, 51],
+    [20, 46],
+    [30, 36],
+  ] as const) {
+    const s = deserialize(serialize(sWarm))!;
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: false, autoSellAmmo: false }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
+    if (delaySec > 0) advance(s, delaySec * 1000);
+    const rp2 = s.world.tiles.find((t) => t.id === '3,2')!;
+    rp2.resourcePoint!.owner = 'player';
+    rp2.resourcePoint!.lastYieldClockMs = s.clockMs;
+
+    const f = evaluateWorkshopForecast(s, s.lastRealMs);
+    assert.equal(f.supplyStatus, 'finite_stock');
+    assert.equal(f.autoBuyExpensePerMin, 0);
+    assert.equal(f.stockRunwaySecs, expectZeroSec, `delay=${delaySec}s 预报归零应为 ${expectZeroSec}s`);
+    assert.equal(f.stockDepletedRemainder, 0);
+    assert.match(f.supplyNote ?? '', new RegExp(`（含据点免费供料）.*（${expectZeroSec}s）归零`));
+    assert.ok(!(f.supplyNote ?? '').includes('补购后归零'));
+
+    const sAct = deserialize(serialize(s))!;
+    let firstZero: number | null = null;
+    let totalSpent = 0;
+    for (let sec = 1; sec <= 150; sec++) {
+      const rep = advance(sAct, 1000);
+      totalSpent += rep.autoSpentMoney;
+      if (firstZero === null && sAct.materials === 0) {
+        firstZero = sec;
+        break;
+      }
+    }
+    assert.equal(totalSpent, 0);
+    assert.equal(firstZero, expectZeroSec, `delay=${delaySec}s 实测归零应为 ${expectZeroSec}s`);
+  }
+});
+
+test('RC9-feedback49-fix9 #7（SD-7905692864 组 2）：329 金双入库第 299s 精确报遣散 2 人、第 360s 起精确报工坊 −1 / 账户 0 且刷新完全一致', () => {
+  const t0 = new Date(2026, 11, 21, 10, 0, 0, 0).getTime();
+  const s = newGame(t0);
+  s.workshop.active = true;
+  s.flags.firstAmmoTaskPaid = true;
+  s.money = 19000;
+  s.materials = 500;
+  s.ammo.pistol1 = 100;
+  s.workers = 4;
+  s.proficiency.pistol1 = 300;
+  const lh = s.world.tiles.find((t) => t.id === MAP_TILE_IDS.lighthouseOutpost)!;
+  lh.resourcePoint!.owner = 'player';
+  lh.resourcePoint!.lastYieldClockMs = 0;
+  assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+  assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+  assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+  assert.equal(setPressRecipe(s, '2,0', 'pistol1').ok, true);
+  assert.equal(setPressRecipe(s, '2,1', 'pistol1').ok, true);
+  assert.equal(setPressStaff(s, '0,1', 1).ok, true);
+  assert.equal(setPressStaff(s, '2,0', 1).ok, true);
+  assert.equal(setPressStaff(s, '2,1', 1).ok, true);
+  assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+  assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
+  for (let m = 1; m <= 12; m++) advance(s, 60_000);
+  s.money = 19916;
+  assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+  for (let m = 1; m <= 249; m++) advance(s, 60_000);
+  assert.equal(s.money, 329);
+  assert.equal(s.materials, 0);
+  assert.equal(s.workers, 4);
+
+  // t=0s：遣散前 −80 / −79，300s 遣散 2 人，遣散后工坊 −1（账户 0），绝不再误报 −62
+  const f0 = evaluateWorkshopForecast(s, s.lastRealMs);
+  assert.equal(f0.netGoldPerMin, -80);
+  assert.equal(evaluateOfflineProfitability(s, s.lastRealMs).actualCashNetPerMin, -79);
+  assert.match(f0.supplyNote ?? '', /约 5 分钟（300s）后首次欠薪遣散 2 人（降至 2 人），遣散后工坊 −1 金\/分（含据点账户 0 金\/分）/);
+  assert.ok(!(f0.supplyNote ?? '').includes('−62'));
+
+  // t=299s：临近发薪精确报遣散 2 名（严禁改报 3 名）
+  advance(s, 299_000);
+  assert.equal(s.workers, 4);
+  const f299 = evaluateWorkshopForecast(s, s.lastRealMs);
+  assert.match(f299.supplyNote ?? '', /1s 后扣薪 4 金.*将欠薪遣散 2 名雇佣工/);
+  assert.ok(!(f299.supplyNote ?? '').includes('遣散 3 名'));
+  assert.equal(f299.netGoldPerMin, -1);
+  assert.equal(evaluateOfflineProfitability(s, s.lastRealMs).actualCashNetPerMin, 0);
+  const s299Rel = deserialize(serialize(s))!;
+  assert.equal(evaluateWorkshopForecast(s299Rel, s299Rel.lastRealMs).supplyNote, f299.supplyNote);
+
+  // t=300s：实际从 4 人降至 2 人
+  advance(s, 1_000);
+  assert.equal(s.workers, 2);
+  assert.equal(s.money, 0);
+  const f300 = evaluateWorkshopForecast(s, s.lastRealMs);
+  assert.match(f300.supplyNote ?? '', /将欠薪遣散 1 名雇佣工/);
+  assert.equal(f300.netGoldPerMin, -1);
+  assert.equal(evaluateOfflineProfitability(s, s.lastRealMs).actualCashNetPerMin, 0);
+
+  // t=360s（第 6 分钟起）：自动买料已停止，工坊 −1 金/分（买料 0 / 工资 1），账户净 0 金/分，绝不误报 −77 / −80
+  advance(s, 60_000);
+  assert.equal(s.workers, 1);
+  assert.equal(s.money, 0);
+  const f360 = evaluateWorkshopForecast(s, s.lastRealMs);
+  assert.equal(f360.autoBuyExpensePerMin, 0);
+  assert.equal(f360.wagesPerMin, 1);
+  assert.equal(f360.netGoldPerMin, -1);
+  assert.match(f360.supplyNote ?? '', /资金不足已停止自动买料.*工坊 −1 金\/分.*账户净 0 金\/分/);
+  const p360 = evaluateOfflineProfitability(s, s.lastRealMs);
+  assert.equal(p360.actualCashNetPerMin, 0);
+  const s360Rel = deserialize(serialize(s))!;
+  assert.equal(evaluateWorkshopForecast(s360Rel, s360Rel.lastRealMs).netGoldPerMin, -1);
+  assert.equal(evaluateOfflineProfitability(s360Rel, s360Rel.lastRealMs).actualCashNetPerMin, 0);
+
+  // 第 7–9 分钟逐分钟实账校验：采购 0 / 工资 1 / 余额 0→0 / 员工恒为 1
+  for (let m = 7; m <= 9; m++) {
+    const rep = advance(s, 60_000);
+    assert.equal(rep.autoSpentMoney, 0);
+    assert.equal(rep.wagesPaid, 1);
+    assert.equal(s.money, 0);
+    assert.equal(s.workers, 1);
+  }
+});
