@@ -2857,13 +2857,13 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
                 : '';
             supplyNote = `当前余额 ${s.money} 金含一次性余金（前约 ${cMins} 分钟先消耗库存${firstBuySecTxt}，实际离线冻结临界取决于离开状态与离线时长，不等同于首次付料时刻；随后持续采购期预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，持续采购期离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           } else {
-            supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
+            supplyNote = `当前余额 ${s.money} 金含一次性余金（当前采购期前 ${transMins} 分钟预计工坊 ${fmtSigned(buyPhaseNet)} 金/分${buyAcctTxt}，直接离线将触发防亏冻结）；约 ${transMins} 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
           }
         } else {
           const settleLead =
             transMins > 1
-              ? `约 ${transMins} 分钟耗回稳态循环后离线正常结算`
-              : '耗回稳态循环后离线正常结算';
+              ? `约 ${transMins} 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结）`
+              : '耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结）';
           supplyNote = `当前余额 ${s.money} 金含一次性余金（非稳态过渡期，首分钟预计净耗 ${firstMinDrop} 金至 ${realProbe.warmupEndMoney} 金，直接离线将触发防亏冻结）；${settleLead}，长期现金约束循环稳态工坊 ${fmtSigned(netCheck)} 金/分${acctTxt}`;
         }
       } else {

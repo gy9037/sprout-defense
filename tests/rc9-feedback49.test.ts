@@ -2676,7 +2676,7 @@ test('RC9-feedback49-fix13 #7（SD-7910834248 组 1）：双据点 4 金 4 料 1
   assert.equal(lamp0.status, 'locked');
   assert.match(
     f0.supplyNote ?? '',
-    /当前余额 12 金含一次性余金（非稳态过渡期，首分钟预计净耗 10 金至 2 金，直接离线将触发防亏冻结）；耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 −3 金\/分，含据点 \+3 金\/分，账户净 0 金\/分/,
+    /当前余额 12 金含一次性余金（非稳态过渡期，首分钟预计净耗 10 金至 2 金，直接离线将触发防亏冻结）；耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 −3 金\/分，含据点 \+3 金\/分，账户净 0 金\/分/,
   );
   assert.ok(!(f0.supplyNote ?? '').includes('−69'));
   assert.ok(!(f0.supplyNote ?? '').includes('−66'));
@@ -2912,7 +2912,7 @@ test('RC9-feedback49-fix14 #7（SD-7912658367 组 1）：双据点 4 金 4 料 1
   const f84 = evaluateWorkshopForecast(s84, s84.lastRealMs);
   assert.match(
     f84.supplyNote ?? '',
-    /当前余额 84 金含一次性余金（非稳态过渡期，首分钟预计净耗 70 金至 14 金，直接离线将触发防亏冻结）；约 2 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 −3 金\/分，含据点 \+3 金\/分，账户净 0 金\/分/,
+    /当前余额 84 金含一次性余金（非稳态过渡期，首分钟预计净耗 70 金至 14 金，直接离线将触发防亏冻结）；约 2 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 −3 金\/分，含据点 \+3 金\/分，账户净 0 金\/分/,
   );
 
   for (const sec of [0, 10, 30, 60, 90, 120, 180, 240, 360] as const) {
@@ -3041,7 +3041,7 @@ test('RC9-feedback49-fix15 #7（SD-7914204287）：黑市「清仓留24」新一
     assert.match(
       f.supplyNote ?? '',
       new RegExp(
-        `当前余额 ${expectMoney} 金含一次性余金（当前采购期前 ${expectDropMin} 分钟预计工坊 −69 金\\/分、含据点账户 −66 金\\/分，直接离线将触发防亏冻结）；约 ${expectDropMin} 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 −3 金\\/分，含据点 \\+3 金\\/分，账户净 0 金\\/分`,
+        `当前余额 ${expectMoney} 金含一次性余金（当前采购期前 ${expectDropMin} 分钟预计工坊 −69 金\\/分、含据点账户 −66 金\\/分，直接离线将触发防亏冻结）；约 ${expectDropMin} 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 −3 金\\/分，含据点 \\+3 金\\/分，账户净 0 金\\/分`,
       ),
     );
 
@@ -3226,7 +3226,7 @@ test('RC9-feedback49-fix16 #7（SD-7915502643 组2）：清仓留24后直接买 
   assert.equal(s.materials, 9);
 
   const expectedNote =
-    '当前余额 28814 金含一次性余金（当前采购期前 437 分钟预计工坊 −69 金/分、含据点账户 −66 金/分，直接离线将触发防亏冻结）；约 437 分钟耗回稳态循环后离线正常结算，长期现金约束循环稳态工坊 −3 金/分，含据点 +3 金/分，账户净 0 金/分';
+    '当前余额 28814 金含一次性余金（当前采购期前 437 分钟预计工坊 −69 金/分、含据点账户 −66 金/分，直接离线将触发防亏冻结）；约 437 分钟耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结），长期现金约束循环稳态工坊 −3 金/分，含据点 +3 金/分，账户净 0 金/分';
 
   for (let t = 0; t <= 5; t++) {
     if (t > 0) advance(s, 1000);
@@ -4011,5 +4011,91 @@ test('RC9-feedback49-fix20 #7（SD-7921715163 ②）：买50与100料明确标�
         assert.deepEqual(runOff(1200), { frozen: false, dG: 0, dAmmo: 840 });
       }
     }
+  }
+});
+
+test('RC9-feedback49-fix21 #7（SD-7923219859）：买50与100料全程（含34→32切换点、首购前后、436m/437m）均绝不误称回稳后离线正常结算', () => {
+  const makeBase = () => {
+    const t0 = new Date(2026, 11, 21, 14, 0, 0, 0).getTime();
+    const s = newGame(t0);
+    s.workshop.active = true;
+    s.flags.firstAmmoTaskPaid = true;
+    s.money = 4;
+    s.materials = 4;
+    s.ammo.pistol1 = 62716;
+    s.workers = 1;
+    s.wageDebt = 3;
+    s.proficiency.pistol1 = 300;
+    const lh = s.world.tiles.find((t) => t.id === MAP_TILE_IDS.lighthouseOutpost)!;
+    lh.resourcePoint!.owner = 'player';
+    lh.resourcePoint!.lastYieldClockMs = 0;
+    const tk = s.world.tiles.find((t) => t.id === '4,3')!;
+    tk.resourcePoint!.owner = 'player';
+    tk.resourcePoint!.lastYieldClockMs = 0;
+    assert.equal(removeWorkshopCell(s, '1,1').ok, true);
+    assert.equal(placeWorkshopCell(s, '1,1', 'splitter', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '1,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '2,0', 'press', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '3,0', 'belt', 0).ok, true);
+    assert.equal(placeWorkshopCell(s, '4,0', 'bin', 0).ok, true);
+    assert.equal(setPressRecipe(s, '2,0', 'pistol1').ok, true);
+    assert.equal(setPressRecipe(s, '2,1', 'pistol1').ok, true);
+    assert.equal(setPressStaff(s, '0,1', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,0', 1).ok, true);
+    assert.equal(setPressStaff(s, '2,1', 1).ok, true);
+    assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+    assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
+    const batches = Math.floor((s.ammo.pistol1 - 24) / 12);
+    assert.equal(sellAmmoBatch(s, 'pistol1', batches).ok, true);
+    const loader = s.workshop.layout['0,1']!;
+    loader.inProgress = true;
+    loader.inProgressRecipe = 'pistol1';
+    loader.targetPressId = '2,0';
+    loader.progressMs = 0;
+    return s;
+  };
+
+  for (const [qty, switchChecks] of [
+    [50, [0, 32, 33, 92, 93, 94, 436 * 60, 437 * 60]],
+    [100, [0, 116, 117, 176, 177, 178, 436 * 60, 437 * 60]],
+  ] as const) {
+    const s = makeBase();
+    assert.equal(buyMaterials(s, qty).ok, true);
+    let cur = 0;
+    for (const sec of switchChecks) {
+      if (sec > cur) advance(s, (sec - cur) * 1000);
+      cur = sec;
+      const f = evaluateWorkshopForecast(s, s.lastRealMs);
+      assert.doesNotMatch(
+        f.supplyNote,
+        /后离线正常结算/,
+        `qty=${qty} t=${sec}s (m=${s.materials}) must not claim normal offline settlement: ${f.supplyNote}`,
+      );
+      if (sec < 437 * 60) {
+        assert.match(
+          f.supplyNote,
+          /耗回稳态循环（回稳后仍按离开状态和离线时长判断是否冻结）/,
+          `qty=${qty} t=${sec}s (m=${s.materials}) expected post-converge disclaimer: ${f.supplyNote}`,
+        );
+      } else {
+        assert.equal(s.money, 2, `qty=${qty} t=437m money`);
+      }
+      if ((qty === 50 && sec === 32) || (qty === 100 && sec === 116)) {
+        assert.equal(s.materials, 34, `qty=${qty} t=${sec}s materials before drop`);
+      }
+      if ((qty === 50 && sec === 33) || (qty === 100 && sec === 117)) {
+        assert.equal(s.materials, 32, `qty=${qty} t=${sec}s materials after drop`);
+      }
+    }
+
+    // 437m 末同一 2 金状态：188s / 189s / 20m 离线校验
+    const runOff = (sec: number) => {
+      const c = deserialize(serialize(s))!;
+      const res = syncToReal(c, c.lastRealMs + sec * 1000, { isOffline: true });
+      return { frozen: res.offlineFrozenForLoss, dG: c.money - s.money, dAmmo: c.ammo.pistol1 - s.ammo.pistol1 };
+    };
+    assert.deepEqual(runOff(188), { frozen: false, dG: 2, dAmmo: 132 });
+    assert.deepEqual(runOff(189), { frozen: true, dG: 0, dAmmo: 0 });
+    assert.deepEqual(runOff(1200), { frozen: false, dG: 0, dAmmo: 840 });
   }
 });
