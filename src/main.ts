@@ -844,7 +844,7 @@ function taskDrawerView(s: GameState): string {
     : claimable
       ? '<span class="badge info" data-k="task-first-ammo-status">可领取</span>'
       : '<span class="badge" data-k="task-first-ammo-status">未完成</span>';
-  return `<div class="modal-backdrop" data-k="task-panel-backdrop">
+  return `<div class="modal" data-k="task-panel-backdrop">
     <section class="panel card task-panel" data-k="task-panel" role="dialog" aria-label="任务清单">
       <div class="row" style="justify-content:space-between;margin:0 0 10px">
         <h3 style="margin:0">任务清单</h3>
