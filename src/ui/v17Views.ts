@@ -669,10 +669,17 @@ export function v17ProductionView(
                   ? `优先 ${wf.nextAutoBuy.priorityCost} 金 / 顺延 ${wf.nextAutoBuy.fallbackMinCost} 金`
                   : (wf.nextAutoBuy?.sameTickCosts && wf.nextAutoBuy.sameTickCosts.length > 1)
                     ? `同刻${wf.nextAutoBuy.sameTickCosts.map((c, i) => (i === 0 ? `先付 ${c}` : `再付 ${c}`)).join('，')} 金（合计 ${wf.nextAutoBuy.sameTickTotal} 金）`
-                    : wf.supplyNote?.includes('可支付')
-                      ? wf.supplyNote.includes('在制批')
-                        ? '在制·可续买（后续周转不足）'
-                        : '可续买（后续周转不足）'
+                    : wf.nextAutoBuy?.eventOrderStatus === 'post_payday_affordable' &&
+                        wf.nextAutoBuy.crossedPayday &&
+                        wf.nextAutoBuy.prePaydaySaleProceeds > 0 &&
+                        wf.nextAutoBuy.prePaydayMoney !== null &&
+                        wf.nextAutoBuy.paydayDue !== null &&
+                        wf.nextAutoBuy.postPaydayMoney !== null
+                      ? `当前 ${wf.nextAutoBuy.currentMoney} 金 → 薪前或同刻预计先收 ${wf.nextAutoBuy.prePaydaySaleProceeds} 金 → 扣薪前有 ${wf.nextAutoBuy.prePaydayMoney} 金 → 扣薪 ${wf.nextAutoBuy.paydayDue} 金余 ${wf.nextAutoBuy.postPaydayMoney} 金 → 可付料款 ${wf.nextAutoBuy.nextAutoBuyCost ?? wf.nextAutoBuy.cost ?? 0} 金`
+                      : wf.supplyNote?.includes('可支付')
+                        ? wf.supplyNote.includes('在制批')
+                          ? '在制·可续买（后续周转不足）'
+                          : '可续买（后续周转不足）'
                       : wf.supplyNote?.includes('在制批')
                         ? '在制·下一批买不起'
                         : '金币不足'

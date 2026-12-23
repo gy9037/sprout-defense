@@ -2080,8 +2080,28 @@ function runWorkshopSteadyProbe(
       const pc = s.workshop.layout[pid];
       return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && !runningPressSet.has(pid);
     });
-    const hasCurrentUnstaffedTarget = blockedPressIds.some((pid) => !currentRunningPressSet.has(pid));
-    if (mainDismissedWorkers > 0 && blockedPressIds.length > 0 && !hasCurrentUnstaffedTarget) {
+    // 按实际派料目标区分：闲置备用台（无人且未实际派料）绝不误报为堵料。
+    if (lc.targetPressId) {
+      const targetId = lc.targetPressId;
+      const targetCurrentlyRunning = currentRunningPressSet.has(targetId);
+      if (targetCurrentlyRunning) {
+        if (mainDismissedWorkers > 0 || runningPressSet.has(targetId)) {
+          continue;
+        }
+      }
+      blockedLoaders.push({
+        loaderId: lid,
+        recipe: rec,
+        blockedPressIds: [targetId],
+      });
+      continue;
+    }
+    const currentSameRecipeRunning = reachable.filter((pid) => {
+      const pc = s.workshop.layout[pid];
+      return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && currentRunningPressSet.has(pid);
+    });
+    if (currentSameRecipeRunning.length > 0) {
+      // 存在当前在岗同配方加工台且未指定无人目标：仅可能是备用台闲置或未来减员风险
       continue;
     }
     blockedLoaders.push({
@@ -2149,6 +2169,14 @@ export interface NextAutoBuyPrediction {
   paydayDue: number | null;
   /** 若跨发薪点：扣薪后的账户余额（夹紧至 >= 0） */
   postPaydayMoney: number | null;
+  /** 当前账户现金 */
+  currentMoney: number;
+  /** 跨发薪点前或同刻预计先收到的售弹回款 */
+  prePaydaySaleProceeds: number;
+  /** 扣薪前账户现金（当前现金 + 薪前或同刻先到账回款等） */
+  prePaydayMoney: number | null;
+  /** 下一笔自动买料所需料款（与 cost 一致） */
+  nextAutoBuyCost: number | null;
   /** 同一时刻依次发生的单笔自动买料成本列表（例如 [4, 6]） */
   sameTickCosts: number[];
   /** 同一时刻所有自动买料成本合计（例如 10；禁止把合计当作单笔） */
@@ -2290,6 +2318,7 @@ function predictNextAutoBuy(
   let crossedPayday = false;
   let paydayCountdownSec: number | null = null;
   let paydayDue: number | null = null;
+  let prePaydayMoney: number | null = null;
   let postPaydayMoney: number | null = null;
   let saleProceedsReceived = 0;
   let saleProceedsBeforePayday = 0;
@@ -2301,6 +2330,7 @@ function predictNextAutoBuy(
     crossedPayday: boolean;
     paydayCountdownSec: number | null;
     paydayDue: number | null;
+    prePaydayMoney: number | null;
     postPaydayMoney: number | null;
     priorityCost: number;
     fallbackMinCost: number | null;
@@ -2346,6 +2376,10 @@ function predictNextAutoBuy(
         paydayCountdownSec,
         paydayDue,
         postPaydayMoney,
+        currentMoney: startMoney,
+        prePaydaySaleProceeds: saleProceedsBeforePayday,
+        prePaydayMoney,
+        nextAutoBuyCost: firstCost,
         sameTickCosts,
         sameTickTotal,
         priorityCost: firstCost,
@@ -2368,6 +2402,10 @@ function predictNextAutoBuy(
         paydayCountdownSec,
         paydayDue,
         postPaydayMoney,
+        currentMoney: startMoney,
+        prePaydaySaleProceeds: saleProceedsBeforePayday,
+        prePaydayMoney,
+        nextAutoBuyCost: 0,
         sameTickCosts: [],
         sameTickTotal: 0,
         priorityCost: 0,
@@ -2388,6 +2426,7 @@ function predictNextAutoBuy(
         crossedPayday,
         paydayCountdownSec,
         paydayDue,
+        prePaydayMoney,
         postPaydayMoney,
         priorityCost: peek.priorityCost,
         fallbackMinCost: peek.fallbackMinCost,
@@ -2463,6 +2502,7 @@ function predictNextAutoBuy(
         if (!crossedPayday) {
           crossedPayday = true;
           paydayDue = due;
+          prePaydayMoney = sim.money;
           postPaydayMoney = Math.max(0, sim.money - due);
           paydayCountdownSec = Math.max(1, Math.ceil((nextMinAt - startClockMs) / 1000));
         }
@@ -2499,6 +2539,7 @@ function predictNextAutoBuy(
       crossedPayday: boolean;
       paydayCountdownSec: number | null;
       paydayDue: number | null;
+      prePaydayMoney: number | null;
       postPaydayMoney: number | null;
       priorityCost: number;
       fallbackMinCost: number | null;
@@ -2515,6 +2556,10 @@ function predictNextAutoBuy(
       paydayCountdownSec: sf.paydayCountdownSec,
       paydayDue: sf.paydayDue,
       postPaydayMoney: sf.postPaydayMoney,
+      currentMoney: startMoney,
+      prePaydaySaleProceeds: saleProceedsBeforePayday,
+      prePaydayMoney: sf.prePaydayMoney,
+      nextAutoBuyCost: sf.cost,
       sameTickCosts: [],
       sameTickTotal: 0,
       priorityCost: sf.priorityCost,
@@ -2535,6 +2580,10 @@ function predictNextAutoBuy(
     paydayCountdownSec,
     paydayDue,
     postPaydayMoney,
+    currentMoney: startMoney,
+    prePaydaySaleProceeds: saleProceedsBeforePayday,
+    prePaydayMoney,
+    nextAutoBuyCost: null,
     sameTickCosts: [],
     sameTickTotal: 0,
     priorityCost: null,
@@ -3076,7 +3125,11 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         nextBuy.paydayDue !== null &&
         nextBuy.paydayCountdownSec !== null &&
         nextBuy.postPaydayMoney !== null
-          ? `（${nextBuy.paydayCountdownSec} 秒后扣薪 ${nextBuy.paydayDue} 金，当前 ${s.money} 金 → 薪后余 ${nextBuy.postPaydayMoney} 金）`
+          ? nextBuy.eventOrderStatus === 'post_payday_affordable' &&
+            nextBuy.prePaydaySaleProceeds > 0 &&
+            nextBuy.prePaydayMoney !== null
+            ? `（当前 ${nextBuy.currentMoney} 金 → 薪前或同刻预计先收 ${nextBuy.prePaydaySaleProceeds} 金 → 扣薪前有 ${nextBuy.prePaydayMoney} 金 → 扣薪 ${nextBuy.paydayDue} 金余 ${nextBuy.postPaydayMoney} 金 → 可付料款 ${nextBuy.nextAutoBuyCost ?? nextBuy.cost ?? 0} 金）`
+            : `（${nextBuy.paydayCountdownSec} 秒后扣薪 ${nextBuy.paydayDue} 金，当前 ${s.money} 金 → 薪后余 ${nextBuy.postPaydayMoney} 金）`
           : '';
       const fallbackSuffix =
         !nextBuy.affordable &&
