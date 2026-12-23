@@ -376,7 +376,19 @@ function supplyMessage(s: GameState, wf: ReturnType<typeof evaluateWorkshopForec
     Object.values(s.workshop.layout).some(c => c.inProgress || (c.inputBuffer ?? 0) > 0 || c.pendingDeliveryRecipe);
   if (!finishing) return wf.supplyNote;
   if (wf.supplyStatus === 'low_cash') {
-    if (wf.supplyNote && (wf.supplyNote.includes('可支付') || wf.supplyNote.includes('在制批'))) {
+    if (
+      wf.nextAutoBuy?.usesStockOnly ||
+      wf.nextAutoBuy?.awaitingSaleProceeds ||
+      (wf.supplyNote && (
+        wf.supplyNote.includes('使用现有库存') ||
+        wf.supplyNote.includes('等待售弹回款') ||
+        wf.supplyNote.includes('先付') ||
+        wf.supplyNote.includes('顺延最低') ||
+        wf.supplyNote.includes('扣薪') ||
+        wf.supplyNote.includes('可支付') ||
+        wf.supplyNote.includes('在制批')
+      ))
+    ) {
       return wf.supplyNote;
     }
     return '本批生产中，下一批买料金币不足';
@@ -641,13 +653,25 @@ export function v17ProductionView(
         : wf.supplyStatus === 'no_supply'
           ? '缺料停产'
           : wf.supplyStatus === 'low_cash'
-            ? wf.supplyNote?.includes('可支付')
-              ? wf.supplyNote.includes('在制批')
-                ? '在制·可续买（后续周转不足）'
-                : '可续买（后续周转不足）'
-              : wf.supplyNote?.includes('在制批')
-                ? '在制·下一批买不起'
-                : '金币不足'
+            ? (wf.nextAutoBuy?.usesStockOnly || wf.supplyNote?.includes('使用现有库存'))
+              ? (wf.supplyNote?.includes('在制批') ? '在制·使用现有库存' : '使用现有库存')
+              : (wf.nextAutoBuy?.awaitingSaleProceeds || wf.supplyNote?.includes('等待售弹回款'))
+                ? '待售弹回款'
+                : (wf.nextAutoBuy?.priorityCost !== null &&
+                    wf.nextAutoBuy?.fallbackMinCost !== null &&
+                    wf.nextAutoBuy?.priorityCost !== undefined &&
+                    wf.nextAutoBuy?.fallbackMinCost !== undefined &&
+                    wf.nextAutoBuy.fallbackMinCost < wf.nextAutoBuy.priorityCost)
+                  ? `优先 ${wf.nextAutoBuy.priorityCost} 金 / 顺延 ${wf.nextAutoBuy.fallbackMinCost} 金`
+                  : (wf.nextAutoBuy?.sameTickCosts && wf.nextAutoBuy.sameTickCosts.length > 1)
+                    ? `同刻${wf.nextAutoBuy.sameTickCosts.map((c, i) => (i === 0 ? `先付 ${c}` : `再付 ${c}`)).join('，')}金（合计 ${wf.nextAutoBuy.sameTickTotal} 金）`
+                    : wf.supplyNote?.includes('可支付')
+                      ? wf.supplyNote.includes('在制批')
+                        ? '在制·可续买（后续周转不足）'
+                        : '可续买（后续周转不足）'
+                      : wf.supplyNote?.includes('在制批')
+                        ? '在制·下一批买不起'
+                        : '金币不足'
             : wf.supplyStatus === 'idle'
               ? '产线待机'
               : !wf.isReliableSteadyState
