@@ -11,6 +11,7 @@ import iconWorkbenchImg from './icon-workbench.png';
 import iconAk47Img from './icon-ak47.png';
 
 export type IconSlot =
+  | 'coin'
   | 'ark'
   | 'tutorial_wreck'
   | 'resource_point'
@@ -31,11 +32,12 @@ export type IconSlot =
   | 'blueprint';
 
 export const ICON_ASSETS: Record<IconSlot, string | null> = {
+  coin: null,
   ark: mapArkImg,
   tutorial_wreck: mapWreckImg,
   resource_point: mapSalvageYardImg,
-  map_lighthouse: mapSalvageYardImg,
-  map_oil_tanker: mapSalvageYardImg,
+  map_lighthouse: null,
+  map_oil_tanker: null,
   explore_spot: mapExploreBuoyImg,
   fog: null,
   warehouse: null,
@@ -52,6 +54,7 @@ export const ICON_ASSETS: Record<IconSlot, string | null> = {
 };
 
 const FALLBACK_SVG: Record<IconSlot, string> = {
+  coin: '<circle cx="12" cy="12" r="10" fill="#c08431" stroke="#ffdc83"/><circle cx="12" cy="12" r="7.5" fill="#edb346" stroke="#9b651a"/><path d="m12 6 4 6-4 6-4-6Z" fill="#fff2b0"/>',
   ark: '<path d="M3 16h18l-2 4H5l-2-4zm3-2V8l6-4 6 4v6H6zm4-2h4v-2h-4v2z" fill="#d9a441"/>',
   tutorial_wreck:
     '<path d="M4 17l4-8 4 3 4-5 4 10H4z" fill="none" stroke="#e07a5f" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="14" r="1.8" fill="#d9a441"/>',
@@ -74,7 +77,7 @@ const FALLBACK_SVG: Record<IconSlot, string> = {
   pistol_ammo: '<rect x="9" y="5" width="6" height="14" rx="2" fill="none" stroke="#d9a441" stroke-width="1.8"/>',
   rifle_ammo: '<path d="M10 4l2-2 2 2v16h-4V4z" fill="none" stroke="#7fb069" stroke-width="1.8"/>',
   damaged_weapon:
-    '<path d="M4 12h16M7 9l4 6M15 8l-3 8" fill="none" stroke="#e07a5f" stroke-width="1.8" stroke-linecap="round"/>',
+    '<path fill="#d6b896" d="M1 7h11l-3 4 2 1-4 1-2 6H1l2-8H1zm13 1h9v4h-5v2h-6l2-3-2-1z"/><path stroke="#ff815d" stroke-width="2" fill="none" d="m14 3-4 7 4 2-5 8"/>',
   materials:
     '<rect x="4" y="6" width="16" height="12" rx="2" fill="none" stroke="#f6c16a" stroke-width="1.8"/><path d="M4 10h16M9 10v8M15 10v8" stroke="#f6c16a" stroke-width="1.5"/>',
   device_part:

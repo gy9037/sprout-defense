@@ -3,6 +3,11 @@ import type { GameState } from './state.ts';
 import { gridCapForLevel } from './workshopGrid.ts';
 
 export type OnboardingTipId =
+  | 'tour_build'
+  | 'tour_started'
+  | 'tour_inspected'
+  | 'tour_wreck_selected'
+  | 'tour_dispatched'
   | 'step1_first_batch'
   | 'step2_cashflow_recruit'
   | 'step3_safe_wreck'

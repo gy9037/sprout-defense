@@ -935,7 +935,7 @@ export class WorkshopCargoTracker {
       if (!path) return;
       const toId = path[path.length - 1]!;
       // 成品入仓动画严格限制在 <= 1200ms，确保离开切回或超时后绝不补播已入库成品
-      const durationMs = Math.min(1200, Math.max(600, (path.length - 1) * 260));
+      const durationMs = 1200;
       const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
       this.outputParcels.push({
         id: `out:${++this.seq}`,
@@ -1062,7 +1062,16 @@ export function evaluateWorkshopAlerts(s: GameState): {
   const ws = s.workshop;
   const snap = getWorkshopStaffSnapshot(s);
   const diag = snap.diagnosis;
-  const bal = evaluateWorkshopBalance(s, snap);
+  // 产能差只影响节拍，已付款的在途原料和正在加工的批次都不应触发停机告警。
+  const supplied = new Set<string>();
+  for (const lid of snap.runningLoaderIds) {
+    const loader = ws.layout[lid];
+    if (loader?.targetPressId && (loader.inProgress || loader.pendingDeliveryRecipe)) {
+      supplied.add(loader.targetPressId);
+    }
+  }
+  const hasWork = (id: string) =>
+    supplied.has(id) || Boolean(ws.layout[id]?.inProgress) || (ws.layout[id]?.inputBuffer ?? 0) > 0;
   const byCell: Record<string, WorkshopCellAlert> = {};
 
   const setAlert = (a: WorkshopCellAlert) => {
@@ -1122,7 +1131,6 @@ export function evaluateWorkshopAlerts(s: GameState): {
         });
         continue;
       }
-      const lBal = bal.loaderBalance[id];
       const reachablePressIds = diag.loaderToPresses[id] ?? [];
       const allBuffersFull =
         reachablePressIds.length > 0 &&
@@ -1130,7 +1138,7 @@ export function evaluateWorkshopAlerts(s: GameState): {
           const pc = ws.layout[pid];
           return pc && pc.type === 'press' && Math.max(0, Math.floor(pc.inputBuffer ?? 0)) >= PRESS_BUFFER_CAP;
         });
-      if (lBal?.status === 'jammed' || Boolean(cell.pendingDeliveryRecipe) || allBuffersFull) {
+      if (Boolean(cell.pendingDeliveryRecipe) || allBuffersFull) {
         setAlert({
           cellId: id,
           kind: 'jammed',
@@ -1138,7 +1146,7 @@ export function evaluateWorkshopAlerts(s: GameState): {
           severity: 'coral',
           detail: allBuffersFull
             ? '下游加工台缓冲已全部满载，装料台暂停上料'
-            : (lBal?.hint ?? '下游加工台满载，装料台堵料等待'),
+            : '下游暂时无法接收，装料台等待送料',
         });
         continue;
       }
@@ -1160,19 +1168,15 @@ export function evaluateWorkshopAlerts(s: GameState): {
       const needMat = RECIPES[rec].materialsPerBatch;
       const missingMat = Math.max(0, needMat - s.materials);
       const canAffordAutoBuy = Boolean(cell.autoBuyMaterials) && s.money >= missingMat * ECONOMY.materialPrice;
-      const pBal = bal.pressBalance[id];
-      const noMat = missingMat > 0 && !canAffordAutoBuy && (cell.inputBuffer ?? 0) === 0 && !cell.inProgress;
-      if (noMat || pBal?.status === 'starved') {
+      if (missingMat > 0 && !canAffordAutoBuy && !hasWork(id)) {
         setAlert({
           cellId: id,
           kind: 'starved',
           label: '缺料',
           severity: 'amber',
-          detail: noMat
-            ? cell.autoBuyMaterials
+          detail: cell.autoBuyMaterials
               ? `原料不足且金币不足（需 ${missingMat * ECONOMY.materialPrice} 金自动采购），产线已停产`
-              : `原料不足（每批需 ${needMat} 份），可补料或开启自动买料`
-            : (pBal?.hint ?? '上游半成品供给不足'),
+              : `原料不足（每批需 ${needMat} 份），可补料或开启自动买料`,
         });
         continue;
       }
@@ -1189,13 +1193,13 @@ export function evaluateWorkshopAlerts(s: GameState): {
     }
 
     if (cell.type === 'source') {
-      const canAnyPressAutoBuy = snap.runningPressIds.some((pid) => {
+      const hasSupply = snap.runningPressIds.some((pid) => {
         const pc = ws.layout[pid];
-        if (!pc || pc.type !== 'press' || !pc.autoBuyMaterials) return false;
+        if (!pc || pc.type !== 'press') return false;
         const need = RECIPES[pc.recipe ?? 'pistol1'].materialsPerBatch;
-        return s.money >= Math.max(0, need - s.materials) * ECONOMY.materialPrice;
+        return hasWork(pid) || s.materials >= need || (pc.autoBuyMaterials && s.money >= (need - s.materials) * ECONOMY.materialPrice);
       });
-      if (!canAnyPressAutoBuy && s.materials < RECIPES.pistol1.materialsPerBatch) {
+      if (!hasSupply && snap.runningPressIds.length > 0) {
         const anyAutoBuyOn = Object.values(ws.layout).some((c) => c.type === 'press' && Boolean(c.autoBuyMaterials));
         setAlert({
           cellId: id,
