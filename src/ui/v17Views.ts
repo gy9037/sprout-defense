@@ -375,7 +375,13 @@ function supplyMessage(s: GameState, wf: ReturnType<typeof evaluateWorkshopForec
   const finishing = (wf.supplyStatus === 'no_supply' || wf.supplyStatus === 'low_cash') &&
     Object.values(s.workshop.layout).some(c => c.inProgress || (c.inputBuffer ?? 0) > 0 || c.pendingDeliveryRecipe);
   if (!finishing) return wf.supplyNote;
-  return wf.supplyStatus === 'low_cash' ? '本批生产中，下一批买料金币不足' : '本批生产中，下一批需补料';
+  if (wf.supplyStatus === 'low_cash') {
+    if (wf.supplyNote && (wf.supplyNote.includes('可支付') || wf.supplyNote.includes('在制批'))) {
+      return wf.supplyNote;
+    }
+    return '本批生产中，下一批买料金币不足';
+  }
+  return '本批生产中，下一批需补料';
 }
 
 export function v17ProductionView(
@@ -635,7 +641,13 @@ export function v17ProductionView(
         : wf.supplyStatus === 'no_supply'
           ? '缺料停产'
           : wf.supplyStatus === 'low_cash'
-            ? '金币不足'
+            ? wf.supplyNote?.includes('可支付')
+              ? wf.supplyNote.includes('在制批')
+                ? '在制·可续买（后续周转不足）'
+                : '可续买（后续周转不足）'
+              : wf.supplyNote?.includes('在制批')
+                ? '在制·下一批买不起'
+                : '金币不足'
             : wf.supplyStatus === 'idle'
               ? '产线待机'
               : !wf.isReliableSteadyState

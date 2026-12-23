@@ -52,6 +52,34 @@ const geometry = () => page.evaluate(() => Array.from(document.querySelectorAll(
   const r = n.getBoundingClientRect();
   return [n.dataset.wsCell, r.left + scrollX, r.top + scrollY, r.width, r.height];
 }));
+const layoutSnapshot = () => page.evaluate((k) => {
+  const saved = JSON.parse(localStorage.getItem(k) || '{}');
+  const layout = saved.workshop?.layout || {};
+  const nodes = Array.from(document.querySelectorAll('.v17-slot.filled')).map(n => {
+    const r = n.getBoundingClientRect();
+    return {
+      cell: n.dataset.wsCell,
+      type: layout[n.dataset.wsCell]?.type ?? '',
+      dir: layout[n.dataset.wsCell]?.dir ?? 0,
+      x: r.left + scrollX,
+      y: r.top + scrollY,
+      w: r.width,
+      h: r.height,
+    };
+  }).sort((a, b) => a.cell.localeCompare(b.cell));
+  const anchor = nodes.find(n => n.cell === '0,1') || nodes[0] || { x: 0, y: 0 };
+  return {
+    occupied: nodes.map(n => n.cell),
+    devices: nodes.map(n => ({ cell: n.cell, type: n.type, dir: n.dir })),
+    rel: nodes.map(n => ({
+      cell: n.cell,
+      dx: Math.round(n.x - anchor.x),
+      dy: Math.round(n.y - anchor.y),
+      w: Math.round(n.w),
+      h: Math.round(n.h),
+    })),
+  };
+}, SAVE_KEY);
 try {
  await page.setViewport({width:w,height:w===1707?1230:w===1366?768:850});
  await page.goto(pathToFileURL(resolve(process.argv[2])).href);
@@ -78,9 +106,32 @@ try {
  await next('[data-ws-quick-place]');
  await next('[data-ws-cell="2,1"]');
  await shot('press'+w);
- await next('[data-act=guide-first]');
- await receipt('gold');
- await next('[data-ws-act=enable-all-auto]');
+ // 等首批完工后关闭机台浮层（避免 D2 避让逻辑隐藏顶部任务按钮的引导高亮）
+ await page.waitForSelector('[data-k="task-claim-badge"]', { timeout: 18000 });
+ if (await page.$('[data-ws-pop-close]')) await click('[data-ws-pop-close]');
+ // 手动打开任务面板领取 40 金，刷新后校验不重复领取且徽标消失
+ await next('[data-act="open-tasks"]');
+ const moneyBeforeClaim = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).money, SAVE_KEY);
+ await click('[data-act="claim-first-ammo"]');
+ const moneyAfterClaim = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).money, SAVE_KEY);
+ assert.equal(moneyAfterClaim - moneyBeforeClaim, 40, '领取首批弹药任务应恰好增加 40 金');
+ assert.equal(await page.$('[data-k="task-claim-badge"]'), null, '领取后任务徽标应消失');
+ await click('[data-act="close-tasks"]');
+ await page.reload();
+ await wait(320);
+ if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
+ const moneyAfterReload = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).money, SAVE_KEY);
+ assert.equal(moneyAfterReload, moneyAfterClaim, '刷新后不得重复领取 40 金');
+ assert.equal(await page.$('[data-k="task-claim-badge"]'), null, '刷新后任务徽标仍应保持消失');
+ await click('[data-deck-hot=line]');
+ // 逐台勾选自动买料与自动卖弹（替代已移除的引导一键全开）
+ await next('[data-ws-cell="2,1"]');
+ await next('[data-press-auto-buy="2,1"]');
+ await next('[data-press-auto-sell="2,1"]');
+ const press21State = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).workshop.layout['2,1'], SAVE_KEY);
+ assert.equal(press21State.autoBuyMaterials, true);
+ assert.equal(press21State.autoSellAmmo, true);
+ if (await page.$('[data-ws-pop-close]')) await click('[data-ws-pop-close]');
  await next('[data-act=recruit]');
  await next('[data-tab=region]');
  await shot('chart'+w);
@@ -105,7 +156,7 @@ try {
   await next('[data-act=wb-'+action+']');await receipt(name);
  }
  await shot('before'+w);
- const before=await geometry();
+ const beforeSnap=await layoutSnapshot();
  await next('[data-ws-act=expand]');
  await shot('preview'+w);
  assert.equal((await page.$$('.bay-map .extra')).length,8);
@@ -115,14 +166,22 @@ try {
  await click('[data-ws-act=expand-confirm]');
  await receipt('expand');
  await shot('after'+w);
- console.log('positions',before,await geometry());
- assert.deepEqual(await geometry(),before);
+ const afterSnap=await layoutSnapshot();
+ console.log('layout-check', { before: beforeSnap.occupied, after: afterSnap.occupied });
+ assert.deepEqual(afterSnap.occupied, beforeSnap.occupied, '扩舱居中后已占格集合必须一致');
+ assert.deepEqual(afterSnap.devices, beforeSnap.devices, '扩舱居中后设备放置与朝向必须一致');
+ assert.deepEqual(afterSnap.rel, beforeSnap.rel, '扩舱居中后设备相对坐标与尺寸必须一致');
  assert.equal(await page.$$eval('.new-bay',els=>els.length),0);
  assert.ok(await page.$('.mission-strip [data-act=go-salvage]'));
- await click('[data-ws-cell="7,3"]');
- await shot('freemenu'+w);
- assert.equal(await page.$$eval('.ws-quick-btn img',imgs=>imgs.filter(i=>i.width>60||i.height>60).length),0);
- await click('[data-ws-pop-close]');
+ // 校验扩舱 8x4 四角格子均可真实点击
+ for (const corner of ['0,0', '7,0', '0,3', '7,3']) {
+  await click(`[data-ws-cell="${corner}"]`);
+  if (corner === '7,3') {
+   await shot('freemenu'+w);
+   assert.equal(await page.$$eval('.ws-quick-btn img',imgs=>imgs.filter(i=>i.width>60||i.height>60).length),0);
+  }
+  if (await page.$('[data-ws-pop-close]')) await click('[data-ws-pop-close]');
+ }
  await click('.mission-strip [data-act=go-salvage]');
  await click('[data-act=open-dispatch-modal]');
  await click('[data-act=choose-crew]');
@@ -135,7 +194,10 @@ try {
  await wait(320);
  if (await page.$('[data-act=close-offline]')) await click('[data-act=close-offline]');
  await click('[data-deck-hot=line]');
- assert.deepEqual(await geometry(),before);
+ const reloadedSnap=await layoutSnapshot();
+ assert.deepEqual(reloadedSnap.occupied, beforeSnap.occupied, '刷新后已占格集合必须一致');
+ assert.deepEqual(reloadedSnap.devices, beforeSnap.devices, '刷新后设备放置与朝向必须一致');
+ assert.deepEqual(reloadedSnap.rel, beforeSnap.rel, '刷新后设备相对坐标与尺寸必须一致');
  assert.deepEqual(errors,[]);
   const s = newGame(Date.now()-6000);
   s.workshop.active=true;
@@ -222,7 +284,34 @@ try {
   await click('[data-act=confirm-dispatch]');
   await page.waitForSelector('[data-k=expedition-active]', {timeout:3000});
   assert.deepEqual(errors,[]);
-  console.log('引导、账单、产线和缺少预设的旧档首航均通过');
+  // 双线逐台自动买卖隔离校验：切换 (2,0) 不得影响 (2,1)
+  const iso = newGame(Date.now());
+  iso.workshop.active = true;
+  iso.flags.guideSkipped = true;
+  iso.flags.firstAmmoTaskPaid = true;
+  iso.learned.rifle1 = true;
+  iso.money = 1000;
+  iso.materials = 0;
+  iso.workers = 2;
+  iso.workshop.layout['1,1'] = { type: 'splitter', dir: 0 };
+  iso.workshop.layout['1,0'] = { type: 'belt', dir: 0 };
+  iso.workshop.layout['2,0'] = { type: 'press', dir: 0, recipe: 'pistol1', staff: 1, autoBuyMaterials: false, autoSellAmmo: false };
+  iso.workshop.layout['3,0'] = { type: 'belt', dir: 0 };
+  iso.workshop.layout['4,0'] = { type: 'bin', dir: 0 };
+  iso.workshop.layout['2,1'] = { type: 'press', dir: 0, recipe: 'rifle1', staff: 1, autoBuyMaterials: false, autoSellAmmo: false };
+  await page.evaluateOnNewDocument((k,s)=>localStorage.setItem(k, JSON.stringify(s)), SAVE_KEY, iso);
+  await page.goto(pathToFileURL(resolve(process.argv[2])).href);
+  await click('[data-deck-hot=line]');
+  await click('[data-ws-cell="2,0"]');
+  await click('[data-press-auto-buy="2,0"]');
+  await click('[data-press-auto-sell="2,0"]');
+  const isoSaved = await page.evaluate(k => JSON.parse(localStorage.getItem(k)).workshop.layout, SAVE_KEY);
+  assert.equal(isoSaved['2,0'].autoBuyMaterials, true, '(2,0) 自动买料应已开启');
+  assert.equal(isoSaved['2,0'].autoSellAmmo, true, '(2,0) 自动卖弹应已开启');
+  assert.equal(isoSaved['2,1'].autoBuyMaterials, false, '双线隔离：(2,1) 自动买料不得被连带开启');
+  assert.equal(isoSaved['2,1'].autoSellAmmo, false, '双线隔离：(2,1) 自动卖弹不得被连带开启');
+  assert.deepEqual(errors,[]);
+  console.log('引导、手动领奖、双线隔离、扩舱居中与四角可点、账单、产线和旧档首航均通过');
 } catch (err) {
   await shot('tour-fail'+w);
   console.error(await page.evaluate(()=>document.querySelector('.tour')?.innerText),errors);

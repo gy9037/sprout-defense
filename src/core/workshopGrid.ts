@@ -2630,11 +2630,30 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         });
         causedByPaydayPhase = phase0Probe.totalBatchesPerMin > 0 && phase0Probe.lastMinBatches > 0;
       }
+      const minAutoBuyCost = activePressIds.reduce((best, pid) => {
+        const cell = s.workshop.layout[pid]!;
+        if (!cell.autoBuyMaterials) return best;
+        const need = RECIPES[cell.recipe ?? 'pistol1'].materialsPerBatch;
+        const missing = Math.max(0, need - s.materials);
+        const cost = missing * ECONOMY.materialPrice;
+        return cost < best ? cost : best;
+      }, Number.POSITIVE_INFINITY);
       if (causedByPaydayPhase) {
         const remSec = Math.max(1, Math.ceil(wageRemMs / 1000));
         supplyNote = anyNonSellingAutoBuyPress
           ? `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），发薪与非直售采购后余额不足以采购下一批直售料，无法维持生产（稳态按停产仅计工资）`
           : `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），扣薪后余额不足以采购下一批原料，无法维持生产（稳态按停产仅计工资）`;
+      } else if (canAffordAnyAutoBuyBatch) {
+        const nextCostTxt = Number.isFinite(minAutoBuyCost)
+          ? minAutoBuyCost > 0
+            ? `下一笔补料（${minAutoBuyCost} 金）`
+            : '下一批原料（库存够用）'
+          : '下一笔补料';
+        supplyNote = hasActiveWip
+          ? `当前有在制批且余额可支付${nextCostTxt}，但后续周转不足以持续买料（稳态按停产仅计工资）`
+          : `当前余额可支付${nextCostTxt}，但后续周转不足以持续买料（稳态按停产仅计工资）`;
+      } else if (hasActiveWip && Number.isFinite(minAutoBuyCost)) {
+        supplyNote = `当前有在制批，但余额不足以支付下一笔补料（需 ${minAutoBuyCost} 金），完批后将停开新批（稳态按停产仅计工资）`;
       } else if (anyNonSellingAutoBuyPress && realProbe && realProbe.warmupSpentMoney > 0) {
         supplyNote = '当前金币按实际采购顺序将被非售卖台耗尽，无法形成持续现金回流（稳态按停产仅计工资）';
       } else if (realProbe && realProbe.warmupSpentMoney > 0) {
