@@ -2065,8 +2065,11 @@ function runWorkshopSteadyProbe(
     totalBatchesPerMin += bpm;
   }
 
-  // 检测预热与采样结束后仍被在途物料挂起堵死的装料台及其受阻加工台坐标
+  // 检测预热与采样结束后仍被在途物料挂起堵死的装料台及其受阻加工台坐标。
+  // 严格区分当前真实缺人堵死与未来欠薪遣散引发的挂起：若受阻加工台在当前 snap 仍在岗运转，
+  // 且仅因模拟未来发薪遣散才停工，则不得将其误报为当前「缺人堵死、零产出」。
   const runningPressSet = new Set(curSnap.runningPressIds);
+  const currentRunningPressSet = new Set(snap.runningPressIds);
   const blockedLoaders: BlockedLoaderInfo[] = [];
   for (const lid of curSnap.runningLoaderIds) {
     const lc = sim.workshop.layout[lid];
@@ -2077,6 +2080,10 @@ function runWorkshopSteadyProbe(
       const pc = s.workshop.layout[pid];
       return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && !runningPressSet.has(pid);
     });
+    const hasCurrentUnstaffedTarget = blockedPressIds.some((pid) => !currentRunningPressSet.has(pid));
+    if (mainDismissedWorkers > 0 && blockedPressIds.length > 0 && !hasCurrentUnstaffedTarget) {
+      continue;
+    }
     blockedLoaders.push({
       loaderId: lid,
       recipe: rec,
@@ -2313,12 +2320,16 @@ function predictNextAutoBuy(
       const firstCost = sameTickCosts[0] ?? rep.autoSpentMoney;
       const firstMats = tickPurchases[0]?.mats ?? rep.autoBoughtMaterials;
       const firstPressId = tickPurchases[0]?.pressId || null;
+      const saleProceedsAfterPayday = Math.max(0, saleProceedsReceived - saleProceedsBeforePayday);
       const effectiveBeforeSale =
         crossedPayday && postPaydayMoney !== null
-          ? Math.max(0, postPaydayMoney - saleProceedsBeforePayday)
+          ? postPaydayMoney
           : startMoney;
-      const awaitingSaleProceeds =
-        saleProceedsReceived > 0 && effectiveBeforeSale < firstCost;
+      // 发薪前/同刻已先到账并计入 postPaydayMoney 的售弹回款不再视为“须等回款”；
+      // 仅当发薪后仍不足、需依赖发薪后到账的售弹回款时，才标为 awaiting_sale_proceeds。
+      const awaitingSaleProceeds = crossedPayday
+        ? saleProceedsAfterPayday > 0 && effectiveBeforeSale < firstCost
+        : saleProceedsReceived > 0 && effectiveBeforeSale < firstCost;
       const eventOrderStatus = awaitingSaleProceeds
         ? 'awaiting_sale_proceeds'
         : crossedPayday
