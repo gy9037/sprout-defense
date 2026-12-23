@@ -1,0 +1,77 @@
+import { ECONOMY, RECIPES, TUTORIAL_WRECK_LOOT as loot, WORKBENCH as wb } from '../core/config.ts';
+import { type GameState } from '../core/state.ts';
+import * as act from '../core/actions.ts';
+import { renderIcon, type IconSlot } from '../assets/icons.ts';
+
+import type { Salvage } from '../core/report.ts';
+import { WORKSHOP_ART } from '../assets/scenes.ts';
+
+type Stock = [IconSlot,string, number, number];
+function stocks(rows: Stock[]) {
+  return `<div class="stock-tiles">${rows.map(([icon,label,have,cost])=>
+    `<div>${renderIcon(icon,label,46)}<b>${label}</b><span>持有 ${have} / 需 ${cost}</span>
+    <small class="${have>=cost?'ok':'warn'}">${have>=cost?'已备齐':'还缺 '+(cost-have)}</small></div>`).join('')}</div>`;
+}
+
+const manifest: [keyof Salvage, IconSlot,string][] = [
+  ['materials','materials','子弹原料'],['deviceParts','device_part','设备零件'],['gunParts','gun_part','枪械零件'],
+  ['damagedWeapons','damaged_weapon','待拆损坏武器'],['damagedTutorialAk47','ak47','待修 AK-47'],['workbenchBlueprint','blueprint','整备台图纸']
+];
+export function cargoView(cargo:Salvage, opened:number, first:boolean, battle=false) {
+  const items = manifest.filter(([key])=>cargo[key]);
+  if (!items.length) return '<p>本次没有额外物资。</p>';
+  const done = opened>=items.length;
+  return `<div class="cargo" data-count="${items.length}">
+    <div class="cargo-head"><b>${first?'近海漂浮残骸':battle?'战场回收':'海上搜救'}</b><span>${opened<0?'封存完好':done?'已清点入库':`搜寻中　${opened} / ${items.length}`}</span></div>
+    ${opened<0 ? `<button class="case-lid" data-act="open-case"><img alt="" src="${WORKSHOP_ART.machineBin}"><strong>打开返航物资箱</strong><small>逐格查看小队带回的物资</small></button>`
+    : `<div class="cargo-grid">${items.map(([key,icon,name],i)=>i<opened?
+      `<div class="found ${key}" data-found="${key}">${renderIcon(icon,name,53)}<b>${name}</b><span>× ${cargo[key]}</span></div>`:
+      `<div class="${i===opened?'scanning':''}">${i===opened?'搜寻中':'？'}</div>`).join('')}</div>
+      ${!done?'<button data-act="fast-case">快速清点</button>':''}`}
+    ${done&&!battle ? `<p>${first?'船员和装备已归队。用图纸研究整备台，再用零件部署。':'物资已入库，可以在工坊查看。'}</p>
+    <button class="btn-primary" data-act="${first?'guide-return':'close-cargo'}">${first?'回甲板找整备台':'返回航程'}</button>`:''}
+  </div>`;
+}
+export function cargoModal(opened:number,cargo?:Salvage) {
+  return `<div class="modal receipt-modal"><div class="voyage-receipt cargo-modal" data-receipt="${cargo?'find':'wreck'}" role="dialog" aria-label="返航物资箱">
+    ${cargoView(cargo??loot,opened,!cargo)}</div></div>`;
+}
+
+export function benchOrder(s: GameState) {
+  const research = !s.workbench.researched;
+  const deploy = !research && !s.workbench.deployed;
+  const dismantle = !research && !deploy && s.gunParts < wb.repairGunPartsCost && s.damagedWeapons > 0;
+  const rows: Stock[] = research ? [['blueprint','整备台图纸',s.workbenchBlueprint,wb.researchBlueprintCost],['coin','金币',s.money,wb.researchMoneyCost]]
+    : deploy ? [['device_part','设备零件',s.deviceParts,wb.deployDevicePartsCost]]
+    : dismantle ? [['damaged_weapon','可拆损坏武器',s.damagedWeapons,1]]
+    : [['ak47','待修 AK-47',s.damagedTutorialAk47,1],['gun_part','枪械零件',s.gunParts,wb.repairGunPartsCost],['coin','金币',s.money,wb.repairMoneyCost]];
+  const [action,title,detail,blocked] = research ? ['wb-research','研究整备台','读懂残骸中找到的图纸，解锁整备台的建造方法。',act.researchWorkbenchBlock(s)]
+    : deploy ? ['wb-deploy','部署整备台','装好设备才能拆枪、修枪。完成后升至机械师Ⅱ级，可免费扩舱。',act.deployWorkbenchBlock(s)]
+    : dismantle ? ['wb-dismantle-scrap','拆解损坏武器',`保留待修的 AK-47。拆掉另一把损坏武器，回收 ${wb.dismantleGunPartsYield} 个枪械零件。`,act.dismantleWeaponBlock(s,'damaged_weapon')]
+    : ['wb-repair-ak47','修复 AK-47','将损坏的 AK-47 修成可出征的步枪。出征还需要步枪弹。',act.repairTutorialRifleBlock(s)];
+  return `<div class="bench-order">
+    <div class="voyage-kicker">回收整备台　/　${research ? '01 研究' : deploy ? '02 部署' : dismantle ? '03 拆解' : '04 修复'}</div>
+    <h2>${title}</h2><p>${detail}</p>${stocks(rows)}
+    ${blocked ? `<p class="warn">${blocked}</p>` : ''}
+    <button class="btn-primary" data-act="${action}" ${blocked ? 'disabled' : ''}>${title}</button>
+  </div>`;
+}
+
+export type Slip = 'gold' | 'research' | 'deploy' | 'scrap' | 'rifle' | 'expand';
+export function resultSlip(s: GameState, id: Slip, extra = '') {
+  const entries: Record<Slip, [IconSlot,string,string[],string]> = {
+    gold: ['pistol_ammo', '第一批手枪弹已完成', [`首批生产任务奖励　+${ECONOMY.firstAmmoTaskReward} 金（仅一次）`, `当前金币余额　${s.money} 金`, `每批产出 ${RECIPES.pistol1.roundsPerBatch} 发　·　现在库存 ${s.ammo.pistol1} 发`, '金币显示在顶部。卖弹收入和买料开支可在底栏「收支 / 日志」查看。'], '返回生产间'],
+    research: ['workbench','整备台研究完成',[`图纸 −${wb.researchBlueprintCost}　·　金币 −${wb.researchMoneyCost}`,'建造方法已解锁。现在可以用设备零件部署整备台。'],'查看部署用料'],
+    deploy: ['workbench','整备台已部署',[`设备零件 −${wb.deployDevicePartsCost}　·　已解锁拆解与修复`,'机械师升至Ⅱ级，可雇人数从 5 增至 8，生产间可免费扩至 8×4。'],'查看维修准备'],
+    scrap: ['ak47','拆解完成',[`损坏武器 −1　·　枪械零件 +${wb.dismantleGunPartsYield}`,`现在有 ${s.gunParts} 个枪械零件，待修 AK-47 已保留。`],'查看修复用料'],
+    rifle: ['ak47','AK-47 已修复入库',[`枪械零件 −${wb.repairGunPartsCost}　·　金币 −${wb.repairMoneyCost}`,`完好 AK-47 +1　·　库存 ${s.rifles} 把`,'武器可在出征时配装。机械师Ⅱ级已解锁生产间扩舱。'],'去生产间查看扩舱'],
+    expand: ['workbench','生产间扩舱完成',[extra,'原有设备和输送带保留原位，新仓位可以继续布线。下一步，查看主线任务并组队夺取近海据点。'],'查看主线任务']
+  };
+  const [icon,title,rows,cta] = entries[id];
+  return `<div class="modal receipt-modal"><div role="dialog" aria-label="${title}" class="voyage-receipt" data-receipt="${id}">
+    <div class="voyage-kicker">方舟记录　/　工坊</div>
+    <h2>${renderIcon(icon,title,36)} ${title}</h2>
+    ${rows.map(row=>`<p>${row}</p>`).join('')}
+    <button class="btn-primary" data-act="receipt-close">${cta}</button>
+  </div></div>`;
+}

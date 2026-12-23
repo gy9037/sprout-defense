@@ -124,14 +124,10 @@ function drawCoupler(c: CanvasRenderingContext2D, spec: CouplerSpec): void {
   c.save();
   c.translate(spec.x, spec.y);
   c.rotate(spec.angle);
-  const offset =
-    spec.machineType === 'splitter'
-      ? 59
-      : spec.machineType === 'loader'
-        ? 51
-        : spec.machineType === 'press'
-          ? 58
-          : 63;
+  // 转动同一个跨格套口，盖住设备透明边缘和传送带接缝。
+  const offset = spec.machineType === 'splitter' ? 59 : 63;
+  box(c, 40, -39, 48, 78, '#0b151a', 4);
+  for (const y of [-36, 31]) box(c, 42, y, 46, 5, '#967243', 1);
   c.translate(offset, 0);
   const metal = grad(c, 0, -45, 0, 90, '#263439', '#85948c', '#43565a', '#15262b', '#465960', '#0b1519');
   const trim = grad(c, 0, -45, 0, 90, '#f1cc87', '#c48a46', '#835126', '#cf914f', '#5b3d20');
@@ -849,7 +845,9 @@ export class WorkshopCanvasController {
     // 2. 全局多 Pass 分层绘制连续履带链与汇流支轨（Pass 1 护轨外框 -> Pass 2 融通履面 -> Pass 3 链板箭头 + 载货支路置顶）
     drawBeltGraphMultiPass(c, graph, this.travel, activeParcels, ws);
 
-    // 2.5 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
+    for (const cp of graph.couplers) drawCoupler(c, cp);
+
+    // 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
     for (const parcel of activeParcels) {
       const pt = sampleCellPathPoint(parcel.path, parcel.progress, ws);
       if (!pt) continue;
@@ -859,11 +857,6 @@ export class WorkshopCanvasController {
       if (parcel.kind === 'rounds') drawRounds(c, 0, 0);
       else drawIngot(c, 0, 0);
       c.restore();
-    }
-
-    // 3. 设备与分流器套口
-    for (const cp of graph.couplers) {
-      drawCoupler(c, cp);
     }
 
     // 4. 自动分流器（无方向指针，中心旋转对称叶轮，出口过料灯由真实事件驱动）
