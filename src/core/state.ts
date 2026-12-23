@@ -104,6 +104,8 @@ export interface GameState {
   workshop: WorkshopGridState;
   nextBatchId: number;
   flags: {
+    /** 首批弹药是否已完工（完工只解锁可领任务，不自动发放 40 金） */
+    firstAmmoTaskCompleted?: boolean;
     firstAmmoTaskPaid: boolean;
     /** RC9 轻引导全局跳过标记 */
     guideSkipped?: boolean;
@@ -171,7 +173,7 @@ export function newGame(nowRealMs: number): GameState {
     lines: [makeLine('base', 'base', null)],
     workshop: createDefaultWorkshopGrid(false),
     nextBatchId: 1,
-    flags: { firstAmmoTaskPaid: false, guideSkipped: false, seenTips: {} },
+    flags: { firstAmmoTaskCompleted: false, firstAmmoTaskPaid: false, guideSkipped: false, seenTips: {} },
     pistols: 1,
     rifles: 0,
     workbenchBlueprint: 0,
