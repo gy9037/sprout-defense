@@ -1,4 +1,9 @@
 import './ui/style.css';
+import { packedSquad, rosterView, type Seat } from './ui/roster.ts';
+import { cargoView, cargoModal, resultSlip, type Slip } from './ui/firstVoyage.ts';
+import { seaBed } from './ui/seaBed.ts';
+import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
+let cue: ReturnType<typeof guideCue> = null;
 import { renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
 import { WorkshopCanvasController } from './ui/workshopCanvas.ts';
@@ -11,6 +16,7 @@ import {
   v17MachineSpriteHtml,
   v17OpsFooterView,
   v17ProductionView,
+  bayPreview,
   v17ResearchView,
   v17WorkbenchView,
   type DeckHotspotId,
@@ -119,6 +125,7 @@ let toast = '';
 let toastKind: 'ok' | 'warn' | 'info' = 'info';
 let toastTimer = 0;
 let goalBarCollapsed = false;
+let taskPanelOpen = false;
 let wagePopText = '';
 let wagePopTimer = 0;
 let buyPopText = '';
@@ -143,6 +150,28 @@ let battleSettlement: BattleSettlement | null = null;
 let confirmingReset = false;
 let repayInput: number | null = null;
 let selectedTileId: string = MAP_TILE_IDS.tutorialWreck;
+let seats: Seat[] = [];
+let selectedSeat = 0;
+let manualRoster = false;
+let receipt: Slip | null = null;
+let expansionText = '';
+let lastFind = '';
+let found: Report['salvage'];
+let revealed = -1;
+let scanTimer = 0;
+function resetCase() {
+  clearInterval(scanTimer);
+  revealed = -1;
+  found = undefined;
+}
+function collectCargo(r:Report) {
+  if (mode!=='play' || !r.salvage) return;
+  const combined = found ??= {};
+  for (const k of Object.keys(r.salvage) as (keyof NonNullable<Report['salvage']>)[]) {
+    combined[k]=(combined[k]??0)+(r.salvage[k]??0);
+  }
+}
+let previewBay = false;
 let dispatchModalTileId: string | null = null;
 let ammoBreakdownOpen = false;
 let activeOnboarding: OnboardingEvaluation = { activeTip: null, pulseTargets: new Set() };
@@ -150,7 +179,7 @@ let milestoneCard: { badge: string; title: string; body: string } | null = null;
 let milestoneTimer = 0;
 
 function pulseCls(target: string): string {
-  return activeOnboarding.pulseTargets.has(target) ? ' guide-pulse' : '';
+  return mode === 'test' && activeOnboarding.pulseTargets.has(target) ? ' guide-pulse' : '';
 }
 
 function showMilestoneCard(badge: string, title: string, body: string): void {
@@ -456,7 +485,7 @@ function triggerPressFloatPops(s: GameState, r: Report): void {
   const until = Date.now() + 1600;
   for (const [pid, rounds] of Object.entries(byPress)) {
     if (rounds > 0 && s.workshop.layout[pid]?.type === 'press') {
-      wsFloatPops[pid] = { text: `+${rounds} 弹`, until };
+      wsFloatPops[pid] = { text: `${s.workshop.layout[pid]?.autoSellAmmo ? '直售' : '入库'} ${rounds} 发`, until };
     }
   }
 }
@@ -475,6 +504,9 @@ function record(r: Report, opts?: { silentToast?: boolean }): void {
       line += `；遣散待命 ${r.dismissedIdle}、制造 ${r.dismissedProduction}`;
     ledger.unshift(line);
   }
+  collectCargo(r);
+  const find = r.events.filter(e => e.includes('探索完成') || e.includes('残骸再次探索')).at(-1);
+  if (find) lastFind = find.replace('测试用道具配额','搜寻次数').replace('·测试用','');
   const nonDebtEvents = r.events.filter((e) => !e.startsWith('欠付'));
   if (nonDebtEvents.length > 6) {
     const summaryParts: string[] = [];
@@ -485,7 +517,7 @@ function record(r: Report, opts?: { silentToast?: boolean }): void {
   } else {
     for (const e of nonDebtEvents) ledger.unshift(e);
   }
-  if (!opts?.silentToast && (r.events.length || r.debtAdded)) {
+  if (!opts?.silentToast && !r.salvage && (r.events.length || r.debtAdded)) {
     const toastText =
       r.events.length > 2
         ? `${r.events.slice(0, 2).join('；')} 等 ${r.events.length} 条动态`
@@ -531,6 +563,9 @@ function showToast(msg: string, kind?: 'ok' | 'warn' | 'info'): void {
 
 function switchMode(next: Mode): void {
   persist();
+  resetCase();
+  previewBay=false;
+  manualRoster=false;
   mode = next;
   kv.setItem(MODE_KEY, next);
   ledger.length = 0;
@@ -599,7 +634,17 @@ const fmtNet = (n: number): string => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0
 function setHtml(html: string): void {
   if (html === lastHtml) return;
   lastHtml = html;
+  const detailsOpen = app.querySelector('.off-more[open]');
+  const dialogScroll = new Map<string,number>();
+  app.querySelectorAll<HTMLElement>('.modal > [data-k],.v17-popover').forEach(el => {
+    if (el.scrollTop) dialogScroll.set(el.dataset.k!,el.scrollTop);
+  });
   app.innerHTML = html;
+  if (detailsOpen) app.querySelector('.off-more')?.setAttribute('open','');
+  for (const [key,top] of dialogScroll) {
+    const panel = app.querySelector<HTMLElement>(`[data-k="${key}"]`);
+    if (panel) panel.scrollTop = top;
+  }
 }
 
 function render(): void {
@@ -624,18 +669,29 @@ function render(): void {
     marketSubTab: onboardingMkSub,
     isWorkshopJammed,
   });
+  const claim = isTipSeen(s, 'tour_dispatched') && !isTipSeen(s, 'step3_safe_wreck') && s.world.tutorialWreckClaimed;
+  const showFind = found && !s.expedition && !dispatchModalTileId && !previewBay && !receipt;
+  const slip = mode === 'play' && !offlineReport && !battleSettlement && !confirmingReset && !s.activeBattle ? (claim ? 'wreck' : showFind ? 'find' : receipt) : null;
+  cue = mode === 'play' && !slip && !previewBay && !offlineReport && !battleSettlement && !opsDrawerOpen && !confirmingReset
+    ? guideCue(s, { tab, room: workshopSub, picker: wsQuickBuildCell, selected: wsSelected, tile: selectedTileId, dispatch: dispatchModalTileId, crewChosen: seats.length>0, gun:seats[selectedSeat]?.weapon,
+        canDispatch: dispatchModalTileId
+          ? act.previewExpedition(s, dispatchModalTileId, dispatchSquad(s, dispatchModalTileId)).canDispatch
+          : undefined })
+    : null;
   const techSummary = evaluateResearchTree(s, expeditionPresetCounts);
   const legacyBlock =
     mode === 'test' && !s.workshop.active
       ? `<div style="margin-top:12px">${s.lines.map((l) => lineCardView(s, l, idleWorkers(s), act.recruitBlock(s))).join('')}</div>`
       : '';
 
+  const sideMission = mode==='play' && isInProductionBay() && s.workbench.firstRifleRepaired && s.workshop.cols>=8 && s.workshop.cols<10;
   let bodyHtml = '';
   if (tab === 'workshop') {
     if (workshopSub === 'deck') {
       bodyHtml = v17DeckView(s, { deckLabelsOn, pulseCls, expeditionPresetCounts });
     } else if (workshopSub === 'line') {
       bodyHtml = v17ProductionView(s, {
+        mission:sideMission ? mainlineGuideBar(s) : undefined,
         wsBuildMode,
         wsTool,
         wsSelected,
@@ -644,12 +700,13 @@ function render(): void {
         wsDragOver,
         wsDir,
         wsNotice,
+
         wsFloatPops,
         pulseCls,
         legacyBlock,
       });
     } else if (workshopSub === 'workbench') {
-      bodyHtml = v17WorkbenchView(s, { pulseCls });
+      bodyHtml = v17WorkbenchView(s, { pulseCls, simplified: mode === 'play' });
     } else {
       bodyHtml = `${subCrumb('物资仓', `原料 ${s.materials} · 手枪弹 ${s.ammo.pistol1} · 步枪弹 ${s.ammo.rifle1}`)}${warehouseView(s)}`;
     }
@@ -669,12 +726,16 @@ function render(): void {
       ${tabBtn('research', '研发', techSummary.readyCount > 0)}
       ${tabBtn('market', '黑市')}
       ${tabBtn('region', '区域图')}
+      <button data-act="open-tasks" class="v17-nav-task${taskPanelOpen ? ' on' : ''}${pulseCls('nav-tasks')}" data-k="nav-tasks">任务${act.isFirstAmmoTaskClaimable(s) ? `<span class="task-claim-badge" data-k="task-claim-badge">可领 +${ECONOMY.firstAmmoTaskReward}</span>` : ''}</button>
     </nav>
-    ${mainlineGuideBar(s)}
-    ${coachmarkBar(s)}
+    ${mode === 'test' || (!sideMission && !cue && (s.workbench.firstRifleRepaired || (!isInProductionBay() && s.flags.guideSkipped))) ? mainlineGuideBar(s) : ''}
+    ${mode === 'test' ? coachmarkBar(s) : cue ? guideHtml(cue) : ''}
     ${bodyHtml}
     ${v17OpsFooterView(s, { opsDrawerOpen, ledger, buildId: BUILD, mode, confirmingReset, pulseCls })}
+    ${taskPanelOpen ? taskDrawerView(s) : ''}
     ${dispatchModalTileId && !s.expedition && !s.activeBattle ? dispatchPrepModalView(s, dispatchModalTileId) : ''}
+    ${previewBay ? bayPreview(s) : ''}
+    ${slip==='wreck'||slip==='find' ? cargoModal(revealed,slip==='find'?found:undefined) : slip ? resultSlip(s,slip,expansionText):''}
     ${offlineReport ? offlineView(offlineReport) : ''}
     ${battleSettlement ? battleSettlementView(battleSettlement) : ''}
     ${
@@ -686,7 +747,7 @@ function render(): void {
           </div>`
         : ''
     }
-    ${toast ? `<div class="toast ${toastKind}" data-k="toast" data-toast-kind="${toastKind}">${esc(toast)}</div>` : ''}
+    ${toast && !slip ? `<div class="toast ${toastKind}" data-k="toast" data-toast-kind="${toastKind}">${esc(toast)}</div>` : ''}
   `);
 
   if (tab === 'workshop' && workshopSub === 'deck') {
@@ -695,6 +756,7 @@ function render(): void {
     wsCanvas.renderNow();
     clampWorkshopPopover(app);
   }
+  placeGuide(app, cue);
 }
 
 function tabBtn(id: Tab, label: string, hasDot = false): string {
@@ -740,9 +802,24 @@ function mainlineGuideBar(s: GameState): string {
       ? `<button data-act="${goal.ctaAct}" class="${goal.ctaPrimary ? 'btn-primary' : 'btn-subtle'}">${esc(goal.ctaLabel)}</button>`
       : '';
 
+  if (mode === 'play' && s.workbench.firstRifleRepaired && !goalBarCollapsed) {
+    const points = [MAP_TILE_IDS.salvageYard, MAP_TILE_IDS.lighthouseOutpost, MAP_TILE_IDS.oilTankerWreck];
+    const names = ['沿岸回收场','废弃灯塔哨所','近海油轮残骸'];
+    const actions = ['go-salvage','go-lighthouse','go-tanker'];
+    const captured = points.map(id => findTile(s.world,id)?.resourcePoint?.owner === 'player');
+    const next = captured.indexOf(false);
+    const objective = next < 0 ? '近海三处据点已占领，可继续扩建产线。'
+      : s.expedition ? '小队正在航行，返航后可重新编队。'
+      : `占领${names[next]} · ${next===0?'每分钟补给 3 份原料，解锁 10×5 舱室':'夺回补给据点'}`;
+    return `<div class="mission-strip" data-k="mainline-guide"><div><b>主线任务　近海据点　${captured.filter(Boolean).length}/3</b>
+      <strong>${objective}</strong><small>${captured.map((v,i)=>(v?'✓ ':'')+names[i]).join('　›　')}</small></div>
+      <div class="mission-tools">${next<0 ? '' : `<span>待命 ${idleWorkers(s)} 人　手枪弹 ${s.ammo.pistol1} 发　步枪弹 ${s.ammo.rifle1} 发</span>
+        <button class="btn-primary" data-act="${s.expedition?'go-voyage':actions[next]}">${s.expedition?'查看航程':'查看'+names[next]}</button>`}
+      <button data-act="toggle-goal-bar">收起</button></div></div>`;
+  }
   if (goalBarCollapsed) {
     return `<div class="mainline-guide collapsed" data-k="mainline-guide">
-      <span class="muted">主线目标（${doneAll ? '已完成' : `第 ${stepIdx}/5 步`}）</span>
+      <span class="muted">主线目标${mode==='play' && s.workbench.firstRifleRepaired?' · 近海据点':doneAll?' · 已完成':` · 第 ${stepIdx}/5 步`}</span>
       <button data-act="toggle-goal-bar" class="btn-subtle">展开目标</button>
     </div>`;
   }
@@ -758,6 +835,38 @@ function mainlineGuideBar(s: GameState): string {
   </div>`;
 }
 
+function taskDrawerView(s: GameState): string {
+  const paid = Boolean(s.flags.firstAmmoTaskPaid);
+  const completed = paid || Boolean(s.flags.firstAmmoTaskCompleted);
+  const claimable = completed && !paid;
+  const statusBadge = paid
+    ? '<span class="badge ok" data-k="task-first-ammo-status">已领取</span>'
+    : claimable
+      ? '<span class="badge info" data-k="task-first-ammo-status">可领取</span>'
+      : '<span class="badge" data-k="task-first-ammo-status">未完成</span>';
+  return `<div class="modal" data-k="task-panel-backdrop">
+    <section class="panel card task-panel" data-k="task-panel" role="dialog" aria-label="任务清单">
+      <div class="row" style="justify-content:space-between;margin:0 0 10px">
+        <h3 style="margin:0">任务清单</h3>
+        <button data-act="close-tasks" class="btn-subtle" aria-label="关闭任务">关闭</button>
+      </div>
+      <div class="task-row ${claimable ? 'claimable' : paid ? 'done' : ''}" data-k="task-first-ammo">
+        <div class="task-row-info">
+          <div class="row" style="margin:0 0 4px;gap:8px">
+            <b>首批弹药完工</b>
+            ${statusBadge}
+          </div>
+          <div class="muted" style="font-size:12.5px">完成首批一级手枪弹生产后，需在此手动领取启动资金（跳过引导、离线返回或刷新后仍可随时领取）。</div>
+        </div>
+        <div class="task-row-action">
+          <span class="task-reward">+${ECONOMY.firstAmmoTaskReward} 金</span>
+          <button data-act="claim-first-ammo" class="${claimable ? 'btn-primary' : 'btn-subtle'}" ${claimable ? '' : 'disabled'}>${paid ? '已领取' : claimable ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>
+        </div>
+      </div>
+    </section>
+  </div>`;
+}
+
 function registerView(): string {
   const heroBg = SCENE_BGS.heroArkTitle ?? SCENE_BGS.workshop;
   return `<section class="panel register-hero" style="background-image:url('${heroBg}')">
@@ -765,7 +874,7 @@ function registerView(): string {
       <span class="badge info">潜航方舟 · 弹药工坊 × 近海战术夺点</span>
       <h2>启动方舟弹药舱</h2>
       <p>修复潜航方舟的弹药产线，武装搜救小队，在 2.5D 近海战场上夺回沿岸补给据点。</p>
-      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入工坊后默认流水线已自动投产一级手枪弹，首批完工即领 <b>${ECONOMY.firstAmmoTaskReward}</b> 金启动资金。</p>
+      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入空舱，亲手放置随船设备并连接输送带。首批手枪弹完工后可在「任务」中手动领取一次性奖励 <b>${ECONOMY.firstAmmoTaskReward}</b> 金。</p>
       <button data-act="register" class="btn-primary register-cta">开始游戏（新建存档）</button>
     </div>
   </section>`;
@@ -1524,8 +1633,10 @@ function warehouseView(s: GameState): string {
     .map(
       (it) => `<button class="wh-slot ${it.id === activeItem.id ? 'selected' : ''} ${it.qty <= 0 ? 'empty' : ''}" data-act="wh-select" data-slot="${it.id}" title="${esc(it.name)}：${it.qty} ${it.unit}">
         ${renderIcon(it.slot, it.name, 30)}
-        <span class="wh-slot-name">${esc(it.name)}</span>
-        <span class="wh-slot-qty" ${it.dataK ? `data-k="${it.dataK}"` : ''}>${it.qty}</span>
+        <span class="wh-slot-meta">
+          <span class="wh-slot-name">${esc(it.name)}</span>
+          <span class="wh-slot-qty" ${it.dataK ? `data-k="${it.dataK}"` : ''}>${it.qty}</span>
+        </span>
       </button>`,
     )
     .join('');
@@ -1773,13 +1884,13 @@ interface SeaChartAnchor {
 }
 
 const SEA_CHART_ANCHORS: readonly SeaChartAnchor[] = [
-  { id: MAP_TILE_IDS.ark, xPct: 27.5, yPct: 51.5 },
-  { id: MAP_TILE_IDS.tutorialWreck, xPct: 49.5, yPct: 50.0 },
-  { id: MAP_TILE_IDS.exploreNorth, xPct: 57.5, yPct: 23.5 },
-  { id: MAP_TILE_IDS.salvageYard, xPct: 35.5, yPct: 24.0 },
-  { id: MAP_TILE_IDS.exploreSouth, xPct: 50.5, yPct: 78.5 },
-  { id: MAP_TILE_IDS.lighthouseOutpost, xPct: 76.5, yPct: 24.5 },
-  { id: MAP_TILE_IDS.oilTankerWreck, xPct: 79.0, yPct: 71.0 },
+  { id: MAP_TILE_IDS.ark, xPct: 16, yPct: 52 },
+  { id: MAP_TILE_IDS.tutorialWreck, xPct: 46, yPct: 50 },
+  { id: MAP_TILE_IDS.exploreNorth, xPct: 53, yPct: 17 },
+  { id: MAP_TILE_IDS.salvageYard, xPct: 25, yPct: 20 },
+  { id: MAP_TILE_IDS.exploreSouth, xPct: 39, yPct: 81 },
+  { id: MAP_TILE_IDS.lighthouseOutpost, xPct: 83, yPct: 23 },
+  { id: MAP_TILE_IDS.oilTankerWreck, xPct: 79, yPct: 70 },
 ];
 
 const SEA_CHART_ROUTES: ReadonlyArray<readonly [string, string, string]> = [
@@ -1830,15 +1941,24 @@ function initModalPresetCounts(s: GameState, targetTileId: string): Record<strin
   return counts;
 }
 
+function dispatchSquad(s: GameState, target: string) {
+  if (manualRoster && target === dispatchModalTileId) return packedSquad(seats);
+  return act.buildSquadFromPresetCounts(s, expeditionPresetCounts);
+}
+
 function dispatchPrepModalView(s: GameState, targetTileId: string): string {
   const tile = findTile(s.world, targetTileId);
   if (!tile || tile.kind === 'ark' || tile.kind === 'fog') return '';
-  const squad = act.buildSquadFromPresetCounts(s, expeditionPresetCounts);
+  const squad = dispatchSquad(s, tile.id);
   const pvExp = act.previewExpedition(s, tile.id, squad);
   const idle = idleWorkers(s);
   const prod = productionWorkers(s);
   const recBlock = act.recruitBlock(s);
 
+  if (manualRoster) {
+    return rosterView(s,seats,selectedSeat,esc(tile.name),tile.kind==='tutorial_wreck' && !s.world.tutorialWreckClaimed,
+      pvExp.canDispatch,esc(pvExp.blockReason??''),tile.resourcePoint?.garrisonAlive);
+  }
   const presetRows = s.loadoutPresets
     .map((p) => {
       const cnt = expeditionPresetCounts[p.id] ?? 0;
@@ -1899,14 +2019,14 @@ function dispatchPrepModalView(s: GameState, targetTileId: string): string {
             <span class="muted">（${wName}+${mags}夹/${p.ammo}发 · 装备够 ${info.maxSets} 人）</span>
           </div>
           <div class="row" style="margin:0">
-            <button data-act="preset-toggle-edit" data-pid="${esc(p.id)}" class="btn-subtle" style="font-size:11.5px;padding:3px 8px">${expanded ? '收起方案' : '改带弹'}</button>
+            <button data-act="preset-toggle-edit" data-pid="${esc(p.id)}" class="btn-subtle" style="font-size:11.5px;padding:3px 8px">${expanded ? '收起方案' : !addCheck.canAdd && !cnt ? '查看缺口' : '改带弹'}</button>
             <button data-act="exp-preset-delta" data-pid="${esc(p.id)}" data-d="-1" ${cnt <= 0 ? 'disabled' : ''}>−</button>
             <b data-k="pick-${esc(p.id)}">${cnt}</b> 人
             <button data-act="exp-preset-delta" data-pid="${esc(p.id)}" data-d="1" ${!addCheck.canAdd ? 'disabled' : ''}>＋</button>
           </div>
         </div>
         ${
-          !addCheck.canAdd
+          !addCheck.canAdd && (mode === 'test' || expanded)
             ? `<div class="pick-shortage-line" data-k="pick-hint-${esc(p.id)}">
                 <span class="warn">${esc(addCheck.reasonText)}</span>
                 ${fixBtns.length ? `<span class="row" style="margin:0">${fixBtns.join('')}</span>` : ''}
@@ -1962,7 +2082,7 @@ function dispatchPrepModalView(s: GameState, targetTileId: string): string {
     <div class="dispatch-prep-modal" data-k="dispatch-prep-modal" data-target-tile="${esc(tile.id)}">
       <div class="dispatch-modal-head">
         <div>
-          <h3>出征整备 · ${esc(tile.name)}</h3>
+          <h3>出征整备 · ${esc(tile.name)}</h3><p>每加一套装备就派出一名船员。点击「＋」选人，展开单套可调整带弹量和查看缺口。</p>
           <div class="muted" style="font-size:12.5px">${esc(targetMeta)}</div>
         </div>
         <button data-act="close-dispatch-modal" class="v17-popover-close" aria-label="关闭整备弹窗">✕</button>
@@ -1982,6 +2102,7 @@ function dispatchPrepModalView(s: GameState, targetTileId: string): string {
         <div class="row" style="margin:0">
           ${idle < Math.max(1, squad.length) && prod > 0 ? '<button data-act="pull-worker">从产线抽调 1 人</button>' : ''}
           ${idle < Math.max(1, squad.length) ? `<button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''}>就地招募（${ECONOMY.recruitFee} 金）</button>` : ''}
+          ${mode==='play'?'<button data-act="toggle-roster">逐人编队</button>':''}
           <button data-act="exp-quick-solo">单人手枪</button>
           <button data-act="exp-quick-pair">双人手枪+步枪</button>
           <button data-act="toggle-new-preset" class="${showNewPresetForm ? 'on' : ''}">${showNewPresetForm ? '收起新建' : '＋ 新建方案'}</button>
@@ -2041,6 +2162,7 @@ function regionView(s: GameState): string {
     const ownedCls = t.resourcePoint?.owner === 'player' ? 'owned' : '';
     const closedCls = isExploreSpotClosed(t) || (t.kind === 'tutorial_wreck' && s.world.tutorialWreckClaimed) ? 'completed' : '';
     const iconSlot: IconSlot =
+      t.id === MAP_TILE_IDS.exploreSouth ? 'tutorial_wreck' :
       t.id === MAP_TILE_IDS.lighthouseOutpost
         ? 'map_lighthouse'
         : t.id === MAP_TILE_IDS.oilTankerWreck
@@ -2056,7 +2178,7 @@ function regionView(s: GameState): string {
             : '';
 
     return `<button class="chart-node ${t.kind} ${ownedCls} ${closedCls} ${sel}${pulseCls(`tile-${t.id}`)}" data-act="select-tile" data-tile="${t.id}" style="left:${anchor.xPct}%;top:${anchor.yPct}%" aria-pressed="${t.id === tile.id}">
-      <span class="chart-node-pin" aria-hidden="true">${renderIcon(iconSlot, t.name, 22)}</span>
+      <span class="chart-node-pin" aria-hidden="true">${renderIcon(iconSlot, t.name, 44)}</span>
       <span class="chart-node-label">
         <b>${esc(t.name)}</b>
         <small>${esc(sub)}</small>
@@ -2075,7 +2197,7 @@ function regionView(s: GameState): string {
     canOpenDispatch = true;
     intelDetail = `
       <p><b>近海漂浮残骸</b>（首探安全点 · 无战斗、不扣配额）· <span data-k="wreck-claimed" class="${s.world.tutorialWreckClaimed ? 'muted' : 'ok'}">${s.world.tutorialWreckClaimed ? '已领取' : '未领取'}</span></p>
-      <p class="muted">首探奖励：整备台图纸×1、设备零件×3、损坏武器×2（含待修 AK-47）、子弹原料×3。</p>`;
+      <p class="muted">首次搜救可找到整备台图纸。其他地点收获不同，可能只带回原料。</p>`;
   } else if (tile.kind === 'resource_point' && tile.resourcePoint) {
     const rp = tile.resourcePoint;
     const nextSec =
@@ -2114,13 +2236,13 @@ function regionView(s: GameState): string {
     const loopOn = Boolean(s.autoLoopExplore[tile.id]);
     const loopStats = s.autoLoopStats && s.autoLoopStats.tileId === tile.id ? s.autoLoopStats : null;
     intelDetail = `
-      <p><b>普通探索点</b> <span class="badge info">测试用配额</span> ${closed ? '<span class="badge warn" data-k="spot-closed">已关闭</span>' : '<span class="badge ok">可探索</span>'}</p>
+      <p><b>普通探索点</b> <span class="badge info">剩余搜寻量</span> ${closed ? '<span class="badge warn" data-k="spot-closed">已关闭</span>' : '<span class="badge ok">可探索</span>'}</p>
       <p class="muted">${esc(q.label)} · 总剩余：<b data-k="quota-total">${rem}</b> / ${totalQuotaInitial(q)}</p>
       <div class="row" style="margin:6px 0">
         <label><input type="checkbox" data-auto-loop="${tile.id}" ${loopOn ? 'checked' : ''} ${closed ? 'disabled' : ''}> 自动循环探索（返航后满足条件自动再出发，配额归零自动停）</label>
       </div>
       ${loopStats ? `<div class="ok" style="font-size:12.5px">本轮循环已完成 ${loopStats.runs} 轮 · 原料 +${loopStats.materials}${loopStats.items.length ? ` · 道具：${esc(loopStats.items.join('、'))}` : ''}</div>` : ''}
-      <table><tr><th>品级（测试用）</th><th>剩余 / 初始</th></tr>${rows}</table>`;
+      <table><tr><th>物资品级</th><th>剩余 / 初始</th></tr>${rows}</table>`;
   } else {
     intelDetail = '<p class="muted">未探索迷雾海域，暂不可派遣。</p>';
   }
@@ -2143,7 +2265,7 @@ function regionView(s: GameState): string {
     const isSpot = expTile?.kind === 'explore_spot';
     dispatchCard = `
       <section class="panel" data-k="expedition-active">
-        <h3>出征进行中（快照已锁定）</h3>
+        <h3>小队搜救中</h3>
         <div class="row">
           <span>目标：<b>${esc(exp.targetName)}</b></span>
           <span>出征人数：<b data-k="exp-workers">${exp.snapshot.workers}</b> 人</span>
@@ -2151,34 +2273,32 @@ function regionView(s: GameState): string {
         </div>
         <div class="exp-prog-bar"><div class="exp-prog-fill" style="width:${pct}%"></div></div>
         ${isSpot ? `<div class="row"><label><input type="checkbox" data-auto-loop="${exp.targetTileId}" ${s.autoLoopExplore[exp.targetTileId] ? 'checked' : ''}> 自动循环探索</label></div>` : ''}
-        <div class="row">
-          <button data-act="exp-reinforce" class="protected">尝试增援（已锁定）</button>
-          <button data-act="exp-recall" class="protected">尝试中途调回（已锁定）</button>
-        </div>
+        <p class="muted">返航后打开物资箱，查看带回的物品。连续搜救在结束后统一清点。</p>
       </section>`;
   } else if (tile.kind !== 'ark' && tile.kind !== 'fog') {
     dispatchCard = `
       <section class="panel" data-panel="dispatch-card">
         <h3>出征行动 · ${esc(tile.name)}</h3>
         <div class="${readiness.ready ? 'ok' : 'warn'}" data-k="region-readiness" style="font-size:13px;margin-bottom:8px">
-          ${esc(readiness.summary)}
+          ${tile.kind === 'tutorial_wreck' && !s.world.tutorialWreckClaimed ? '首航需 1 名船员、1 把手枪和一份手枪弹。' : esc(readiness.summary)}
         </div>
         ${dispatchDisabledReason ? `<div class="warn" style="font-size:12.5px;margin-bottom:8px">${esc(dispatchDisabledReason)}</div>` : ''}
         <div class="row" style="margin:0;justify-content:space-between">
-          <span class="muted" style="font-size:12px">点击「出征」打开目标专属整备弹窗配置人员与弹药</span>
+          <span class="muted" style="font-size:12px">先选人、配武器，确认后才出发。</span>
           <button data-act="open-dispatch-modal" data-tile="${esc(tile.id)}" class="${canOpenDispatch ? 'btn-primary' : ''}" ${canOpenDispatch ? '' : 'disabled'}>出征 → ${esc(tile.name)}</button>
         </div>
       </section>`;
   }
 
   return `
+    ${lastFind && !found ? `<div class="find-summary"><strong>最近一次返航</strong>　${esc(lastFind)} <button data-act="dismiss-find">收起</button></div>` : ''}
     <div class="region-layout">
       <section class="panel region-chart-panel">
         <div class="row" style="justify-content:space-between;margin:0 0 8px">
-          <h3 style="margin:0">${renderIcon('ark', '近海实景海图', 22)} 近海实景海图</h3>
+          <h3 style="margin:0">${renderIcon('ark', '近海实景海图', 22)} 近海航线</h3>
           <span class="muted" style="font-size:12px">点击地标查看情报 → 点「出征」打开专属整备弹窗</span>
         </div>
-        <div class="coastal-chart-stage" data-scene="coastal-chart" data-k="sea-chart" style="background-image:url('${SCENE_BGS.coastalChart}')">
+        <div class="coastal-chart-stage" data-scene="coastal-chart" data-k="sea-chart" >${seaBed(SEA_CHART_ANCHORS)}
           <svg class="route-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             ${routeLinesHtml}
           </svg>
@@ -2219,12 +2339,8 @@ function battleSettlementView(res: BattleSettlement): string {
         <span class="val">手枪弹 ${res.ammoSpent.pistol1} · 步枪弹 ${res.ammoSpent.rifle1}</span>
       </div>
       <div class="settlement-stat" style="grid-column:1 / -1">
-        <span class="label">本场战利品与回收</span>
-        <div class="row" style="margin:4px 0 0">
-          <span class="badge ok">${renderIcon('warehouse', '原料', 16)} 原料 +${res.lootGranted.materials}</span>
-          <span class="badge ok">${renderIcon('ak47', '枪械零件', 16)} 枪械零件 +${res.lootGranted.gunParts}</span>
-          <span class="badge">回收枪械：手枪 ${res.recoveredPistols} · AK-47 ${res.recoveredRifles}</span>
-        </div>
+        ${cargoView(res.lootGranted,revealed,false,true)}
+        <span class="badge">回收枪械　手枪 ${res.recoveredPistols} · AK-47 ${res.recoveredRifles}</span>
       </div>
     </div>
     ${res.capturedControl ? (() => {
@@ -2270,40 +2386,8 @@ function fmtOfflineDuration(ms: number): string {
   return `${Math.max(1, Math.round(safeMs / 1000))} 秒`;
 }
 
-function offlineView(r: Report): string {
-  const durationText = r.cappedByOfflineLimit
-    ? `实际离开 ${fmtOfflineDuration(r.rawGapMs)}，已按 8 小时上限结算`
-    : `实际离开 ${fmtOfflineDuration(r.rawGapMs)}`;
-
-  if (r.offlineFrozenForLoss) {
-    const frozenReasonHtml =
-      r.stopReasons.length > 0
-        ? `<div class="off-alerts" data-k="offline-frozen-reason">停工 / 锁定原因：${esc(r.stopReasons.join('；'))}</div>`
-        : '';
-    return `<div class="modal"><div data-k="offline-bill" class="off-modal">
-      <h3>离线结算已锁定（防亏保护）</h3>
-      <div class="off-duration-line" data-k="off-duration">${esc(durationText)}</div>
-      <div class="hint" data-k="offline-frozen-msg">本次离线期间预计净亏损或无法覆盖支出，已自动触发防亏保护（0 收益、0 扣薪）。</div>
-      ${frozenReasonHtml}
-      <div class="hint" data-k="offline-unlock-tip" style="font-size:12.5px">解除建议：开启加工台「自动卖弹」使预计净收益为正，或遣散暂不需要的雇佣工降低薪资，即可恢复离线结算。</div>
-      <div class="off-two-cards" data-k="off-two-cards">
-        <div class="off-card income" data-k="off-income-card">
-          <div class="off-card-head"><span>金币收入</span><b class="ok" data-k="off-income">+0 金</b></div>
-          <div class="off-card-empty">防亏锁定，未结算收益</div>
-        </div>
-        <div class="off-card expense" data-k="off-expense-card">
-          <div class="off-card-head"><span>金币支出</span><b class="muted" data-k="off-expense">0 金</b></div>
-          <div class="off-card-empty">防亏锁定，未扣除工资与采购</div>
-        </div>
-      </div>
-      <div class="row" style="margin-top:12px;justify-content:flex-end"><button data-act="close-offline" class="btn-primary">确认并继续经营</button></div>
-    </div></div>`;
-  }
-
+function billDetails(r: Report): string {
   const netGold = r.endMoney - r.startMoney;
-  const totalIncome = r.autoSoldIncome + r.contractIncome + r.resourceMoneyGained + r.taskRewardIncome;
-  const totalExpense = r.autoSpentMoney + r.wagesPaid;
-
   const alerts: string[] = [];
   if (r.debtAdded > 0) alerts.push(`新增欠薪 ${fmtNum(r.debtAdded)} 金`);
   if (r.dismissedIdle + r.dismissedProduction > 0) {
@@ -2340,47 +2424,7 @@ function offlineView(r: Report): string {
 
   const filteredEvents = r.events.filter((e) => !e.includes('周期产出')).slice(-8);
 
-  return `<div class="modal"><div data-k="offline-bill" class="off-modal">
-    <h3>离线账单 · 离开期间结算</h3>
-    <div class="off-duration-line" data-k="off-duration">${esc(durationText)}</div>
-
-    <div class="off-two-cards" data-k="off-two-cards">
-      <div class="off-card income" data-k="off-income-card">
-        <div class="off-card-head">
-          <span>金币收入</span>
-          <b class="ok" data-k="off-income">+${fmtNum(totalIncome)} 金</b>
-        </div>
-        ${
-          activeIncomeRows.length > 0
-            ? `<ul class="off-card-list">${activeIncomeRows
-                .map(
-                  (x) =>
-                    `<li><span>${x.label}${x.sub ? ` <small class="muted">(${x.sub})</small>` : ''}</span><b class="ok">+${fmtNum(x.val)} 金</b></li>`,
-                )
-                .join('')}</ul>`
-            : '<div class="off-card-empty">本期无金币收入</div>'
-        }
-      </div>
-
-      <div class="off-card expense" data-k="off-expense-card">
-        <div class="off-card-head">
-          <span>金币支出</span>
-          <b class="warn" data-k="off-expense">−${fmtNum(totalExpense)} 金</b>
-        </div>
-        ${
-          activeExpenseRows.length > 0
-            ? `<ul class="off-card-list">${activeExpenseRows
-                .map(
-                  (x) =>
-                    `<li><span>${x.label}${x.sub ? ` <small class="muted">(${x.sub})</small>` : ''}</span><b class="warn">−${fmtNum(x.val)} 金</b></li>`,
-                )
-                .join('')}</ul>`
-            : '<div class="off-card-empty">本期无金币支出</div>'
-        }
-      </div>
-    </div>
-
-    <div class="off-balance-line" data-k="off-net-gold">
+  return `    <div class="off-balance-line" data-k="off-net-gold">
       <span>余额变动：${fmtNum(r.startMoney)} → ${fmtNum(r.endMoney)} 金</span>
       <b class="${netGold > 0 ? 'ok' : netGold < 0 ? 'warn' : ''}">${fmtSigned(netGold)} 金</b>
     </div>
@@ -2412,8 +2456,15 @@ function offlineView(r: Report): string {
         : ''
     }
 
+    <div class="off-sec bill-lines" data-k="cash-lines">
+      <strong>金币收支明细</strong>
+      <table>${[...activeIncomeRows, ...activeExpenseRows].map(x => {
+        const gain = activeIncomeRows.includes(x);
+        return `<tr><td>${x.label} ${x.sub ? `<small>${x.sub}</small>` : ''}</td><td class="num ${gain ? 'ok':'warn'}">${gain?'+':'−'}${fmtNum(x.val)} 金</td></tr>`;
+      }).join('') || '<tr><td>本次没有金币收支</td></tr>'}</table>
+    </div>
     <details class="off-more">
-      <summary>展开原料、工资与规则明细</summary>
+      <summary>原料、工资与结算记录</summary>
       <table style="margin-top:6px">
         <tr><td>资源点原料入库</td><td class="num" data-k="off-rp-mat">+${fmtNum(r.resourceMaterialsGained)} 份（总原料 −${fmtNum(r.materialsUsed)}／+${fmtNum(r.materialsGained)}）</td></tr>
         <tr><td>工资应付／实付</td><td class="num" data-k="off-wages">${fmtNum(r.wagesDue)}／${fmtNum(r.wagesPaid)} 金</td></tr>
@@ -2421,11 +2472,34 @@ function offlineView(r: Report): string {
         <tr><td>遣散人数</td><td class="num">待命 ${r.dismissedIdle} 人 · 制造 ${r.dismissedProduction} 人</td></tr>
         <tr><td>停工原因</td><td class="num">${r.stopReasons.length ? esc(r.stopReasons.join('；')) : '无停工'}</td></tr>
       </table>
-      <p class="muted" style="font-size:11.5px;margin:6px 0 0">结算规则：离线上限 8 小时，同刻先收后付；自动直售批次不入库，未售弹药入库保存不折现金币。</p>
+      <p class="muted" style="font-size:11.5px;margin:6px 0 0">离线最多结算 8 小时，同刻先收后付。自动直售批次不入库，未售弹药入库保存不折现金币。</p>
       ${filteredEvents.length ? `<p class="muted" style="font-size:11.5px;margin:6px 0 0">${filteredEvents.map(esc).join('<br>')}</p>` : ''}
     </details>
 
-    <div class="row" style="margin-top:12px;justify-content:flex-end"><button data-act="close-offline" class="btn-primary">确认并继续经营</button></div>
+`;
+}
+
+function offlineView(r: Report): string {
+  const durationText = r.cappedByOfflineLimit
+    ? `实际离开 ${fmtOfflineDuration(r.rawGapMs)}，已按 8 小时上限结算`
+    : `实际离开 ${fmtOfflineDuration(r.rawGapMs)}`;
+
+  const frozen = r.offlineFrozenForLoss;
+  const income = frozen ? 0 : r.autoSoldIncome + r.contractIncome + r.resourceMoneyGained + r.taskRewardIncome;
+  const expense = frozen ? 0 : r.autoSpentMoney + r.wagesPaid;
+  return `<div class="modal"><div data-k="offline-bill" class="off-modal" role="dialog" aria-labelledby="bill-title">
+    <div class="bill-heading"><h3 id="bill-title">离线账单</h3><span data-k="off-duration">${esc(durationText)}</span></div>
+    <div class="off-two-cards" data-k="off-two-cards">
+      <div class="off-card income" data-k="off-income-card">
+        <div class="off-card-head"><span>金币收入</span><b class="ok" data-k="off-income">${income ? '+' : ''}${fmtNum(income)} 金</b></div>
+      </div>
+      <div class="off-card expense" data-k="off-expense-card">
+        <div class="off-card-head"><span>金币支出</span><b class="${expense ? 'bad' : 'muted'}" data-k="off-expense">${expense ? '−' : ''}${fmtNum(expense)} 金</b></div>
+      </div>
+    </div>
+    ${frozen ? '<p class="warn" data-k="offline-frozen-msg">预计亏损或余额不足，已暂停本次离线结算。没有扣款。</p>' : ''}
+    ${frozen ? `<p class="warn">${esc(r.stopReasons.join(' · '))}</p><p>可开启自动卖弹或减少闲置人手，再检查收支。</p>` : billDetails(r)}
+    <button data-act="close-offline" class="btn-primary">继续经营</button>
   </div></div>`;
 }
 
@@ -2548,7 +2622,7 @@ window.addEventListener('keydown', (e) => {
 });
 app.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !state || !isInProductionBay() || state.activeBattle) return;
-  if (wsTool) return;
+  if (wsTool || cue?.slot) return;
   const cellBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-ws-cell]');
   if (!cellBtn) return;
   const cid = cellBtn.dataset.wsCell!;
@@ -2590,6 +2664,7 @@ app.addEventListener('contextmenu', (e) => {
   const inWorkshop = Boolean((e.target as HTMLElement).closest('[data-scene="workshop"]'));
   if (!inWorkshop && !wsDragFrom && !wsTool && !wsQuickBuildCell) return;
   e.preventDefault();
+  if (cue?.slot) return;
   if (wsDragFrom || wsTool || wsMoving || wsQuickBuildCell) {
     wsDragFrom = null;
     wsDragOver = null;
@@ -2655,6 +2730,13 @@ window.addEventListener('pointercancel', () => {
 
 function onClick(b: HTMLButtonElement): void {
   const d = b.dataset;
+  // 建造教学与自由建造都走选格、选设备两步。关闭菜单不会消耗库存。
+  if (cue?.slot && state) {
+    const step = nextBuild(state);
+    if (d.wsCell && d.wsCell !== step?.id) return;
+    if (d.wsQuickPlace && d.wsQuickPlace !== step?.cell.type) return;
+    if (d.wsPick || d.wsAct === 'toggle-build') return;
+  }
   if (d.tab) {
     const nextTab = d.tab as Tab;
     if (nextTab === 'workshop' && tab === 'workshop') {
@@ -2701,10 +2783,11 @@ function onClick(b: HTMLButtonElement): void {
     const kind = d.wsQuickPlace as WorkshopTileType;
     wsQuickBuildCell = null;
     run((s) => {
-      const res = act.placeWorkshopCell(s, cid, kind, wsDir, null);
+      const step = cue?.slot === cid ? nextBuild(s) : null;
+      const res = act.placeWorkshopCell(s, cid, kind, step?.cell.dir ?? wsDir, null);
       if (res.ok) {
         wsNotice = res.message;
-        wsSelected = kind === 'press' || kind === 'loader' ? cid : null;
+        wsSelected = !step && (kind === 'press' || kind === 'loader') ? cid : null;
       }
       return res;
     });
@@ -2748,6 +2831,10 @@ function onClick(b: HTMLButtonElement): void {
       if (state.workshop.layout[cid]) {
         wsQuickBuildCell = null;
         wsSelected = wsSelected === cid ? null : cid;
+        if (wsSelected && state.workshop.layout[cid]?.type === 'press' && mode === 'play' && !isTipSeen(state, 'tour_inspected')) {
+          markTipSeen(state, 'tour_inspected');
+          persist();
+        }
         wsNotice = wsSelected ? `已选中${WORKSHOP_TILE_META[state.workshop.layout[cid]!.type].name}` : '';
       } else {
         wsSelected = null;
@@ -2875,10 +2962,24 @@ function onClick(b: HTMLButtonElement): void {
       });
       return;
     }
-    if (a === 'expand') {
+    if (a === 'expand' && mode === 'play') {
+      wsSelected = wsQuickBuildCell = null;
+      previewBay = true;
+      render();
+      return;
+    }
+    if (a === 'expand' || (a === 'expand-confirm' && previewBay)) {
+      previewBay = false;
       run((s) => {
+        const { cols, rows } = s.workshop;
         const res = act.expandWorkshopGrid(s);
         if (res.ok) {
+          goalBarCollapsed = false;
+          expansionText = `${cols}×${rows} → ${s.workshop.cols}×${s.workshop.rows}　·　新增 ${s.workshop.cols * s.workshop.rows - cols * rows} 格　·　免费`;
+          if (mode === 'play') receipt = 'expand';
+          wsSelected = wsQuickBuildCell = wsMoving = wsTool = null;
+          wsBuildMode = false;
+          wsCanvas.reset();
           wsNotice = res.message;
         } else {
           const nextLv = Math.min(4, s.mechanicLevel + 1);
@@ -2911,6 +3012,14 @@ function onClick(b: HTMLButtonElement): void {
   switch (d.act) {
     case 'register':
       state = register(kv, Date.now(), saveKey());
+      markTipSeen(state, 'tour_started');
+      if (mode === 'play') {
+        state.workshop.layout = {};
+        markTipSeen(state, 'tour_build');
+      }
+      resetCase();
+      receipt = null; previewBay = false;
+      lastFind = '';
       wsCanvas.reset();
       state.workshop.active = true;
       syncWorkshopStaffToBaseLine(state);
@@ -2925,6 +3034,8 @@ function onClick(b: HTMLButtonElement): void {
       render();
       return;
     case 'close-settlement':
+      clearInterval(scanTimer);
+      revealed=-1;
       battleSettlement = null;
       render();
       return;
@@ -3065,18 +3176,27 @@ function onClick(b: HTMLButtonElement): void {
     case 'sell-gun-part':
       return run((s) => act.sellGunParts(s, 1), `卖出 1 个枪械零件，获得 ${WORKBENCH.gunPartSellPrice} 金`);
     case 'wb-research':
-      return run(act.researchWorkbench, '已完成回收整备台研究（消耗图纸×1、4 金）');
+      return run(s => {
+        const result = act.researchWorkbench(s);
+        if (result.ok && mode === 'play') receipt = 'research';
+        return result;
+      }, '已完成回收整备台研究（消耗图纸×1、4 金）');
     case 'wb-deploy':
       return run((s) => {
         const r = act.deployWorkbench(s);
         if (r.ok) {
-          showMilestoneCard('机械师晋升 Ⅱ 级', '回收整备台已部署', '普通人力上限 5 → 8，工坊已解锁 8×4 扩展舱门！');
+          if (mode === 'play') receipt = 'deploy';
+          else showMilestoneCard('机械师晋升 Ⅱ 级', '回收整备台已部署', '普通人力上限 5 → 8，工坊已解锁 8×4 扩展舱门！');
         }
         return r;
       }, '已部署回收整备台：机械师等级升至 Ⅱ，普通人力上限 5→8');
     case 'wb-dismantle-scrap':
       return run(
-        (s) => act.dismantleWeapon(s, 'damaged_weapon'),
+        (s) => {
+          const result = act.dismantleWeapon(s, 'damaged_weapon');
+          if (result.ok && mode === 'play') receipt = 'scrap';
+          return result;
+        },
         `已拆解 1 件损坏武器，获得 ${WORKBENCH.dismantleGunPartsYield} 个枪械零件`,
       );
     case 'wb-sell-scrap':
@@ -3092,7 +3212,8 @@ function onClick(b: HTMLButtonElement): void {
       return run((s) => {
         const r = act.repairTutorialRifle(s);
         if (r.ok) {
-          showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「区域图」点选沿岸回收场并配装出征！');
+          if (mode === 'play') receipt = 'rifle';
+          else showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「区域图」点选沿岸回收场并配装出征！');
         }
         return r;
       }, '已修好教学 AK-47！教学保护解除，余料可正常交易');
@@ -3148,11 +3269,85 @@ function onClick(b: HTMLButtonElement): void {
       }
       return;
     }
+    case 'dismiss-find':
+      lastFind = '';
+      render();
+      return;
+    case 'cancel-bay':
+      previewBay = false;
+      render();
+      return;
+    case 'receipt-close':
+      if (receipt === 'rifle') { tab = 'workshop'; workshopSub = 'line'; }
+      receipt = null;
+      render();
+      return;
+    case 'guide-first':
+      if (state && cue?.action !== 'first') { opsDrawerOpen = true; render(); return; }
+      if (state?.flags.firstAmmoTaskPaid && isTipSeen(state, 'tour_inspected')) {
+        receipt = 'gold';
+        markTipSeen(state, 'step1_first_batch');
+        wsSelected = null;
+        wsNotice = '';
+        persist();
+        render();
+      }
+      return;
+    case 'open-case': {
+      const count = Number(b.closest<HTMLElement>('.cargo')?.dataset.count);
+      clearInterval(scanTimer);
+      revealed=0;
+      scanTimer=window.setInterval(()=>{
+        revealed++;
+        if(revealed>=count) clearInterval(scanTimer);
+        render();
+      },500);
+      render();
+      return;
+    }
+    case 'fast-case':
+      clearInterval(scanTimer);
+      revealed = 99;
+      render();
+      return;
+    case 'close-cargo':
+      resetCase();
+      render();
+      return;
+    case 'guide-return':
+      resetCase();
+      if (state?.world.tutorialWreckClaimed) {
+        markTipSeen(state, 'step3_safe_wreck');
+        lastFind = '';
+        tab = 'workshop';
+        workshopSub = 'deck';
+        persist();
+        render();
+      }
+      return;
+    case 'open-tasks':
+      taskPanelOpen = !taskPanelOpen;
+      render();
+      return;
+    case 'close-tasks':
+      taskPanelOpen = false;
+      render();
+      return;
+    case 'claim-first-ammo':
+      return run((s) => {
+        const res = act.claimFirstAmmoTask(s);
+        if (res.ok) {
+          wsNotice = `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`;
+          markTipSeen(s, 'step1_first_batch');
+        }
+        return res;
+      }, `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`);
     case 'guide-skip':
       if (state) {
+        if (cue?.slot) { wsTool = null; wsBuildMode = false; }
         skipOnboardingGuide(state);
         persist();
-        showToast('已跳过轻引导，可随时点击「恢复引导」重新开启');
+        showToast('已跳过引导，可在底栏恢复');
         render();
       }
       return;
@@ -3160,7 +3355,7 @@ function onClick(b: HTMLButtonElement): void {
       if (state) {
         resumeOnboardingGuide(state);
         persist();
-        showToast('已恢复轻引导提示');
+        showToast('已恢复引导');
         render();
       }
       return;
@@ -3236,6 +3431,16 @@ function onClick(b: HTMLButtonElement): void {
       selectedTileId = MAP_TILE_IDS.tutorialWreck;
       render();
       return;
+    case 'rifle-tech':
+      tab = 'research';
+      selectedTechIdx = 6;
+      render();
+      return;
+    case 'go-voyage':
+      tab = 'region';
+      if (state?.expedition) selectedTileId = state.expedition.targetTileId;
+      render();
+      return;
     case 'go-salvage':
       tab = 'region';
       selectedTileId = MAP_TILE_IDS.salvageYard;
@@ -3271,6 +3476,10 @@ function onClick(b: HTMLButtonElement): void {
       return;
     case 'select-tile':
       selectedTileId = d.tile ?? MAP_TILE_IDS.tutorialWreck;
+      if (state && selectedTileId === MAP_TILE_IDS.tutorialWreck && mode === 'play') {
+        markTipSeen(state, 'tour_wreck_selected');
+        persist();
+      }
       if (dispatchModalTileId && dispatchModalTileId !== selectedTileId) {
         dispatchModalTileId = null;
         expeditionPresetCounts = {};
@@ -3283,7 +3492,11 @@ function onClick(b: HTMLButtonElement): void {
       dispatchModalTileId = targetId;
       showNewPresetForm = false;
       if (state) {
-        expeditionPresetCounts = initModalPresetCounts(state, targetId);
+        seats = [];
+        selectedSeat = 0;
+        manualRoster = mode === 'play';
+        expeditionPresetCounts = mode === 'play' && targetId === MAP_TILE_IDS.tutorialWreck && !state.world.tutorialWreckClaimed
+          ? {} : initModalPresetCounts(state, targetId);
       }
       render();
       return;
@@ -3303,6 +3516,41 @@ function onClick(b: HTMLButtonElement): void {
       render();
       return;
     }
+    case 'toggle-roster':
+      manualRoster = !manualRoster;
+      render();
+      return;
+    case 'choose-crew':
+      if (state && idleWorkers(state)>seats.length) {
+        selectedSeat = seats.push({ammo:0})-1;
+        render();
+      }
+      return;
+    case 'seat':
+      selectedSeat = Number(d.index);
+      render();
+      return;
+    case 'release-crew':
+      seats.splice(selectedSeat,1);
+      selectedSeat = Math.max(0,selectedSeat-1);
+      render();
+      return;
+    case 'equip': {
+      const m = seats[selectedSeat];
+      if (m && (d.gun==='pistol'||d.gun==='ak47') && m.weapon!==d.gun) {
+        m.weapon = d.gun;
+        m.ammo = 0;
+        render();
+      }
+      return;
+    }
+    case 'unload':
+    case 'load-mag': {
+      const m = seats[selectedSeat];
+      if (m?.weapon) m.ammo = Math.min(MAX_MAGS*MAG_ROUNDS, Math.max(0,m.ammo + (d.act==='load-mag'?MAG_ROUNDS:-MAG_ROUNDS)));
+      render();
+      return;
+    }
     case 'exp-quick-solo':
       expeditionPresetCounts = { 'preset-pistol': 1 };
       render();
@@ -3315,9 +3563,10 @@ function onClick(b: HTMLButtonElement): void {
     case 'dispatch':
       return run((s) => {
         const targetId = dispatchModalTileId ?? selectedTileId;
-        const squad = act.buildSquadFromPresetCounts(s, expeditionPresetCounts);
+        const squad = dispatchSquad(s, targetId);
         const r = act.dispatchExpedition(s, targetId, squad);
         if (r.ok) {
+          if (targetId === MAP_TILE_IDS.tutorialWreck && mode === 'play' && !s.world.tutorialWreckClaimed) markTipSeen(s, 'tour_dispatched');
           dispatchModalTileId = null;
           expeditionPresetCounts = {};
           showNewPresetForm = false;
@@ -3348,6 +3597,7 @@ function boot(): void {
         ledger.unshift('上次离开时尚未结算战斗：已按战前快照恢复人力、装备与余弹，未回滚经营进度');
         showToast('已恢复开战前快照');
       }
+      collectCargo(loaded.report);
       if (loaded.report.elapsedMs >= 5_000 || loaded.report.offlineFrozenForLoss) offlineReport = loaded.report;
     }
   } catch (e) {
@@ -3365,5 +3615,7 @@ window.addEventListener('pagehide', persist);
 window.addEventListener('resize', () => {
   if (tab === 'workshop' && workshopSub === 'deck') syncDeckHotspots(app);
   else if (isInProductionBay()) { wsCanvas.renderNow(); clampWorkshopPopover(app); }
+  placeGuide(app, cue);
 });
+window.addEventListener('scroll', () => { if (cue) placeGuide(app, cue); }, { passive: true, capture: true });
 render();

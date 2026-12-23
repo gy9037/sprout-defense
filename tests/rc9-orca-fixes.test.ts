@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { recruit } from '../src/core/actions.ts';
+import { claimFirstAmmoTask, recruit } from '../src/core/actions.ts';
 import { ECONOMY, MAP_TILE_IDS, RECIPES } from '../src/core/config.ts';
 import { dispatchExpedition, previewExpedition, settleActiveBattle, validateLoadout } from '../src/core/expedition.ts';
 import { evaluateMapDispatchReadiness, updateLoadoutPreset } from '../src/core/loadout.ts';
@@ -91,8 +91,11 @@ function setupThreeWaySplitterState(): {
 
 test('Orca ① 主线 3/5 单调不倒退、刷新持久化与在途提示准确', () => {
   const s = setupBaseWorkshopState();
-  // 跑完首批弹药拿启动金
+  // 跑完首批弹药并手动领取启动金
   advance(s, 10_000);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(s.flags.firstAmmoTaskPaid, false);
+  assert.equal(claimFirstAmmoTask(s).ok, true);
   assert.equal(s.flags.firstAmmoTaskPaid, true);
   assert.equal(evaluateMainlineGoal(s).stepIdx, 2);
 
@@ -386,8 +389,10 @@ test('Orca ⑦ 研发树与区域图对灯塔、油轮可派条件完全一致�
 
 test('SD-7846002861 ① 在途时副官不弹催出发气泡与脉冲，关采购与刷新不倒退，返航后推进至整备台', () => {
   const s = setupBaseWorkshopState();
-  // 完成首批拿 40 金
+  // 完成首批并手动领取 40 金
   advance(s, 9_500);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(claimFirstAmmoTask(s).ok, true);
   assert.equal(s.flags.firstAmmoTaskPaid, true);
 
   // 开启自动买卖并招募 1 人 -> 推进到 3/5
