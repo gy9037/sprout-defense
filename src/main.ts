@@ -1633,8 +1633,10 @@ function warehouseView(s: GameState): string {
     .map(
       (it) => `<button class="wh-slot ${it.id === activeItem.id ? 'selected' : ''} ${it.qty <= 0 ? 'empty' : ''}" data-act="wh-select" data-slot="${it.id}" title="${esc(it.name)}：${it.qty} ${it.unit}">
         ${renderIcon(it.slot, it.name, 30)}
-        <span class="wh-slot-name">${esc(it.name)}</span>
-        <span class="wh-slot-qty" ${it.dataK ? `data-k="${it.dataK}"` : ''}>${it.qty}</span>
+        <span class="wh-slot-meta">
+          <span class="wh-slot-name">${esc(it.name)}</span>
+          <span class="wh-slot-qty" ${it.dataK ? `data-k="${it.dataK}"` : ''}>${it.qty}</span>
+        </span>
       </button>`,
     )
     .join('');
