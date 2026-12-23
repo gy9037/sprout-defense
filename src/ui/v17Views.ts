@@ -645,7 +645,9 @@ export function v17ProductionView(
   const supply = supplyMessage(s, wf);
   const topSupplyShort = supply !== wf.supplyNote ? supply :
     wf.supplyStatus === 'blocked'
-      ? `堵料受阻${wf.blockedPressIds.length ? `(${wf.blockedPressIds.join('、')})` : ''}`
+      ? wf.blockedPressIds.length
+        ? `实际堵点(${wf.blockedPressIds.join('、')})${wf.reassignablePressIds?.length ? ` · 可复员改派(${wf.reassignablePressIds.join('、')})` : ''}`
+        : `线路等待接料${wf.reassignablePressIds?.length ? ` · 可复员改派(${wf.reassignablePressIds.join('、')})` : ''}`
       : wf.supplyStatus === 'finite_stock'
         ? (wf.shortTermNetGoldPerMin !== null
             ? `库存期 ${fmtNet(wf.shortTermNetGoldPerMin)}${topExtraGold > 0 ? `（${topExtraLabel} ${fmtNet(r1(wf.shortTermNetGoldPerMin + topExtraGold))}）` : ''} → 长期 ${fmtNet(topCash)}${topExtraGold > 0 ? `（${topExtraLabel} ${fmtNet(r1(wf.netGoldPerMin + topExtraGold))}）` : ''}`

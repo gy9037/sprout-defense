@@ -104,6 +104,8 @@ export interface WorkshopCell {
   inProgressRecipe?: RecipeId;
   /** 仅 loader 使用：本次在制批次预留的目标加工台格 ID（防止多装料台超额启批） */
   targetPressId?: string;
+  /** 仅 loader 只读诊断使用：在途目标因撤人/停工被清空前的最后一次实际派料目标格 ID（不影响派料/扣料/结算/存档版本） */
+  lastTargetPressId?: string;
   /** 仅 loader 使用：已装完但因下游全满而挂起待交货的半成品配方（不吞料、不超塞） */
   pendingDeliveryRecipe?: RecipeId | null;
   /** 仅 loader / press 使用：目标派驻人数（0~3；0=停机待命，1=1.0×，2=1.6×，3=2.2×） */
@@ -291,6 +293,7 @@ function refundCellWipMaterials(s: GameState, cell: WorkshopCell | undefined): v
     cell.inProgress = false;
     cell.inProgressRecipe = undefined;
     cell.targetPressId = undefined;
+    cell.lastTargetPressId = undefined;
     cell.progressMs = 0;
   }
 }
@@ -1216,6 +1219,7 @@ function tryStartLoaderBatch(
     cell.progressMs = 0;
     cell.inProgressRecipe = rec;
     cell.targetPressId = pid;
+    cell.lastTargetPressId = undefined;
     cell.pendingDeliveryRecipe = null;
     emitWorkshopFlowEvent({
       kind: 'assign',
@@ -1255,6 +1259,7 @@ function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot)
     if (tryDeliverFromLoader(s, lid, rec, cell.targetPressId, snap)) {
       cell.pendingDeliveryRecipe = null;
       cell.targetPressId = undefined;
+      cell.lastTargetPressId = undefined;
     } else if (
       (snap.diagnosis.loaderToPresses[lid] ?? []).length > 0 &&
       !hasReachablePressForRecipe(s, lid, rec, snap.diagnosis)
@@ -1262,6 +1267,7 @@ function flushPendingLoaderDeliveries(s: GameState, snap: WorkshopStaffSnapshot)
       s.materials += RECIPES[rec].materialsPerBatch;
       cell.pendingDeliveryRecipe = null;
       cell.targetPressId = undefined;
+      cell.lastTargetPressId = undefined;
     }
   }
 }
@@ -1314,6 +1320,7 @@ function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnaps
       });
       const nextTarget = candidates[0]!;
       cell.targetPressId = nextTarget;
+      cell.lastTargetPressId = undefined;
       emitWorkshopFlowEvent({
         kind: 'assign',
         fromId: lid,
@@ -1324,6 +1331,9 @@ function reassignInvalidInProgressLoaders(s: GameState, snap: WorkshopStaffSnaps
         atClockMs: s.clockMs,
       });
     } else {
+      if (cell.targetPressId && !cell.lastTargetPressId) {
+        cell.lastTargetPressId = cell.targetPressId;
+      }
       cell.targetPressId = undefined;
     }
   }
@@ -1384,6 +1394,7 @@ export function stepWorkshopGrid(
       if (tryDeliverFromLoader(s, lid, rec, pref, snap, atClockMs)) {
         cell.pendingDeliveryRecipe = null;
         cell.targetPressId = undefined;
+        cell.lastTargetPressId = undefined;
       } else if (
         (snap.diagnosis.loaderToPresses[lid] ?? []).length > 0 &&
         !hasReachablePressForRecipe(s, lid, rec, snap.diagnosis)
@@ -1391,6 +1402,7 @@ export function stepWorkshopGrid(
         s.materials += RECIPES[rec].materialsPerBatch;
         cell.pendingDeliveryRecipe = null;
         cell.targetPressId = undefined;
+        cell.lastTargetPressId = undefined;
       } else {
         cell.pendingDeliveryRecipe = rec;
       }
@@ -1477,8 +1489,12 @@ export interface WorkshopForecast {
   stockedValuePerMin: number;
   /** 逐台加工台稳态可持续完工速率（批/分；严格按真实传送带/分流器路由、背压与单台供料核算） */
   batchesByPress: Record<string, number>;
-  /** 因在途物料无法卸货而导致共享线路堵死的受阻加工台坐标列表 */
+  /** 因在途物料无法卸货而导致共享线路堵死的实际受阻加工台坐标列表 */
   blockedPressIds: string[];
+  /** 同线可复员改派的停工同配方加工台坐标列表（与实际堵点严格分离） */
+  reassignablePressIds?: string[];
+  /** 存在在途堵料但无法追溯实际派料目标时为 true（UI 提示「线路等待接料」） */
+  blockedTargetUntraceable?: boolean;
   /** 供料可持续状态 */
   supplyStatus: WorkshopSupplyStatus;
   /** 供料状态或瞬态不可靠估算原因提示 */
@@ -1500,6 +1516,8 @@ interface BlockedLoaderInfo {
   loaderId: string;
   recipe: RecipeId;
   blockedPressIds: string[];
+  reassignablePressIds: string[];
+  targetUntraceable: boolean;
 }
 
 interface SteadyProbeResult {
@@ -2076,13 +2094,21 @@ function runWorkshopSteadyProbe(
     if (!lc || !lc.pendingDeliveryRecipe) continue;
     const rec = lc.pendingDeliveryRecipe;
     const reachable = curSnap.diagnosis.loaderToPresses[lid] ?? [];
-    const blockedPressIds = reachable.filter((pid) => {
+    const sameRecipeStopped = reachable.filter((pid) => {
       const pc = s.workshop.layout[pid];
       return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && !runningPressSet.has(pid);
     });
-    // 按实际派料目标区分：闲置备用台（无人且未实际派料）绝不误报为堵料。
-    if (lc.targetPressId) {
-      const targetId = lc.targetPressId;
+    // 按实际派料目标区分：仅追溯到的停工目标记为实际堵点，同线未派料停工台另列为可复员改派，
+    // 无法追溯实际目标时不得把未派料台混报为实际堵点。
+    const rawTargetId = lc.targetPressId ?? lc.lastTargetPressId ?? undefined;
+    const tracedTargetValid = Boolean(
+      rawTargetId &&
+        reachable.includes(rawTargetId) &&
+        s.workshop.layout[rawTargetId]?.type === 'press' &&
+        (s.workshop.layout[rawTargetId]?.recipe ?? 'pistol1') === rec,
+    );
+    if (tracedTargetValid) {
+      const targetId = rawTargetId!;
       const targetCurrentlyRunning = currentRunningPressSet.has(targetId);
       if (targetCurrentlyRunning) {
         if (mainDismissedWorkers > 0 || runningPressSet.has(targetId)) {
@@ -2093,6 +2119,8 @@ function runWorkshopSteadyProbe(
         loaderId: lid,
         recipe: rec,
         blockedPressIds: [targetId],
+        reassignablePressIds: sameRecipeStopped.filter((pid) => pid !== targetId),
+        targetUntraceable: false,
       });
       continue;
     }
@@ -2107,7 +2135,9 @@ function runWorkshopSteadyProbe(
     blockedLoaders.push({
       loaderId: lid,
       recipe: rec,
-      blockedPressIds: blockedPressIds.length > 0 ? blockedPressIds : reachable,
+      blockedPressIds: [],
+      reassignablePressIds: sameRecipeStopped,
+      targetUntraceable: true,
     });
   }
 
@@ -2659,6 +2689,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
       stockedValuePerMin: 0,
       batchesByPress,
       blockedPressIds: [],
+      reassignablePressIds: [],
+      blockedTargetUntraceable: false,
       supplyStatus: 'idle',
       supplyNote: !snap.diagnosis.ok
         ? '流水线未连通（仅计工资）'
@@ -2841,10 +2873,17 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
 
   const blockedLoaders = realProbe?.blockedLoaders ?? [];
   const blockedPressIdSet = new Set<string>();
+  const reassignablePressIdSet = new Set<string>();
+  let blockedTargetUntraceable = false;
   for (const bl of blockedLoaders) {
     for (const pid of bl.blockedPressIds) blockedPressIdSet.add(pid);
+    for (const pid of bl.reassignablePressIds) {
+      if (!blockedPressIdSet.has(pid)) reassignablePressIdSet.add(pid);
+    }
+    if (bl.targetUntraceable) blockedTargetUntraceable = true;
   }
   const blockedPressIds = [...blockedPressIdSet];
+  const reassignablePressIds = [...reassignablePressIdSet].filter((pid) => !blockedPressIdSet.has(pid));
 
   // 检测真实钱包是否因资金耗尽（含发薪前扣款断流或非售卖台耗尽）而在采样末分钟停摆
   const realStalledLowCash = Boolean(
@@ -3067,8 +3106,15 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
   const formatBlockedNote = (): string => {
     const first = blockedLoaders[0]!;
     const recName = RECIPES[first.recipe].name.replace('一级', '');
+    const reassignTxt = reassignablePressIds.map((id) => `(${id})`).join('、');
+    if (blockedPressIds.length === 0) {
+      return reassignTxt
+        ? `线路等待接料：在途${recName}料原目标不可追溯（0 产出），${reassignTxt}为可复员改派台，请复员、调整配方或清理线路`
+        : `线路等待接料：在途${recName}料原目标不可追溯（0 产出），请为下游复员、调整配方或清理线路`;
+    }
     const targetTxt = blockedPressIds.map((id) => `(${id})`).join('、');
-    return `在途${recName}料在${targetTxt}停工/缺人处堵死共享线路（0 产出），请为${targetTxt}复员、调整配方或清理线路`;
+    const sparePart = reassignTxt ? `；${reassignTxt}为可复员改派台` : '';
+    return `在途${recName}料堵死共享线路，实际堵点为${targetTxt}（停工/缺人，0 产出）${sparePart}，请复员、调整配方或清理线路`;
   };
 
   let supplyStatus: WorkshopSupplyStatus = 'sustainable';
@@ -3574,6 +3620,8 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     stockedValuePerMin,
     batchesByPress,
     blockedPressIds,
+    reassignablePressIds,
+    blockedTargetUntraceable,
     supplyStatus,
     supplyNote,
     isReliableSteadyState,
