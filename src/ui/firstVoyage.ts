@@ -1,7 +1,7 @@
 import { ECONOMY, RECIPES, TUTORIAL_WRECK_LOOT as loot, WORKBENCH as wb } from '../core/config.ts';
 import { type GameState } from '../core/state.ts';
 import * as act from '../core/actions.ts';
-import { renderIcon, type IconSlot } from '../assets/icons.ts';
+import { renderIcon, renderV18LootIcon, type IconSlot } from '../assets/icons.ts';
 
 import type { Salvage } from '../core/report.ts';
 import { WORKSHOP_ART } from '../assets/scenes.ts';
@@ -9,7 +9,7 @@ import { WORKSHOP_ART } from '../assets/scenes.ts';
 type Stock = [IconSlot,string, number, number];
 function stocks(rows: Stock[]) {
   return `<div class="stock-tiles">${rows.map(([icon,label,have,cost])=>
-    `<div>${renderIcon(icon,label,46)}<b>${label}</b><span>持有 ${have} / 需 ${cost}</span>
+    `<div title="${label}：持有 ${have} / 需 ${cost}">${renderV18LootIcon(icon,label,46)}<div class="bench-item-caption"><b>${label}</b><span>×${have}</span></div><span>需 ${cost}</span>
     <small class="${have>=cost?'ok':'warn'}">${have>=cost?'已备齐':'还缺 '+(cost-have)}</small></div>`).join('')}</div>`;
 }
 
@@ -25,7 +25,7 @@ export function cargoView(cargo:Salvage, opened:number, first:boolean, battle=fa
     <div class="cargo-head"><b>${first?'近海漂浮残骸':battle?'战场回收':'海上搜救'}</b><span>${opened<0?'封存完好':done?'已清点入库':`搜寻中　${opened} / ${items.length}`}</span></div>
     ${opened<0 ? `<button class="case-lid" data-act="open-case"><img alt="" src="${WORKSHOP_ART.machineBin}"><strong>打开返航物资箱</strong><small>逐格查看小队带回的物资</small></button>`
     : `<div class="cargo-grid">${items.map(([key,icon,name],i)=>i<opened?
-      `<div class="found ${key}" data-found="${key}">${renderIcon(icon,name,56)}<div class="cargo-caption"><b>${name}</b><span>×${cargo[key]}</span></div></div>`:
+      `<div class="found ${key}" data-found="${key}" title="${name} ×${cargo[key]}">${renderV18LootIcon(icon,name,56)}<div class="cargo-caption"><b>${name}</b><span>×${cargo[key]}</span></div></div>`:
       `<div class="${i===opened?'scanning':''}">${i===opened?'搜寻中':'？'}</div>`).join('')}</div>
       ${!done?'<button data-act="fast-case">快速清点</button>':''}`}
     ${done&&!battle ? `<p>${first?'船员和装备已归队。用图纸研究整备台，再用零件部署。':'物资已入库，可以在工坊查看。'}</p>

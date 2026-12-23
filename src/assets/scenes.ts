@@ -1,6 +1,9 @@
-// RC3/RC4/RC9 v17 场景背景、研发图集与工坊机台美术资源静态导入（兼容 vite build 与 build:standalone 单文件内联，零外部请求）
+// RC3/RC4/RC9 v17/v18 场景背景、研发图集与工坊机台美术资源静态导入（兼容 vite build 与 build:standalone 单文件内联，零外部请求）
 import deckA2 from './art/deck-a2.webp';
 import floorA from './art/floor-a.webp';
+import bayV18 from './art/bay-v18.webp';
+import benchV18 from './art/bench-v18.webp';
+import itemsV18 from './art/items-v18.webp';
 import researchAtlas from './art/research-atlas.webp';
 import bgWarehouseRack from './art/bg-warehouse-rack.webp';
 import bgCoastalChart from './art/bg-coastal-chart.webp';
@@ -13,8 +16,14 @@ import machineLoader from './art/machine-loader.webp';
 export const SCENE_BGS = {
   /** RC9 v17：工坊甲板 A2 全宽俯视大舱（1672×941，cover 偏上 44%） */
   workshop: deckA2,
-  /** RC9 v17：生产间 A 青灰水密舱板（1807×870） */
+  /** RC9 v17：生产间 A 青灰水密舱板（1807×870，回退保留） */
   workshopFloor: floorA,
+  /** RC9 v18：生产间九宫格舱壁与中央金属甲板（1536×1024，sliceTRBL [128,128,144,128]） */
+  bayV18,
+  /** RC9 v18：拆解整备台 2:1 无字背景场景（1774×887） */
+  benchV18,
+  /** RC9 v18：返航物资与整备图标透明图集（1254×1254，2×2） */
+  itemsV18,
   /** RC9 v17：研发器械 4×3 图集（1448×1086，每格 362×362） */
   researchAtlas,
   warehouse: bgWarehouseRack,
