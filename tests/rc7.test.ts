@@ -888,6 +888,9 @@ test('RC7-fix4 #21：未领首奖（firstAmmoTaskPaid=false）留 96 发 4 金�
   assert.ok(off.money > 522, '新产直售不再先囤 96 发，收益高于旧版 522 金');
   assert.equal(on.ammo.pistol1, 0);
   assert.equal(off.ammo.pistol1, 0);
+  assert.equal(off.flags.firstAmmoTaskCompleted, true);
+  assert.equal(off.flags.firstAmmoTaskPaid, false);
+  assert.equal(act.claimFirstAmmoTask(off).ok, true);
   assert.equal(off.flags.firstAmmoTaskPaid, true);
   // 重载再同步不重复发首奖
   const reloaded = deserialize(serialize(off));
@@ -1259,7 +1262,10 @@ test('RC7-fix6 #22：步枪弹有限原料（1/2/5/10m 为 100/107/101/100）离
 
   const firstRep = syncToReal(firstS, firstS.lastRealMs + 10 * 60_000, { isOffline: true });
   assert.equal(firstRep.offlineFrozenForLoss, false);
-  assert.equal(firstRep.taskRewardIncome, 40);
+  assert.equal(firstRep.taskRewardIncome, 0);
+  assert.equal(firstS.flags.firstAmmoTaskCompleted, true);
+  assert.equal(firstS.flags.firstAmmoTaskPaid, false);
+  assert.equal(act.claimFirstAmmoTask(firstS).ok, true);
   assert.ok(firstS.money > 522);
   assert.equal(firstS.ammo.pistol1, 0);
 
@@ -1268,6 +1274,7 @@ test('RC7-fix6 #22：步枪弹有限原料（1/2/5/10m 为 100/107/101/100）离
   const reloadRep = syncToReal(reloaded, reloaded.lastRealMs + 60_000, { isOffline: false });
   assert.equal(reloadRep.taskRewardIncome, 0);
   assert.equal(reloaded.flags.firstAmmoTaskPaid, true);
+  assert.equal(act.claimFirstAmmoTask(reloaded).ok, false);
 });
 
 test('RC7-fix7 #22：新档队长代工开关成对对照（直售模式下开/关代工均首批成交且在线=离线、重载不重发首奖）', () => {
@@ -1304,9 +1311,11 @@ test('RC7-fix7 #22：新档队长代工开关成对对照（直售模式下开/�
   advance(on10, 10 * 60_000);
   const rep10m = syncToReal(off10, off10.lastRealMs + 10 * 60_000, { isOffline: true });
   assert.equal(rep10m.offlineFrozenForLoss, false);
-  assert.equal(rep10m.taskRewardIncome, 40);
+  assert.equal(rep10m.taskRewardIncome, 0);
   assert.equal(rep10m.contractIncome, 40);
   assert.equal(off10.money, on10.money);
+  assert.equal(off10.flags.firstAmmoTaskCompleted, true);
+  assert.equal(off10.flags.firstAmmoTaskPaid, false);
   assert.equal(off10.ammo.rifle1, 0);
 
   const reloaded = deserialize(serialize(off10));

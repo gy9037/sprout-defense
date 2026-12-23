@@ -1417,12 +1417,9 @@ export function stepWorkshopGrid(
         clockMs: atClockMs,
         atClockMs,
       });
-      if (!s.flags.firstAmmoTaskPaid) {
-        s.flags.firstAmmoTaskPaid = true;
-        s.money += ECONOMY.firstAmmoTaskReward;
-        report.income += ECONOMY.firstAmmoTaskReward;
-        report.taskRewardIncome += ECONOMY.firstAmmoTaskReward;
-        report.events.push(`首批弹药完成，获得启动任务金 +${ECONOMY.firstAmmoTaskReward} 金`);
+      if (!s.flags.firstAmmoTaskPaid && !s.flags.firstAmmoTaskCompleted) {
+        s.flags.firstAmmoTaskCompleted = true;
+        report.events.push(`首批弹药完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`);
       }
       const pressAutoSell =
         cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);

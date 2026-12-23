@@ -103,7 +103,7 @@ try {
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
-    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '区域图']);
+    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '区域图', '任务']);
 
     // 2) A2 甲板与 4 个热区 + 标签默认开启且切换持久化到 localStorage
     await page.waitForSelector('[data-k=deck-scene]');
@@ -141,7 +141,7 @@ try {
     await page.screenshot({ path: `${shotDir}/scene-deck-v17.png`, fullPage: false });
 
     // #49-4 顶栏左右分区 + 弹药汇总展开/收起 + #25 四页签导航（移除独立备战页）
-    assert.equal(await page.$$eval('.v17-nav button', (els) => els.length), 4, '导航栏应为 4 页签（移除独立备战页）');
+    assert.equal(await page.$$eval('.v17-nav button[data-tab]', (els) => els.length), 4, '导航栏应为 4 页签（移除独立备战页）');
     assert.equal(await page.$('[data-tab=loadout]'), null, '不应存在独立备战页签');
     const topbarGeo = await page.evaluate(() => {
       const left = document.querySelector('[data-k=topbar-left]')?.getBoundingClientRect();

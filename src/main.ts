@@ -125,6 +125,7 @@ let toast = '';
 let toastKind: 'ok' | 'warn' | 'info' = 'info';
 let toastTimer = 0;
 let goalBarCollapsed = false;
+let taskPanelOpen = false;
 let wagePopText = '';
 let wagePopTimer = 0;
 let buyPopText = '';
@@ -725,11 +726,13 @@ function render(): void {
       ${tabBtn('research', '研发', techSummary.readyCount > 0)}
       ${tabBtn('market', '黑市')}
       ${tabBtn('region', '区域图')}
+      <button data-act="open-tasks" class="v17-nav-task${taskPanelOpen ? ' on' : ''}${pulseCls('nav-tasks')}" data-k="nav-tasks">任务${act.isFirstAmmoTaskClaimable(s) ? `<span class="task-claim-badge" data-k="task-claim-badge">可领 +${ECONOMY.firstAmmoTaskReward}</span>` : ''}</button>
     </nav>
     ${mode === 'test' || (!sideMission && !cue && (s.workbench.firstRifleRepaired || (!isInProductionBay() && s.flags.guideSkipped))) ? mainlineGuideBar(s) : ''}
     ${mode === 'test' ? coachmarkBar(s) : cue ? guideHtml(cue) : ''}
     ${bodyHtml}
     ${v17OpsFooterView(s, { opsDrawerOpen, ledger, buildId: BUILD, mode, confirmingReset, pulseCls })}
+    ${taskPanelOpen ? taskDrawerView(s) : ''}
     ${dispatchModalTileId && !s.expedition && !s.activeBattle ? dispatchPrepModalView(s, dispatchModalTileId) : ''}
     ${previewBay ? bayPreview(s) : ''}
     ${slip==='wreck'||slip==='find' ? cargoModal(revealed,slip==='find'?found:undefined) : slip ? resultSlip(s,slip,expansionText):''}
@@ -832,6 +835,38 @@ function mainlineGuideBar(s: GameState): string {
   </div>`;
 }
 
+function taskDrawerView(s: GameState): string {
+  const paid = Boolean(s.flags.firstAmmoTaskPaid);
+  const completed = paid || Boolean(s.flags.firstAmmoTaskCompleted);
+  const claimable = completed && !paid;
+  const statusBadge = paid
+    ? '<span class="badge ok" data-k="task-first-ammo-status">已领取</span>'
+    : claimable
+      ? '<span class="badge info" data-k="task-first-ammo-status">可领取</span>'
+      : '<span class="badge" data-k="task-first-ammo-status">未完成</span>';
+  return `<div class="modal-backdrop" data-k="task-panel-backdrop">
+    <section class="panel card task-panel" data-k="task-panel" role="dialog" aria-label="任务清单">
+      <div class="row" style="justify-content:space-between;margin:0 0 10px">
+        <h3 style="margin:0">任务清单</h3>
+        <button data-act="close-tasks" class="btn-subtle" aria-label="关闭任务">关闭</button>
+      </div>
+      <div class="task-row ${claimable ? 'claimable' : paid ? 'done' : ''}" data-k="task-first-ammo">
+        <div class="task-row-info">
+          <div class="row" style="margin:0 0 4px;gap:8px">
+            <b>首批弹药完工</b>
+            ${statusBadge}
+          </div>
+          <div class="muted" style="font-size:12.5px">完成首批一级手枪弹生产后，需在此手动领取启动资金（跳过引导、离线返回或刷新后仍可随时领取）。</div>
+        </div>
+        <div class="task-row-action">
+          <span class="task-reward">+${ECONOMY.firstAmmoTaskReward} 金</span>
+          <button data-act="claim-first-ammo" class="${claimable ? 'btn-primary' : 'btn-subtle'}" ${claimable ? '' : 'disabled'}>${paid ? '已领取' : claimable ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>
+        </div>
+      </div>
+    </section>
+  </div>`;
+}
+
 function registerView(): string {
   const heroBg = SCENE_BGS.heroArkTitle ?? SCENE_BGS.workshop;
   return `<section class="panel register-hero" style="background-image:url('${heroBg}')">
@@ -839,7 +874,7 @@ function registerView(): string {
       <span class="badge info">潜航方舟 · 弹药工坊 × 近海战术夺点</span>
       <h2>启动方舟弹药舱</h2>
       <p>修复潜航方舟的弹药产线，武装搜救小队，在 2.5D 近海战场上夺回沿岸补给据点。</p>
-      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入空舱，亲手放置随船设备并连接输送带。首批手枪弹完工后获得一次性奖励 <b>${ECONOMY.firstAmmoTaskReward}</b> 金。</p>
+      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入空舱，亲手放置随船设备并连接输送带。首批手枪弹完工后可在「任务」中手动领取一次性奖励 <b>${ECONOMY.firstAmmoTaskReward}</b> 金。</p>
       <button data-act="register" class="btn-primary register-cta">开始游戏（新建存档）</button>
     </div>
   </section>`;
@@ -3288,6 +3323,23 @@ function onClick(b: HTMLButtonElement): void {
         render();
       }
       return;
+    case 'open-tasks':
+      taskPanelOpen = !taskPanelOpen;
+      render();
+      return;
+    case 'close-tasks':
+      taskPanelOpen = false;
+      render();
+      return;
+    case 'claim-first-ammo':
+      return run((s) => {
+        const res = act.claimFirstAmmoTask(s);
+        if (res.ok) {
+          wsNotice = `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`;
+          markTipSeen(s, 'step1_first_batch');
+        }
+        return res;
+      }, `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`);
     case 'guide-skip':
       if (state) {
         if (cue?.slot) { wsTool = null; wsBuildMode = false; }

@@ -2200,10 +2200,10 @@ body {
   border-radius: 14px;
 }
 
-/* 4-Tab Navigation (#25 removed standalone Loadout tab) */
+/* 5-Column Single-Row Navigation (4 tabs + Task drawer trigger) */
 .v17-nav {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   background: #1d2934;
   border-block: 1px solid var(--v17-line);
   margin: 0 -12px 10px;
@@ -4177,21 +4177,16 @@ body > h1 {
 /* 舱壁只作外框。网格使用地板中部纹理，按格距绘制接缝。 */
 .game:has(.v17-factory) {max-width:1540px}
 .v17-factory .v17-floor {
-  --pitch:min(144px,calc((100cqw - 44px) / 10),max(90px,calc((100vh - 360px) / 4)));
-  padding:20px 16px;
+  --pitch:min(140px,calc((100cqw - 76px) / 10),max(88px,calc((100vh - 380px) / 4)));
+  width:calc(var(--cols) * var(--pitch) + 68px);
+  height:calc(var(--rows) * var(--pitch) + 64px);
+  padding:36px 34px 28px;
 }
-.v17-factory .v17-floor:has(.large-bay){--pitch:min(126px,calc((100cqw - 36px) / 12))}
-.v17-floor-bg {background-position:center;background-size:100% 100%;filter:brightness(.76)}
+.v17-factory .v17-floor:has(.large-bay){--pitch:min(122px,calc((100cqw - 72px) / 12))}
+.v17-floor-bg {background-position:center;background-size:100% 100%;filter:saturate(.72) brightness(.84)}
 .v17-floor .v17-well {
-  background-color:#214146;
-  background-image:
-    radial-gradient(circle at 7px 7px,#476366 1px,#102124 1.6px,transparent 2.4px),
-    radial-gradient(circle at calc(100% - 7px) calc(100% - 7px),#476366 1px,#102124 1.6px,transparent 2.4px),
-    linear-gradient(138deg,#436264bb,#23464b55 58%,#192e34aa),
-    repeating-linear-gradient(3deg,#132a311a 0 1px,transparent 1px 4px),
-    radial-gradient(ellipse at 38% 20%,#376265,#182e37);
-  background-size:var(--pitch) var(--pitch),var(--pitch) var(--pitch),var(--pitch) var(--pitch),auto,auto;
-  box-shadow:0 0 0 3px #09171d,0 0 0 5px #537179,0 0 13px 7px #030e15;
+  background:transparent;
+  box-shadow:inset 0 0 0 1px rgba(10, 24, 30, 0.55), 0 0 0 2px rgba(9, 23, 29, 0.55);
 }
 .v17-board .v17-slot {box-shadow:inset 0 0 0 1px #091d22a6,inset 2px 2px 0 #abcfc845,inset 0 -2px 0 #0d282ebb}
 .v17-board .v17-slot.empty:hover {background:#81c9d72e}
@@ -4237,10 +4232,12 @@ body > h1 {
 .case-lid strong {color:#ffce81;font-size:21px}
 .case-lid small {color:#bfd3db}
 .cargo .cargo-grid {grid-template-columns:repeat(3,minmax(0,1fr));padding:12px;border:1px solid #50626a;background:#0b161d;border-radius:10px;gap:8px}
-.cargo-grid > div {position:relative;min-height:106px;overflow:hidden;background:#142832;color:#7896a6}
-.cargo-grid .found {color:#e0f1f3;background:linear-gradient(145deg,#2a424e,#172731);border-bottom:3px solid #85bea6;box-sizing:border-box;min-height:132px}
+.cargo-grid > div {position:relative;min-height:112px;overflow:hidden;background:#142832;color:#7896a6;min-width:0}
+.cargo-grid .found {color:#e0f1f3;background:linear-gradient(145deg,#2a424e,#172731);border-bottom:3px solid #85bea6;box-sizing:border-box;min-height:126px;padding:12px 8px 10px;gap:8px}
+.cargo-grid .found .cargo-caption {display:flex;align-items:baseline;justify-content:center;gap:4px;max-width:100%;white-space:nowrap;overflow:hidden;font-size:13px;line-height:1.25}
+.cargo-grid .found .cargo-caption b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+.cargo-grid .found .cargo-caption span {color:#ffda9f;font-weight:700;flex-shrink:0;white-space:nowrap}
 .cargo-grid .damagedTutorialAk47,.cargo-grid .workbenchBlueprint {background:linear-gradient(145deg,#33495f,#1a314c);border-color:#7fb3e4}
-.cargo-grid .found span {color:#ffda9f}
 .cargo-grid .scanning {color:#b0ead3}
 .cargo-grid .scanning:after {content:'';position:absolute;inset:0;background:linear-gradient(transparent,#80e8c93a 47%,#b4ffdf 50%,transparent 52%);animation:sonar .5s linear infinite}
 @keyframes sonar {from {transform:translateY(-50%)} to {transform:translateY(50%)}}
@@ -4269,3 +4266,70 @@ body > h1 {
 .modal > [data-k="battle-settlement"] {max-height:85dvh;overflow:auto}
 .bench-inventory {grid-template-columns:repeat(auto-fit,minmax(114px,1fr))}
 @media(prefers-reduced-motion:reduce){.cargo-grid .scanning:after{animation:none;background:none}}
+
+.v17-nav-task {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  min-width: 0;
+  padding: 0 8px;
+}
+.task-claim-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0;
+  white-space: nowrap;
+  color: #16140f;
+  background: #f0b84b;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+.task-panel {
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+}
+.task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #3a4c57;
+  background: rgba(16, 26, 33, 0.92);
+}
+.task-row.claimable {
+  border-color: #e2b14a;
+  box-shadow: 0 0 0 1px rgba(226, 177, 74, 0.25);
+}
+.task-row.done {
+  opacity: 0.78;
+}
+.task-row-info {
+  flex: 1;
+  min-width: 0;
+}
+.task-row-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.task-reward {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f4d27d;
+}
+@media(max-width:540px) {
+  .cargo .cargo-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media(max-width:380px) {
+  .cargo .cargo-grid { grid-template-columns: 1fr; }
+}

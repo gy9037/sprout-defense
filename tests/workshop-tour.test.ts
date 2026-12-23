@@ -1,6 +1,7 @@
 import { MAP_TILE_IDS } from '../src/core/config.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { claimFirstAmmoTask } from '../src/core/actions.ts';
 import { newGame } from '../src/core/state.ts';
 import { serialize, deserialize } from '../src/core/save.ts';
 import { advance } from '../src/core/sim.ts';
@@ -52,14 +53,20 @@ test('首批到账、关页读档、返航均不替玩家点击引导确认', ()
   const ui = {tab: 'workshop', room: 'deck', selected: null, tile: '', dispatch: null};
   const first = guideCue(s, ui);
   advance(s, 15000);
-  assert.equal(s.flags.firstAmmoTaskPaid, true);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(s.flags.firstAmmoTaskPaid, false);
+  assert.equal(s.money, 0);
   assert.deepEqual(guideCue(deserialize(serialize(s)), ui), first);
   ui.room = 'line';
   assert.equal(guideCue(s, ui)?.target, '[data-ws-cell="2,1"]');
   markTipSeen(s, 'tour_inspected');
+  assert.equal(guideCue(deserialize(serialize(s)), ui)?.target, '[data-act="open-tasks"]');
+  assert.equal(claimFirstAmmoTask(s).ok, true);
+  assert.equal(s.flags.firstAmmoTaskPaid, true);
+  assert.equal(s.money, 40);
   assert.equal(guideCue(deserialize(serialize(s)), ui)?.action, 'first');
   markTipSeen(s, 'step1_first_batch');
-  assert.equal(guideCue(s, ui)?.target, '[data-ws-act="enable-all-auto"]');
+  assert.equal(guideCue(s, ui)?.target, '[data-ws-cell="2,1"]');
   markTipSeen(s, 'tour_dispatched');
   s.world.tutorialWreckClaimed = true;
   assert.equal(guideCue(deserialize(serialize(s)), ui)?.action, 'return');
@@ -87,7 +94,7 @@ test('提前开启直售后，引导玩家手动留弹，库存足够才回到�
   assert.equal(guideCue(s, ui)?.title, '等手枪弹入库');
   for (let i = 0; i < 100 && s.ammo.pistol1 < 12; i++) advance(s, 100);
   assert.equal(s.ammo.pistol1, 12);
-  assert.equal(guideCue(s, ui)?.target, '[data-ws-act="enable-all-auto"]');
+  assert.equal(guideCue(s, ui)?.target, '[data-press-auto-sell="2,1"]');
   setPressAutomation(s, '2,1', { autoSellAmmo: true });
   assert.equal(guideCue(s, ui)?.target, '[data-tab="region"]');
 });
@@ -111,6 +118,7 @@ test('首批手动售空或手枪配套调到两夹，缺原料时先引导单�
     const s = newGame(0);
     s.workshop.active = true;
     advance(s, 15000);
+    assert.equal(claimFirstAmmoTask(s).ok, true);
     markTipSeen(s, 'step1_first_batch');
     s.ammo.pistol1 = rounds - 12;
     s.loadoutPresets.find(p => p.id === 'preset-pistol')!.ammo = rounds;
@@ -120,7 +128,7 @@ test('首批手动售空或手枪配套调到两夹，缺原料时先引导单�
     assert.equal(s.workshop.layout['2,1']!.autoSellAmmo, false);
     advance(s, 15000);
     assert.ok(s.ammo.pistol1 >= rounds);
-    assert.equal(guideCue(s, ui)?.target, '[data-ws-act="enable-all-auto"]');
+    assert.equal(guideCue(s, ui)?.target, '[data-press-auto-sell="2,1"]');
   }
 });
 
@@ -154,8 +162,13 @@ test('空舱逐格手铺，中途读档和撤销后都能接续，接通前没�
   assert.ok(rotateWorkshopCell(s,'0,2',3).ok);
   advance(s,12000);
   assert.equal(s.ammo.pistol1,12);
-  assert.equal(s.money,40);
+  assert.equal(s.money,0);
+  assert.equal(s.flags.firstAmmoTaskCompleted,true);
+  assert.equal(s.flags.firstAmmoTaskPaid,false);
   markTipSeen(s,'tour_inspected');
+  assert.equal(guideCue(deserialize(serialize(s)),ui)?.target,'[data-act="open-tasks"]');
+  assert.equal(claimFirstAmmoTask(s).ok,true);
+  assert.equal(s.money,40);
   assert.equal(guideCue(deserialize(serialize(s)),ui)?.target,'[data-act="guide-first"]');
 });
 

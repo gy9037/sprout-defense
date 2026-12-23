@@ -134,8 +134,10 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     if (!first) return { target: '[data-k="ws-board"]', phase: phase1, title: '先放置加工台', body: '在装料台和收货箱之间放置加工台，用传送带连接它们。' };
     const press = `[data-ws-cell="${first[0]}"]`;
     if (!isTipSeen(s, 'tour_inspected')) return { target: press, phase: phase1, title: '点击加工台', body: '装料台把原料送到这里，加工台把它压成子弹。点开看看每批能做多少发。' };
+    if (s.flags.firstAmmoTaskCompleted && !s.flags.firstAmmoTaskPaid) return { target: '[data-act="open-tasks"]', phase: phase1, title: `首批完工 · 手动领取 +${ECONOMY.firstAmmoTaskReward} 金`,
+      body: `首次做出一批子弹。点上方「任务」按钮手动领取一次性启动资金（跳过引导、刷新或离线返回后仍可随时领取）。`, action: 'first', ready: true };
     if (s.flags.firstAmmoTaskPaid) return { target: '[data-act="guide-first"]', phase: phase1, title: `首批完工 · 奖励 +${ECONOMY.firstAmmoTaskReward} 金`,
-      body: `首次做出一批子弹，方舟发放一次性任务奖励。点击顶部「金币」查看余额和来源。之后可靠卖弹挣钱。`, action: 'first', ready: true };
+      body: `启动资金已入账。点击顶部「金币」查看余额和来源。之后可靠卖弹挣钱。`, action: 'first', ready: true };
     return { target: ui.selected && s.workshop.layout[ui.selected]?.type === 'press' ? '[data-k="ws-cell-popover"]' : press,
       phase: phase1, title: '观察首批加工', body: `每批用 ${RECIPES.pistol1.materialsPerBatch} 份原料，做出 ${RECIPES.pistol1.roundsPerBatch} 发手枪弹。第一批完工还会发放一次性任务奖励。`, action: 'first', ready: false };
   }
@@ -160,7 +162,27 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     return { target, phase: phase2, title: '等手枪弹入库', body: need + '备足后再开自动卖弹，库存不会被卖掉。' };
   }
   if (!presses.some(([, c]) => c.autoBuyMaterials && c.autoSellAmmo) && !isTipSeen(s, 'step2_cashflow_recruit') && (s.flags.mainlineStepReached ?? 0) < 3) {
-    return toRoom('line', phase2) ?? { target: '[data-ws-act="enable-all-auto"]', phase: phase2, title: '开启自动买卖', body: '原料用完会花金币补货。新做的弹药直接卖钱，已入库的留给小队。' };
+    const route = toRoom('line', phase2);
+    if (route) return route;
+    const targetEntry = presses.find(([, c]) => c.autoBuyMaterials && !c.autoSellAmmo) ?? presses[0];
+    if (targetEntry) {
+      const [pid, pcell] = targetEntry;
+      const pTarget = `[data-ws-cell="${pid}"]`;
+      if (!pcell.autoBuyMaterials) {
+        return ui.selected === pid
+          ? { target: `[data-press-auto-buy="${pid}"]`, phase: phase2, title: '勾选「缺料自动买料」',
+              body: `缺料时每份花 ${ECONOMY.materialPrice} 金自动补货，仅作用于当前机台（另一台不受影响）。随时点回本台取消勾选即可关闭。` }
+          : { target: pTarget, phase: phase2, title: '点选一台加工台',
+              body: '先点选一台加工台，再在弹窗里逐项勾选自动买料与自动卖弹（不会影响另一条产线）。' };
+      }
+      if (!pcell.autoSellAmmo) {
+        return ui.selected === pid
+          ? { target: `[data-press-auto-sell="${pid}"]`, phase: phase2, title: '勾选「自动卖弹」',
+              body: '仅直售本台新产批次换金，仓库既有弹药会被保留；不影响其他机台，随时可点回本台取消勾选关闭。' }
+          : { target: pTarget, phase: phase2, title: '点回该加工台开启卖弹',
+              body: '点开刚才配置好的加工台，勾选「自动卖弹（仅直售本台新产）」。已入库的弹药会继续保留。' };
+      }
+    }
   }
   if (!s.workers) return { target: '[data-act="recruit"]', phase: phase2, title: '招募一名船员', body: `招募花 ${ECONOMY.recruitFee} 金，每分钟还要付 ${ECONOMY.wagePerWorkerPerMinute} 金工资。先让他待命，准备出海。` };
   if (!s.pistols) return { target: '[data-tab="market"]', phase:phase3, title:'补充手枪', body:'去黑市买一把手枪，再到区域图出发。' };
