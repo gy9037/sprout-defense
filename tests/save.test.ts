@@ -36,13 +36,19 @@ test('刷新与重复登录不重复结算；任务金与在制批次跨存档�
 
   const a = loadAndSync(kv, 40_000)!;
   assert.equal(a.state.ammo.pistol1, 12);
+  assert.equal(a.state.money, 0);
+  assert.equal(a.state.flags.firstAmmoTaskCompleted, true);
+  assert.equal(a.state.flags.firstAmmoTaskPaid, false);
+  assert.equal(act.claimFirstAmmoTask(a.state).ok, true);
   assert.equal(a.state.money, 40);
   assert.equal(a.state.materials, 0);
+  save(kv, a.state);
 
   const b = loadAndSync(kv, 40_000)!;
   assert.equal(b.report.elapsedMs, 0, '同一时刻再次刷新不新增账单');
   assert.equal(b.state.money, 40);
   assert.equal(b.state.ammo.pistol1, 12);
+  assert.equal(act.claimFirstAmmoTask(b.state).ok, false);
 });
 
 test('离线 9 小时只结 8 小时工资，再刷新不扣第二次', () => {

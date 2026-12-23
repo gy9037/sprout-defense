@@ -1151,6 +1151,8 @@ function tryConsumeMaterialsForRecipe(
   recipe: RecipeId,
   report: Report,
   allowAutoBuy: boolean,
+  pressId?: string,
+  onAutoBuy?: (cost: number, mats: number, pressId: string) => void,
 ): boolean {
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
@@ -1163,6 +1165,7 @@ function tryConsumeMaterialsForRecipe(
       report.autoBoughtMaterials += missing;
       report.autoSpentMoney += cost;
       report.materialsGained += missing;
+      if (onAutoBuy) onAutoBuy(cost, missing, pressId ?? '');
     }
   }
   if (s.materials < need) return false;
@@ -1178,6 +1181,7 @@ function tryStartLoaderBatch(
   cell: WorkshopCell,
   snap: WorkshopStaffSnapshot,
   report: Report,
+  onAutoBuy?: (cost: number, mats: number, pressId: string) => void,
 ): boolean {
   if (cell.inProgress || cell.pendingDeliveryRecipe) return false;
   const runningPressSet = new Set(snap.runningPressIds);
@@ -1207,7 +1211,7 @@ function tryStartLoaderBatch(
     const pc = s.workshop.layout[pid]!;
     const rec: RecipeId = pc.recipe ?? 'pistol1';
     const allowAutoBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
-    if (!tryConsumeMaterialsForRecipe(s, rec, report, allowAutoBuy)) continue;
+    if (!tryConsumeMaterialsForRecipe(s, rec, report, allowAutoBuy, pid, onAutoBuy)) continue;
     cell.inProgress = true;
     cell.progressMs = 0;
     cell.inProgressRecipe = rec;
@@ -1330,6 +1334,7 @@ export function settleWorkshopGrid(
   s: GameState,
   report: Report,
   precomputedSnap?: WorkshopStaffSnapshot,
+  onAutoBuy?: (cost: number, mats: number, pressId: string) => void,
 ): void {
   if (!s.workshop.active) return;
   if (!precomputedSnap) syncWorkshopStaffToBaseLine(s);
@@ -1349,7 +1354,7 @@ export function settleWorkshopGrid(
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
     if (!cell || cell.inProgress || cell.pendingDeliveryRecipe) continue;
-    tryStartLoaderBatch(s, lid, cell, snap, report);
+    tryStartLoaderBatch(s, lid, cell, snap, report, onAutoBuy);
   }
 }
 
@@ -1417,12 +1422,9 @@ export function stepWorkshopGrid(
         clockMs: atClockMs,
         atClockMs,
       });
-      if (!s.flags.firstAmmoTaskPaid) {
-        s.flags.firstAmmoTaskPaid = true;
-        s.money += ECONOMY.firstAmmoTaskReward;
-        report.income += ECONOMY.firstAmmoTaskReward;
-        report.taskRewardIncome += ECONOMY.firstAmmoTaskReward;
-        report.events.push(`首批弹药完成，获得启动任务金 +${ECONOMY.firstAmmoTaskReward} 金`);
+      if (!s.flags.firstAmmoTaskPaid && !s.flags.firstAmmoTaskCompleted) {
+        s.flags.firstAmmoTaskCompleted = true;
+        report.events.push(`首批弹药完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`);
       }
       const pressAutoSell =
         cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
@@ -1490,6 +1492,8 @@ export interface WorkshopForecast {
   understaffedPressCount: number;
   effectiveBatchesPerMin: number;
   balanceStatus: BalanceStatus;
+  /** 资金受限/低现金态下对下一笔自动买料的显式预测字段（其余状态为 null） */
+  nextAutoBuy?: NextAutoBuyPrediction | null;
 }
 
 interface BlockedLoaderInfo {
@@ -2061,8 +2065,11 @@ function runWorkshopSteadyProbe(
     totalBatchesPerMin += bpm;
   }
 
-  // 检测预热与采样结束后仍被在途物料挂起堵死的装料台及其受阻加工台坐标
+  // 检测预热与采样结束后仍被在途物料挂起堵死的装料台及其受阻加工台坐标。
+  // 严格区分当前真实缺人堵死与未来欠薪遣散引发的挂起：若受阻加工台在当前 snap 仍在岗运转，
+  // 且仅因模拟未来发薪遣散才停工，则不得将其误报为当前「缺人堵死、零产出」。
   const runningPressSet = new Set(curSnap.runningPressIds);
+  const currentRunningPressSet = new Set(snap.runningPressIds);
   const blockedLoaders: BlockedLoaderInfo[] = [];
   for (const lid of curSnap.runningLoaderIds) {
     const lc = sim.workshop.layout[lid];
@@ -2073,6 +2080,10 @@ function runWorkshopSteadyProbe(
       const pc = s.workshop.layout[pid];
       return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === rec && !runningPressSet.has(pid);
     });
+    const hasCurrentUnstaffedTarget = blockedPressIds.some((pid) => !currentRunningPressSet.has(pid));
+    if (mainDismissedWorkers > 0 && blockedPressIds.length > 0 && !hasCurrentUnstaffedTarget) {
+      continue;
+    }
     blockedLoaders.push({
       loaderId: lid,
       recipe: rec,
@@ -2118,6 +2129,419 @@ function runWorkshopSteadyProbe(
     firstResumeByFreeSupply,
     firstPaidBuyMs,
     blockedLoaders,
+  };
+}
+
+/** 预测当前状态下“下一笔自动买料”的真实结果（严格遵循实际装料顺序、在制占用、库存缺口与扣薪时点） */
+export interface NextAutoBuyPrediction {
+  affordable: boolean;
+  /** 下一笔单笔补料成本（同刻多笔时取首笔单笔；0 表示当前库存足以直接开下一批） */
+  cost: number | null;
+  materialsNeeded: number;
+  atMs: number | null;
+  crossedPayday: boolean;
+  pressId: string | null;
+  /** 当前余额不足以直接支付，需等待未来自动售弹回款后才买得起 */
+  awaitingSaleProceeds: boolean;
+  /** 若跨发薪点：距离扣薪秒数 */
+  paydayCountdownSec: number | null;
+  /** 若跨发薪点：本次应扣工资总额 */
+  paydayDue: number | null;
+  /** 若跨发薪点：扣薪后的账户余额（夹紧至 >= 0） */
+  postPaydayMoney: number | null;
+  /** 同一时刻依次发生的单笔自动买料成本列表（例如 [4, 6]） */
+  sameTickCosts: number[];
+  /** 同一时刻所有自动买料成本合计（例如 10；禁止把合计当作单笔） */
+  sameTickTotal: number;
+  /** 按装料优先级排在首位的候选台所需补料成本 */
+  priorityCost: number | null;
+  /** 除优先台外，可顺延复产的最低补料成本（仅在严格低于 priorityCost 时记录） */
+  fallbackMinCost: number | null;
+  /** 顺延最低成本对应的加工台 ID */
+  fallbackPressId: string | null;
+  /** 下一批仅使用仓库现有库存，无需采购 */
+  usesStockOnly: boolean;
+  /** 显式事件顺序状态：区分薪后恰够、须等回款、无回款不足等 */
+  eventOrderStatus:
+    | 'post_payday_affordable'
+    | 'awaiting_sale_proceeds'
+    | 'insufficient_no_proceeds'
+    | 'stock_only'
+    | 'affordable'
+    | 'insufficient';
+}
+
+interface UnaffordablePeekResult {
+  cost: number;
+  materialsNeeded: number;
+  pressId: string;
+  priorityCost: number;
+  fallbackMinCost: number | null;
+  fallbackPressId: string | null;
+}
+
+function peekNextUnaffordableAutoBuy(
+  sim: GameState,
+  snap: WorkshopStaffSnapshot,
+): UnaffordablePeekResult | null {
+  const runningPressSet = new Set(snap.runningPressIds);
+  const candidates: Array<{ cost: number; materialsNeeded: number; pressId: string }> = [];
+  for (const lid of snap.runningLoaderIds) {
+    const lCell = sim.workshop.layout[lid];
+    if (!lCell || lCell.inProgress || lCell.pendingDeliveryRecipe) continue;
+    const reachable = (snap.diagnosis.loaderToPresses[lid] ?? []).filter((pid) => {
+      if (!runningPressSet.has(pid)) return false;
+      const pc = sim.workshop.layout[pid];
+      if (!pc || pc.type !== 'press') return false;
+      const rec: RecipeId = pc.recipe ?? 'pistol1';
+      if (!sim.learned[rec]) return false;
+      return effectivePressReservedLoad(sim, pid, snap) < PRESS_BUFFER_CAP;
+    });
+    if (reachable.length === 0) continue;
+    reachable.sort((a, b) => {
+      const pa = sim.workshop.layout[a]!;
+      const pb = sim.workshop.layout[b]!;
+      const loadA = effectivePressReservedLoad(sim, a, snap);
+      const loadB = effectivePressReservedLoad(sim, b, snap);
+      const idleA = !pa.inProgress && loadA === 0 ? 0 : 1;
+      const idleB = !pb.inProgress && loadB === 0 ? 0 : 1;
+      if (idleA !== idleB) return idleA - idleB;
+      if (loadA !== loadB) return loadA - loadB;
+      return a.localeCompare(b);
+    });
+    for (const pid of reachable) {
+      const pc = sim.workshop.layout[pid]!;
+      const allowAutoBuy =
+        pc.autoBuyMaterials !== undefined
+          ? Boolean(pc.autoBuyMaterials)
+          : Boolean(sim.workshop.autoBuyMaterials);
+      if (!allowAutoBuy) continue;
+      const rec: RecipeId = pc.recipe ?? 'pistol1';
+      const need = RECIPES[rec].materialsPerBatch;
+      const missing = Math.max(0, need - sim.materials);
+      candidates.push({
+        cost: missing * ECONOMY.materialPrice,
+        materialsNeeded: missing,
+        pressId: pid,
+      });
+    }
+  }
+  if (candidates.length === 0) return null;
+  const priority = candidates[0]!;
+  let fallback: { cost: number; materialsNeeded: number; pressId: string } | null = null;
+  for (let i = 1; i < candidates.length; i++) {
+    const c = candidates[i]!;
+    if (c.cost < priority.cost && (!fallback || c.cost < fallback.cost)) {
+      fallback = c;
+    }
+  }
+  return {
+    cost: priority.cost,
+    materialsNeeded: priority.materialsNeeded,
+    pressId: priority.pressId,
+    priorityCost: priority.cost,
+    fallbackMinCost: fallback ? fallback.cost : null,
+    fallbackPressId: fallback ? fallback.pressId : null,
+  };
+}
+
+function predictNextAutoBuy(
+  s: GameState,
+  snap: WorkshopStaffSnapshot,
+  nowRealMs: number | undefined,
+  wagesPerMin: number,
+  rpSchedules: Array<{ nextYieldMs: number; mat: number; gold: number }>,
+): NextAutoBuyPrediction {
+  const startClockMs = s.clockMs;
+  const startMoney = Math.max(0, s.money);
+  const sim: GameState = {
+    ...s,
+    clockMs: startClockMs,
+    lastRealMs: nowRealMs ?? s.lastRealMs,
+    money: startMoney,
+    materials: Math.max(0, s.materials),
+    workers: s.workers,
+    contractProgressMs: s.contractProgressMs,
+    ammo: { ...s.ammo },
+    proficiency: { ...s.proficiency },
+    learned: { ...s.learned },
+    dailySales: s.dailySales
+      ? { ...s.dailySales, batchesSold: { ...s.dailySales.batchesSold } }
+      : s.dailySales,
+    flags: { ...s.flags, firstAmmoTaskPaid: true },
+    lines: s.lines.map((l) => ({ ...l })),
+    workshop: {
+      ...s.workshop,
+      active: true,
+      layout: cloneLayout(s.workshop.layout),
+      history: [],
+    },
+    recentCashLedger: [],
+  };
+
+  const MAX_LOOKAHEAD_MS = 2 * MINUTE_MS;
+  const wages = Math.max(0, wagesPerMin);
+  const simContract = sim.captain.kind === 'contract';
+  const activeRpSchedules =
+    rpSchedules.length > 0 ? rpSchedules.map((r) => ({ ...r })) : null;
+  const hasMinuteTick = wages > 0;
+  let nextMinAt = hasMinuteTick ? (Math.floor(sim.clockMs / MINUTE_MS) + 1) * MINUTE_MS : Infinity;
+  let curSnap = snap;
+  let crossedPayday = false;
+  let paydayCountdownSec: number | null = null;
+  let paydayDue: number | null = null;
+  let postPaydayMoney: number | null = null;
+  let saleProceedsReceived = 0;
+  let saleProceedsBeforePayday = 0;
+  let bestShortfall: {
+    cost: number;
+    materialsNeeded: number;
+    pressId: string;
+    atMs: number;
+    crossedPayday: boolean;
+    paydayCountdownSec: number | null;
+    paydayDue: number | null;
+    postPaydayMoney: number | null;
+    priorityCost: number;
+    fallbackMinCost: number | null;
+    fallbackPressId: string | null;
+  } | null = null;
+  let result: NextAutoBuyPrediction | null = null;
+
+  const inspectAfterSettle = (
+    rep: Report,
+    tickPurchases: Array<{ cost: number; mats: number; pressId: string }>,
+  ) => {
+    if (result) return;
+    if (rep.autoSpentMoney > 0) {
+      const sameTickCosts =
+        tickPurchases.length > 0 ? tickPurchases.map((p) => p.cost) : [rep.autoSpentMoney];
+      const sameTickTotal = sameTickCosts.reduce((a, b) => a + b, 0);
+      const firstCost = sameTickCosts[0] ?? rep.autoSpentMoney;
+      const firstMats = tickPurchases[0]?.mats ?? rep.autoBoughtMaterials;
+      const firstPressId = tickPurchases[0]?.pressId || null;
+      const saleProceedsAfterPayday = Math.max(0, saleProceedsReceived - saleProceedsBeforePayday);
+      const effectiveBeforeSale =
+        crossedPayday && postPaydayMoney !== null
+          ? postPaydayMoney
+          : startMoney;
+      // 发薪前/同刻已先到账并计入 postPaydayMoney 的售弹回款不再视为“须等回款”；
+      // 仅当发薪后仍不足、需依赖发薪后到账的售弹回款时，才标为 awaiting_sale_proceeds。
+      const awaitingSaleProceeds = crossedPayday
+        ? saleProceedsAfterPayday > 0 && effectiveBeforeSale < firstCost
+        : saleProceedsReceived > 0 && effectiveBeforeSale < firstCost;
+      const eventOrderStatus = awaitingSaleProceeds
+        ? 'awaiting_sale_proceeds'
+        : crossedPayday
+          ? 'post_payday_affordable'
+          : 'affordable';
+      result = {
+        affordable: !awaitingSaleProceeds,
+        cost: firstCost,
+        materialsNeeded: firstMats,
+        atMs: sim.clockMs - startClockMs,
+        crossedPayday,
+        pressId: firstPressId,
+        awaitingSaleProceeds,
+        paydayCountdownSec,
+        paydayDue,
+        postPaydayMoney,
+        sameTickCosts,
+        sameTickTotal,
+        priorityCost: firstCost,
+        fallbackMinCost: null,
+        fallbackPressId: null,
+        usesStockOnly: false,
+        eventOrderStatus,
+      };
+      return;
+    }
+    if (rep.materialsUsed > 0) {
+      result = {
+        affordable: true,
+        cost: 0,
+        materialsNeeded: 0,
+        atMs: sim.clockMs - startClockMs,
+        crossedPayday,
+        pressId: null,
+        awaitingSaleProceeds: false,
+        paydayCountdownSec,
+        paydayDue,
+        postPaydayMoney,
+        sameTickCosts: [],
+        sameTickTotal: 0,
+        priorityCost: 0,
+        fallbackMinCost: null,
+        fallbackPressId: null,
+        usesStockOnly: true,
+        eventOrderStatus: 'stock_only',
+      };
+      return;
+    }
+    const peek = peekNextUnaffordableAutoBuy(sim, curSnap);
+    if (peek && !bestShortfall) {
+      bestShortfall = {
+        cost: peek.cost,
+        materialsNeeded: peek.materialsNeeded,
+        pressId: peek.pressId,
+        atMs: sim.clockMs - startClockMs,
+        crossedPayday,
+        paydayCountdownSec,
+        paydayDue,
+        postPaydayMoney,
+        priorityCost: peek.priorityCost,
+        fallbackMinCost: peek.fallbackMinCost,
+        fallbackPressId: peek.fallbackPressId,
+      };
+    }
+  };
+
+  withSuppressedWorkshopFlowEvents(() => {
+    const rep0 = emptyReport();
+    const tickPurchases0: Array<{ cost: number; mats: number; pressId: string }> = [];
+    settleWorkshopGrid(sim, rep0, curSnap, (cost, mats, pressId) => {
+      tickPurchases0.push({ cost, mats, pressId });
+    });
+    inspectAfterSettle(rep0, tickPurchases0);
+
+    while (!result && sim.clockMs - startClockMs < MAX_LOOKAHEAD_MS) {
+      const rem = MAX_LOOKAHEAD_MS - (sim.clockMs - startClockMs);
+      let dt = Math.min(rem, nextWorkshopEventMs(sim, curSnap));
+      if (hasMinuteTick) {
+        dt = Math.min(dt, Math.max(1, nextMinAt - sim.clockMs));
+      }
+      if (activeRpSchedules) {
+        for (const rps of activeRpSchedules) {
+          dt = Math.min(dt, Math.max(1, rps.nextYieldMs - sim.clockMs));
+        }
+      }
+      if (simContract) {
+        dt = Math.min(dt, Math.max(1, ECONOMY.contractMs - sim.contractProgressMs));
+      }
+      if (!Number.isFinite(dt) || dt <= 0) break;
+
+      const rep = emptyReport();
+      stepWorkshopGrid(sim, dt, rep, curSnap);
+      if (rep.autoSoldIncome > 0) {
+        saleProceedsReceived += rep.autoSoldIncome;
+        if (!crossedPayday) {
+          saleProceedsBeforePayday += rep.autoSoldIncome;
+        }
+      }
+      if (simContract) {
+        sim.contractProgressMs += dt;
+        while (sim.contractProgressMs >= ECONOMY.contractMs) {
+          sim.contractProgressMs -= ECONOMY.contractMs;
+          sim.money += ECONOMY.contractPay;
+        }
+      }
+      sim.proficiency.pistol1 = s.proficiency.pistol1;
+      sim.proficiency.rifle1 = s.proficiency.rifle1;
+      if (sim.dailySales && s.dailySales) {
+        sim.dailySales.batchesSold.pistol1 = s.dailySales.batchesSold.pistol1;
+        sim.dailySales.batchesSold.rifle1 = s.dailySales.batchesSold.rifle1;
+      }
+      sim.clockMs += dt;
+      if (activeRpSchedules) {
+        for (const rps of activeRpSchedules) {
+          while (sim.clockMs >= rps.nextYieldMs) {
+            if (rps.mat > 0) sim.materials += rps.mat;
+            if (rps.gold > 0) sim.money += rps.gold;
+            rps.nextYieldMs += MINUTE_MS;
+          }
+        }
+      }
+      const tickPurchases: Array<{ cost: number; mats: number; pressId: string }> = [];
+      settleWorkshopGrid(sim, rep, curSnap, (cost, mats, pressId) => {
+        tickPurchases.push({ cost, mats, pressId });
+      });
+      inspectAfterSettle(rep, tickPurchases);
+      if (result) break;
+
+      if (hasMinuteTick && sim.clockMs >= nextMinAt) {
+        const due = sim.workers * ECONOMY.wagePerWorkerPerMinute;
+        if (!crossedPayday) {
+          crossedPayday = true;
+          paydayDue = due;
+          postPaydayMoney = Math.max(0, sim.money - due);
+          paydayCountdownSec = Math.max(1, Math.ceil((nextMinAt - startClockMs) / 1000));
+        }
+        if (sim.money >= due) {
+          sim.money -= due;
+        } else {
+          const shortfall = due - sim.money;
+          sim.money = 0;
+          const cut = Math.min(sim.workers, shortfall);
+          if (cut > 0) {
+            sim.workers -= cut;
+            curSnap = getWorkshopStaffSnapshot(sim);
+          }
+        }
+        nextMinAt += MINUTE_MS;
+        const repPost = emptyReport();
+        const tickPurchasesPost: Array<{ cost: number; mats: number; pressId: string }> = [];
+        settleWorkshopGrid(sim, repPost, curSnap, (cost, mats, pressId) => {
+          tickPurchasesPost.push({ cost, mats, pressId });
+        });
+        inspectAfterSettle(repPost, tickPurchasesPost);
+        if (result) break;
+      }
+    }
+  });
+
+  if (result) return result;
+  if (bestShortfall) {
+    const sf = bestShortfall as {
+      cost: number;
+      materialsNeeded: number;
+      pressId: string;
+      atMs: number;
+      crossedPayday: boolean;
+      paydayCountdownSec: number | null;
+      paydayDue: number | null;
+      postPaydayMoney: number | null;
+      priorityCost: number;
+      fallbackMinCost: number | null;
+      fallbackPressId: string | null;
+    };
+    return {
+      affordable: false,
+      cost: sf.cost,
+      materialsNeeded: sf.materialsNeeded,
+      atMs: sf.atMs,
+      crossedPayday: sf.crossedPayday,
+      pressId: sf.pressId,
+      awaitingSaleProceeds: false,
+      paydayCountdownSec: sf.paydayCountdownSec,
+      paydayDue: sf.paydayDue,
+      postPaydayMoney: sf.postPaydayMoney,
+      sameTickCosts: [],
+      sameTickTotal: 0,
+      priorityCost: sf.priorityCost,
+      fallbackMinCost: sf.fallbackMinCost,
+      fallbackPressId: sf.fallbackPressId,
+      usesStockOnly: false,
+      eventOrderStatus: 'insufficient_no_proceeds',
+    };
+  }
+  return {
+    affordable: false,
+    cost: null,
+    materialsNeeded: 0,
+    atMs: null,
+    crossedPayday,
+    pressId: null,
+    awaitingSaleProceeds: false,
+    paydayCountdownSec,
+    paydayDue,
+    postPaydayMoney,
+    sameTickCosts: [],
+    sameTickTotal: 0,
+    priorityCost: null,
+    fallbackMinCost: null,
+    fallbackPressId: null,
+    usesStockOnly: false,
+    eventOrderStatus: saleProceedsReceived === 0 ? 'insufficient_no_proceeds' : 'insufficient',
   };
 }
 
@@ -2605,6 +3029,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
   let stockRunwayMins: number | null = null;
   let stockRunwaySecs: number | null = null;
   let stockDepletedRemainder: number | null = null;
+  let nextAutoBuy: NextAutoBuyPrediction | null = null;
 
   // 3. 堵料死锁、资金不足（含发薪前断流/遣散续产/代加工回款）、有限库存（纯库存期与耗尽后长期分离）与缺料状态判定
   if (sustainableBatches <= 0) {
@@ -2633,11 +3058,83 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         });
         causedByPaydayPhase = phase0Probe.totalBatchesPerMin > 0 && phase0Probe.lastMinBatches > 0;
       }
-      if (causedByPaydayPhase) {
+      const nextBuy = predictNextAutoBuy(s, snap, nowRealMs, wagesPerMin, rpSchedules);
+      nextAutoBuy = nextBuy;
+      const sameTickTxt =
+        nextBuy.sameTickCosts.length > 1
+          ? `同刻${nextBuy.sameTickCosts.map((c, i) => (i === 0 ? `先付 ${c} 金` : `再付 ${c} 金`)).join('，')}（合计 ${nextBuy.sameTickTotal} 金）`
+          : null;
+      const nextCostTxt = sameTickTxt
+        ? sameTickTxt
+        : nextBuy.cost !== null
+          ? nextBuy.cost > 0
+            ? `下一笔补料（${nextBuy.cost} 金）`
+            : '下一批原料（库存够用）'
+          : '下一笔补料';
+      const paydayDetailTxt =
+        nextBuy.crossedPayday &&
+        nextBuy.paydayDue !== null &&
+        nextBuy.paydayCountdownSec !== null &&
+        nextBuy.postPaydayMoney !== null
+          ? `（${nextBuy.paydayCountdownSec} 秒后扣薪 ${nextBuy.paydayDue} 金，当前 ${s.money} 金 → 薪后余 ${nextBuy.postPaydayMoney} 金）`
+          : '';
+      const fallbackSuffix =
+        !nextBuy.affordable &&
+        nextBuy.priorityCost !== null &&
+        nextBuy.fallbackMinCost !== null &&
+        nextBuy.fallbackMinCost < nextBuy.priorityCost
+          ? `（优先台需 ${nextBuy.priorityCost} 金，顺延最低 ${nextBuy.fallbackMinCost} 金可复产）`
+          : '';
+      if (nextBuy.usesStockOnly) {
+        supplyNote = hasActiveWip
+          ? '当前有在制批，下一批原料（库存够用），使用现有库存，无需采购'
+          : '下一批原料（库存够用），使用现有库存，无需采购';
+      } else if (
+        nextBuy.awaitingSaleProceeds &&
+        nextBuy.crossedPayday &&
+        nextBuy.paydayDue !== null &&
+        nextBuy.paydayCountdownSec !== null &&
+        nextBuy.postPaydayMoney !== null
+      ) {
+        const wipLead = hasActiveWip ? '当前有在制批，' : '';
+        const waitNeedTxt = sameTickTxt ?? `才可付 ${nextBuy.cost ?? 0} 金`;
+        supplyNote = `${wipLead}${nextBuy.paydayCountdownSec} 秒后扣薪 ${nextBuy.paydayDue} 金（扣薪前 ${s.money} 金 → 扣薪后余 ${nextBuy.postPaydayMoney} 金），扣薪后余额不足，须等售弹到账后${waitNeedTxt}`;
+      } else if (nextBuy.awaitingSaleProceeds) {
+        const waitNeedTxt = sameTickTxt ?? `需 ${nextBuy.cost ?? 0} 金`;
+        supplyNote = hasActiveWip
+          ? `当前有在制批，当前余额 ${s.money} 金暂不足直接支付，等待售弹回款后自动补料（${waitNeedTxt}）`
+          : `当前余额 ${s.money} 金暂不足直接支付，等待售弹回款后自动补料（${waitNeedTxt}）`;
+      } else if (nextBuy.affordable) {
+        const payLead = nextBuy.crossedPayday ? '扣薪后仍可支付' : '可支付';
+        if (causedByPaydayPhase) {
+          const remSec = Math.max(1, Math.ceil(wageRemMs / 1000));
+          supplyNote = hasActiveWip
+            ? `当前有在制批且余额${payLead}${nextCostTxt}${paydayDetailTxt}，但临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），后续周转不足以持续买料（稳态按停产仅计工资）`
+            : `当前余额${payLead}${nextCostTxt}${paydayDetailTxt}，但临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），后续周转不足以持续买料（稳态按停产仅计工资）`;
+        } else if (hasActiveWip) {
+          supplyNote = `当前有在制批且余额${payLead}${nextCostTxt}${paydayDetailTxt}，但后续周转不足以持续买料（稳态按停产仅计工资）`;
+        } else {
+          supplyNote = `当前余额${payLead}${nextCostTxt}${paydayDetailTxt}，但后续周转不足以持续买料（稳态按停产仅计工资）`;
+        }
+      } else if (
+        nextBuy.crossedPayday &&
+        nextBuy.cost !== null &&
+        nextBuy.paydayDue !== null &&
+        nextBuy.paydayCountdownSec !== null &&
+        nextBuy.postPaydayMoney !== null
+      ) {
+        const wipLead = hasActiveWip ? '当前有在制批，' : '';
+        supplyNote = `${wipLead}${nextBuy.paydayCountdownSec} 秒后扣薪 ${nextBuy.paydayDue} 金（当前 ${s.money} 金 → 薪后余 ${nextBuy.postPaydayMoney} 金），扣薪后余额不足以支付下一笔补料（需 ${nextBuy.cost} 金）${fallbackSuffix}，完批后将停开新批（稳态按停产仅计工资）`;
+      } else if (causedByPaydayPhase) {
         const remSec = Math.max(1, Math.ceil(wageRemMs / 1000));
         supplyNote = anyNonSellingAutoBuyPress
-          ? `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），发薪与非直售采购后余额不足以采购下一批直售料，无法维持生产（稳态按停产仅计工资）`
-          : `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），扣薪后余额不足以采购下一批原料，无法维持生产（稳态按停产仅计工资）`;
+          ? `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），发薪与非直售采购后余额不足以采购下一批直售料，无法维持生产${fallbackSuffix}（稳态按停产仅计工资）`
+          : `临近发薪（${remSec}s 后扣薪 ${wagesPerMin} 金），扣薪后余额不足以采购下一批原料，无法维持生产${fallbackSuffix}（稳态按停产仅计工资）`;
+      } else if (hasActiveWip && nextBuy.cost !== null) {
+        const reasonLead = nextBuy.crossedPayday ? '扣薪后余额不足以支付' : '但余额不足以支付';
+        supplyNote = `当前有在制批，${reasonLead}下一笔补料（需 ${nextBuy.cost} 金）${fallbackSuffix}，完批后将停开新批（稳态按停产仅计工资）`;
+      } else if (nextBuy.cost !== null && fallbackSuffix) {
+        supplyNote = `当前余额 ${s.money} 金不足以支付下一笔补料${fallbackSuffix}，停开新批（稳态按停产仅计工资）`;
       } else if (anyNonSellingAutoBuyPress && realProbe && realProbe.warmupSpentMoney > 0) {
         supplyNote = '当前金币按实际采购顺序将被非售卖台耗尽，无法形成持续现金回流（稳态按停产仅计工资）';
       } else if (realProbe && realProbe.warmupSpentMoney > 0) {
@@ -3034,6 +3531,7 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
     understaffedPressCount: snap.understaffedPressIds.length,
     effectiveBatchesPerMin: sustainableBatches,
     balanceStatus: bal.overallStatus,
+    nextAutoBuy,
   };
 }
 

@@ -33,8 +33,11 @@ test('A01 新档注册，队长一人完成首批', () => {
   assert.equal(s.ammo.pistol1, 12);
   assert.equal(s.materials, 0);
   assert.equal(s.proficiency.pistol1, 1);
+  assert.equal(s.money, 0);
+  assert.equal(r.income, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(act.claimFirstAmmoTask(s).ok, true);
   assert.equal(s.money, 40);
-  assert.equal(r.income, 40);
 
   // 再买料做一批：任务金不重发
   act.buyMaterials(s, 2);
