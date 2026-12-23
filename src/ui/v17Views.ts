@@ -655,8 +655,12 @@ export function v17ProductionView(
           : wf.supplyStatus === 'low_cash'
             ? (wf.nextAutoBuy?.usesStockOnly || wf.supplyNote?.includes('使用现有库存'))
               ? (wf.supplyNote?.includes('在制批') ? '在制·使用现有库存' : '使用现有库存')
-              : (wf.nextAutoBuy?.awaitingSaleProceeds || wf.supplyNote?.includes('等待售弹回款'))
-                ? '待售弹回款'
+              : (wf.nextAutoBuy?.awaitingSaleProceeds || wf.supplyNote?.includes('等待售弹回款') || wf.supplyNote?.includes('须等售弹到账'))
+                ? (wf.nextAutoBuy?.crossedPayday &&
+                    wf.nextAutoBuy.postPaydayMoney !== null &&
+                    wf.nextAutoBuy.cost !== null)
+                  ? `薪后余 ${wf.nextAutoBuy.postPaydayMoney} 金·须等售弹到账付 ${wf.nextAutoBuy.cost} 金`
+                  : '待售弹回款'
                 : (wf.nextAutoBuy?.priorityCost !== null &&
                     wf.nextAutoBuy?.fallbackMinCost !== null &&
                     wf.nextAutoBuy?.priorityCost !== undefined &&
@@ -664,7 +668,7 @@ export function v17ProductionView(
                     wf.nextAutoBuy.fallbackMinCost < wf.nextAutoBuy.priorityCost)
                   ? `优先 ${wf.nextAutoBuy.priorityCost} 金 / 顺延 ${wf.nextAutoBuy.fallbackMinCost} 金`
                   : (wf.nextAutoBuy?.sameTickCosts && wf.nextAutoBuy.sameTickCosts.length > 1)
-                    ? `同刻${wf.nextAutoBuy.sameTickCosts.map((c, i) => (i === 0 ? `先付 ${c}` : `再付 ${c}`)).join('，')}金（合计 ${wf.nextAutoBuy.sameTickTotal} 金）`
+                    ? `同刻${wf.nextAutoBuy.sameTickCosts.map((c, i) => (i === 0 ? `先付 ${c}` : `再付 ${c}`)).join('，')} 金（合计 ${wf.nextAutoBuy.sameTickTotal} 金）`
                     : wf.supplyNote?.includes('可支付')
                       ? wf.supplyNote.includes('在制批')
                         ? '在制·可续买（后续周转不足）'

@@ -2154,6 +2154,14 @@ export interface NextAutoBuyPrediction {
   fallbackPressId: string | null;
   /** 下一批仅使用仓库现有库存，无需采购 */
   usesStockOnly: boolean;
+  /** 显式事件顺序状态：区分薪后恰够、须等回款、无回款不足等 */
+  eventOrderStatus:
+    | 'post_payday_affordable'
+    | 'awaiting_sale_proceeds'
+    | 'insufficient_no_proceeds'
+    | 'stock_only'
+    | 'affordable'
+    | 'insufficient';
 }
 
 interface UnaffordablePeekResult {
@@ -2277,6 +2285,7 @@ function predictNextAutoBuy(
   let paydayDue: number | null = null;
   let postPaydayMoney: number | null = null;
   let saleProceedsReceived = 0;
+  let saleProceedsBeforePayday = 0;
   let bestShortfall: {
     cost: number;
     materialsNeeded: number;
@@ -2304,8 +2313,17 @@ function predictNextAutoBuy(
       const firstCost = sameTickCosts[0] ?? rep.autoSpentMoney;
       const firstMats = tickPurchases[0]?.mats ?? rep.autoBoughtMaterials;
       const firstPressId = tickPurchases[0]?.pressId || null;
+      const effectiveBeforeSale =
+        crossedPayday && postPaydayMoney !== null
+          ? Math.max(0, postPaydayMoney - saleProceedsBeforePayday)
+          : startMoney;
       const awaitingSaleProceeds =
-        saleProceedsReceived > 0 && startMoney < firstCost;
+        saleProceedsReceived > 0 && effectiveBeforeSale < firstCost;
+      const eventOrderStatus = awaitingSaleProceeds
+        ? 'awaiting_sale_proceeds'
+        : crossedPayday
+          ? 'post_payday_affordable'
+          : 'affordable';
       result = {
         affordable: !awaitingSaleProceeds,
         cost: firstCost,
@@ -2323,6 +2341,7 @@ function predictNextAutoBuy(
         fallbackMinCost: null,
         fallbackPressId: null,
         usesStockOnly: false,
+        eventOrderStatus,
       };
       return;
     }
@@ -2344,6 +2363,7 @@ function predictNextAutoBuy(
         fallbackMinCost: null,
         fallbackPressId: null,
         usesStockOnly: true,
+        eventOrderStatus: 'stock_only',
       };
       return;
     }
@@ -2393,6 +2413,9 @@ function predictNextAutoBuy(
       stepWorkshopGrid(sim, dt, rep, curSnap);
       if (rep.autoSoldIncome > 0) {
         saleProceedsReceived += rep.autoSoldIncome;
+        if (!crossedPayday) {
+          saleProceedsBeforePayday += rep.autoSoldIncome;
+        }
       }
       if (simContract) {
         sim.contractProgressMs += dt;
@@ -2487,6 +2510,7 @@ function predictNextAutoBuy(
       fallbackMinCost: sf.fallbackMinCost,
       fallbackPressId: sf.fallbackPressId,
       usesStockOnly: false,
+      eventOrderStatus: 'insufficient_no_proceeds',
     };
   }
   return {
@@ -2506,6 +2530,7 @@ function predictNextAutoBuy(
     fallbackMinCost: null,
     fallbackPressId: null,
     usesStockOnly: false,
+    eventOrderStatus: saleProceedsReceived === 0 ? 'insufficient_no_proceeds' : 'insufficient',
   };
 }
 
@@ -3053,6 +3078,16 @@ export function evaluateWorkshopForecast(s: GameState, nowRealMs?: number): Work
         supplyNote = hasActiveWip
           ? '当前有在制批，下一批原料（库存够用），使用现有库存，无需采购'
           : '下一批原料（库存够用），使用现有库存，无需采购';
+      } else if (
+        nextBuy.awaitingSaleProceeds &&
+        nextBuy.crossedPayday &&
+        nextBuy.paydayDue !== null &&
+        nextBuy.paydayCountdownSec !== null &&
+        nextBuy.postPaydayMoney !== null
+      ) {
+        const wipLead = hasActiveWip ? '当前有在制批，' : '';
+        const waitNeedTxt = sameTickTxt ?? `才可付 ${nextBuy.cost ?? 0} 金`;
+        supplyNote = `${wipLead}${nextBuy.paydayCountdownSec} 秒后扣薪 ${nextBuy.paydayDue} 金（扣薪前 ${s.money} 金 → 扣薪后余 ${nextBuy.postPaydayMoney} 金），扣薪后余额不足，须等售弹到账后${waitNeedTxt}`;
       } else if (nextBuy.awaitingSaleProceeds) {
         const waitNeedTxt = sameTickTxt ?? `需 ${nextBuy.cost ?? 0} 金`;
         supplyNote = hasActiveWip
