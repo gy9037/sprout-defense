@@ -3,6 +3,11 @@ import type { GameState } from './state.ts';
 import { gridCapForLevel } from './workshopGrid.ts';
 
 export type OnboardingTipId =
+  | 'tour_build'
+  | 'tour_started'
+  | 'tour_inspected'
+  | 'tour_wreck_selected'
+  | 'tour_dispatched'
   | 'step1_first_batch'
   | 'step2_cashflow_recruit'
   | 'step3_safe_wreck'
@@ -131,32 +136,37 @@ export function evaluateOnboarding(
     };
   }
 
-  // Step 1：进工坊 0~9 秒，默认产线自动生产首批弹药领 40 金
+  // Step 1：进工坊 0~9 秒，默认产线自动生产首批弹药；完工后仅产生可领任务，需手动领取 40 金
   if (!s.flags.firstAmmoTaskPaid) {
-    if (opts.activeTab === 'production') {
+    const claimable = Boolean(s.flags.firstAmmoTaskCompleted);
+    if (claimable) {
+      pulseTargets.add('nav-tasks');
+    } else if (opts.activeTab === 'production') {
       pulseTargets.add('ws-board-default');
     } else {
       pulseTargets.add('tab-production');
     }
     return {
-      activeTip: isTipSeen(s, 'step1_first_batch')
+      activeTip: isTipSeen(s, 'step1_first_batch') && !claimable
         ? null
         : {
             id: 'step1_first_batch',
             stepTag: '引导 1/4',
-            title: '默认流水线已自动投产',
-            body: '原料架 → 装料台 → 加工台已连通运转，9 秒产出首批一级手枪弹并自动发放 40 金启动资金。',
-            ctaLabel: opts.activeTab === 'production' ? undefined : '回工坊查看',
-            ctaAct: opts.activeTab === 'production' ? undefined : 'go-production',
+            title: claimable ? '首批弹药已完工，请手动领取 40 金' : '默认流水线已自动投产',
+            body: claimable
+              ? '首批手枪弹已完工入库。请点击上方「任务」按钮手动领取 +40 金启动资金（跳过引导、离线返回或刷新后仍可随时领取）。'
+              : '原料架 → 装料台 → 加工台已连通运转，9 秒产出首批一级手枪弹；完工后请在「任务」中手动领取 40 金。',
+            ctaLabel: claimable ? '打开任务领取' : opts.activeTab === 'production' ? undefined : '回工坊查看',
+            ctaAct: claimable ? 'open-tasks' : opts.activeTab === 'production' ? undefined : 'go-production',
           },
       pulseTargets,
     };
   }
 
-  // Step 2：领到 40 金后，开启自动买卖并招募第 1 名雇佣工（一旦达成 3/5 里程碑单调不倒退）
+  // Step 2：领到 40 金后，逐项勾选单台加工台的真实自动买卖选项（绝不强推一键全开）并招募第 1 名雇佣工
   if (!reachedStep3 && (!anyAutoBuy || s.workers === 0)) {
     if (!anyAutoBuy) {
-      if (opts.activeTab === 'production') pulseTargets.add('enable-all-auto');
+      if (opts.activeTab === 'production') pulseTargets.add('ws-board-default');
       else pulseTargets.add('tab-production');
     }
     if (s.workers === 0) {
@@ -168,8 +178,8 @@ export function evaluateOnboarding(
         : {
             id: 'step2_cashflow_recruit',
             stepTag: '引导 2/4',
-            title: '开启自动买卖 + 招募首名队员',
-            body: '先点「一键全开自动买卖」建立稳定正现金流，再花 6 金招募 1 名雇佣工准备首次外出探索。',
+            title: '选一台加工台逐项勾选 + 招募首名队员',
+            body: '点选一台加工台，分别勾选「缺料自动买料」与「自动卖弹（仅直售本台新产）」，再花 6 金招募 1 名雇佣工。留弹：仓库既有库存不会被卖掉，也不影响另一条产线；关闭：随时点回该台取消勾选即可。',
           },
       pulseTargets,
     };

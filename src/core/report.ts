@@ -1,7 +1,10 @@
 import type { RecipeId } from './config.ts';
 
 /** 一段时间推进的账单；在线推进与离线返回共用 */
+export type Salvage = Partial<Record<'materials'|'deviceParts'|'gunParts'|'damagedWeapons'|'workbenchBlueprint'|'damagedTutorialAk47',number>>;
 export interface Report {
+  /** 本次探索新增物资。只供展示，不在开箱时再次结算。 */
+  salvage?: Salvage;
   elapsedMs: number;
   /** 离线对账前的原始真实时间差（在线推进时为 0） */
   rawGapMs: number;
