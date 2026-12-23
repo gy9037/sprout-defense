@@ -158,6 +158,7 @@ export function deserialize(raw: string): GameState {
     lines,
     workshop,
     flags: {
+      firstAmmoTaskCompleted: Boolean(data.flags?.firstAmmoTaskPaid) || Boolean(data.flags?.firstAmmoTaskCompleted),
       firstAmmoTaskPaid: Boolean(data.flags?.firstAmmoTaskPaid),
       guideSkipped: Boolean(data.flags?.guideSkipped),
       seenTips: data.flags?.seenTips && typeof data.flags.seenTips === 'object' ? { ...data.flags.seenTips } : {},

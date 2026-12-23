@@ -30,7 +30,8 @@ test('RC9 引导 1~4 步完整推进：默认产线 → 自动买卖/招募 → 
   s.flags.firstAmmoTaskPaid = true;
   ev = evaluateOnboarding(s, { activeTab: 'production' });
   assert.equal(ev.activeTip?.id, 'step2_cashflow_recruit');
-  assert.ok(ev.pulseTargets.has('enable-all-auto'));
+  assert.ok(!ev.pulseTargets.has('enable-all-auto'), '引导不得强推一键全开自动买卖');
+  assert.ok(ev.pulseTargets.has('ws-board-default'));
   assert.ok(ev.pulseTargets.has('recruit'));
 
   // Step 3: 自动买卖打开且已有 1 名队员，引导安全首探近海漂浮残骸
