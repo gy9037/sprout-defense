@@ -226,6 +226,10 @@ try {
     });
     assert.ok(canvasRect.w > 400 && canvasRect.h > 200 && canvasRect.cw > 0, 'Canvas 履带层应正常渲染');
 
+    // 自由建造测试前先跳过新手引导（否则建造教学会锁定非目标格与建造/布线切换按钮）
+    if (await page.$('[data-act=guide-skip]')) {
+      await click('[data-act=guide-skip]');
+    }
     // 日常态不显示建造网格，开启建造模式后显示 6 种工具与网格叠层
     assert.equal(await page.$('[data-k=ws-board].build'), null, '日常态应隐藏建造网格');
     await click('[data-ws-act=toggle-build]');

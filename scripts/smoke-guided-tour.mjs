@@ -9,7 +9,12 @@ import { newGame } from '../src/core/state.ts';
 import { SAVE_KEY } from '../src/core/save.ts';
 
 const puppeteer = createRequire(execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim() + '/')('puppeteer');
-const browser = await puppeteer.launch({ channel: 'chrome', headless: true, pipe: true });
+const browser = await puppeteer.launch({
+  headless: true,
+  pipe: true,
+  args: ['--allow-file-access-from-files', '--no-sandbox', '--disable-setuid-sandbox'],
+  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+});
 const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', e => errors.push(String(e)));

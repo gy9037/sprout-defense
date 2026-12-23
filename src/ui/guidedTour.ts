@@ -207,11 +207,18 @@ let lastTarget = '';
 export function placeGuide(root: HTMLElement, cue: Cue | null): void {
   const card = root.querySelector<HTMLElement>('.tour');
   if (!cue || !card) { lastTarget = ''; return; }
-  const target = root.querySelector<HTMLElement>(cue.target);
-  if (!target) { card.hidden = true; root.querySelector<HTMLElement>('.tour-shade')?.setAttribute('hidden', ''); return; }
-  target.classList.add('tour-target');
   const shade = root.querySelector<HTMLElement>('.tour-shade')!;
+  const hide = () => { card.hidden = true; shade.hidden = true; };
+  const target = root.querySelector<HTMLElement>(cue.target);
+  if (!target) { hide(); return; }
+  // D1: 若存在打开的模态窗（如任务抽屉、确认窗等），且引导目标不在模态窗内，则隐藏引导以免遮挡操作
+  const openModal = root.querySelector<HTMLElement>('.modal');
+  if (openModal && !openModal.contains(target)) { hide(); return; }
   const panel = target.closest<HTMLElement>('.sortie, .bench-order, .v17-popover, [data-panel="dispatch-card"]');
+  // D2: 若打开了机台配置浮层（.v17-popover），且引导目标不在该浮层内，则退让隐藏避免压住配方/人力/自动买卖
+  const openPop = root.querySelector<HTMLElement>('.v17-popover');
+  if (openPop && !panel?.matches('.v17-popover')) { hide(); return; }
+  target.classList.add('tour-target');
   const focus = panel ?? target;
   const bottom = innerHeight - 52;
   let rect = focus.getBoundingClientRect();
