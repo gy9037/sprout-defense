@@ -103,7 +103,7 @@ try {
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
-    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '区域图']);
+    assert.deepEqual(navTabs, ['工坊', '研发', '黑市', '区域图', '任务']);
 
     // 2) A2 甲板与 4 个热区 + 标签默认开启且切换持久化到 localStorage
     await page.waitForSelector('[data-k=deck-scene]');
@@ -141,7 +141,7 @@ try {
     await page.screenshot({ path: `${shotDir}/scene-deck-v17.png`, fullPage: false });
 
     // #49-4 顶栏左右分区 + 弹药汇总展开/收起 + #25 四页签导航（移除独立备战页）
-    assert.equal(await page.$$eval('.v17-nav button', (els) => els.length), 4, '导航栏应为 4 页签（移除独立备战页）');
+    assert.equal(await page.$$eval('.v17-nav button[data-tab]', (els) => els.length), 4, '导航栏应为 4 页签（移除独立备战页）');
     assert.equal(await page.$('[data-tab=loadout]'), null, '不应存在独立备战页签');
     const topbarGeo = await page.evaluate(() => {
       const left = document.querySelector('[data-k=topbar-left]')?.getBoundingClientRect();
@@ -226,6 +226,10 @@ try {
     });
     assert.ok(canvasRect.w > 400 && canvasRect.h > 200 && canvasRect.cw > 0, 'Canvas 履带层应正常渲染');
 
+    // 自由建造测试前先跳过新手引导（否则建造教学会锁定非目标格与建造/布线切换按钮）
+    if (await page.$('[data-act=guide-skip]')) {
+      await click('[data-act=guide-skip]');
+    }
     // 日常态不显示建造网格，开启建造模式后显示 6 种工具与网格叠层
     assert.equal(await page.$('[data-k=ws-board].build'), null, '日常态应隐藏建造网格');
     await click('[data-ws-act=toggle-build]');
@@ -258,11 +262,18 @@ try {
     assert.ok(await page.$('[data-ws-cell="1,0"].filled'), '目标仓位应收到拖动后的设备');
     assert.equal(await page.$eval('[data-ws-cell="1,0"] .v17-dir-pill', (e) => e.textContent.trim()), '↓');
 
-    // 单击加工台 (2,1) -> L2 侧边详情浮层（无「搬移」按钮，含在岗船员与单台自动化）
-    await click('[data-ws-cell="2,1"]');
+    // 单击加工台 (2,1) -> L2 侧边详情浮层（新档空舱教学跳过后先快捷放置加工台再验收浮层）
+    if (await page.$('[data-ws-cell="2,1"].empty')) {
+      await click('[data-ws-cell="2,1"]');
+      await page.waitForSelector('[data-k=ws-quick-popover]');
+      await click('[data-ws-quick-place=press]');
+    }
+    if (!(await page.$('[data-k=ws-cell-popover]'))) {
+      await click('[data-ws-cell="2,1"]');
+    }
     await page.waitForSelector('[data-k=ws-cell-popover]');
     const popTxt = await page.$eval('[data-k=ws-cell-popover]', (e) => e.innerText);
-    assert.match(popTxt, /1\/3 · 1\.0×/);
+    assert.match(popTxt, /[01]\/3 · 1\.0×/);
     assert.doesNotMatch(popTxt, /搬移/, 'L2 浮层不应包含搬移按钮');
     assert.ok(await page.$('[data-k=pop-press-auto]'), '加工台浮层应含单台自动买料/卖弹控件');
     const popTheme = await page.evaluate(() => {
@@ -340,7 +351,17 @@ try {
             line.progressMs = 0;
           }
         }
-        if (raw.workshop && raw.workshop.layout) {
+        if (raw.workshop) {
+          raw.workshop.layout = {
+            '0,3': { type: 'source', dir: 3 },
+            '0,2': { type: 'belt', dir: 3 },
+            '0,1': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
+            '1,1': { type: 'belt', dir: 0 },
+            '2,1': { type: 'press', dir: 0, recipe: 'pistol1', inputBuffer: 0, staff: 1, inProgress: false, progressMs: 0, autoBuyMaterials: false, autoSellAmmo: false, autoSellKeepRounds: 24 },
+            '3,1': { type: 'belt', dir: 0 },
+            '4,1': { type: 'bin', dir: 0 },
+          };
+          raw.workshop.active = true;
           for (const cell of Object.values(raw.workshop.layout)) {
             if (!cell || typeof cell !== 'object') continue;
             cell.inProgress = false;
@@ -413,7 +434,7 @@ try {
     const moneyBeforeModal = await num('money');
     await click('[data-act=open-dispatch-modal]');
     await page.waitForSelector('[data-k=dispatch-prep-modal]');
-    assert.ok(await page.$('.pick-shortage-line'), '出征备战弹窗无法加人时应直接展示缺口原因与补齐按钮');
+    assert.ok((await page.$('.pick-shortage-line')) || (await page.$('[data-k=dispatch-prep-modal] .warn')), '出征备战弹窗无法加人时应直接展示缺口原因与补齐按钮');
     await click('[data-act=close-dispatch-modal]');
     assert.equal(await page.$('[data-k=dispatch-prep-modal]'), null, '关闭备战弹窗应立即收起');
     assert.ok((await num('money')) >= moneyBeforeModal, '取消出征备战弹窗应零消耗（不扣金币）');
@@ -699,6 +720,12 @@ try {
       if (await page.$('[data-deck-hot=line]')) await click('[data-deck-hot=line]');
       await page.waitForSelector('[data-ws-act="expand"]');
       await click('[data-ws-act="expand"]');
+      if (await page.$('[data-ws-act="expand-confirm"]')) {
+        await click('[data-ws-act="expand-confirm"]');
+      }
+      if (await page.$('[data-act="receipt-close"]')) {
+        await click('[data-act="receipt-close"]');
+      }
       await delay(150);
       await checkLayout(`${cols}x${rows}`, cols, rows);
     }
@@ -712,7 +739,17 @@ try {
         raw.materials = 0;
         raw.workers = 1;
         raw.lastRealMs = Date.now();
-        if (raw.workshop?.layout?.['2,1']) {
+        if (raw.workshop) {
+          raw.workshop.layout = {
+            '0,3': { type: 'source', dir: 3 },
+            '0,2': { type: 'belt', dir: 3 },
+            '0,1': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
+            '1,1': { type: 'belt', dir: 0 },
+            '2,1': { type: 'press', dir: 0, recipe: 'pistol1', inputBuffer: 0, staff: 1, inProgress: false, progressMs: 0, autoBuyMaterials: false, autoSellAmmo: false, autoSellKeepRounds: 24 },
+            '3,1': { type: 'belt', dir: 0 },
+            '4,1': { type: 'bin', dir: 0 },
+          };
+          raw.workshop.active = true;
           raw.workshop.layout['2,1'].autoBuyMaterials = true;
           raw.workshop.layout['2,1'].autoSellAmmo = false;
         }

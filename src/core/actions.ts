@@ -330,3 +330,18 @@ export function setAutoLoopExplore(s: GameState, tileId: string, enabled: boolea
   }
   return ok;
 }
+
+/** 首批弹药完工任务当前是否可手动领取（已完成且未领取） */
+export function isFirstAmmoTaskClaimable(s: GameState): boolean {
+  return Boolean(s.flags.firstAmmoTaskCompleted) && !s.flags.firstAmmoTaskPaid;
+}
+
+/** 手动领取首批弹药完工奖励（+40 金，幂等防重复发放；旧存档已领取绝不二次发放） */
+export function claimFirstAmmoTask(s: GameState): Result {
+  if (s.flags.firstAmmoTaskPaid) return fail('首批弹药任务奖励已领取');
+  if (!s.flags.firstAmmoTaskCompleted) return fail('尚未完成首批弹药生产');
+  s.flags.firstAmmoTaskCompleted = true;
+  s.flags.firstAmmoTaskPaid = true;
+  s.money += ECONOMY.firstAmmoTaskReward;
+  return ok;
+}
