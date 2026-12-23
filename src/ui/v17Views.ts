@@ -553,6 +553,7 @@ export function v17ProductionView(
           <div class="row" style="margin:4px 0 0">
             <label style="font-size:12px"><input type="checkbox" data-press-auto-sell="${opts.wsSelected}" ${existing.autoSellAmmo ? 'checked' : ''}> 自动卖弹（仅直售本台新产）</label>
           </div>
+          <div class="muted" data-k="pop-press-auto-help" style="font-size:11px;margin-top:5px;line-height:1.35">留弹：仅直售本台新产批次，不动仓库旧存，也不影响其他机台；关闭：再次点开本台取消勾选即可。</div>
         </div>`;
       } else if (existing.type === 'loader') {
         const effStaff = snap.loaderStaff[opts.wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));

@@ -1755,9 +1755,9 @@ export function evaluateMainlineGoal(
   if (s.flags.firstAmmoTaskPaid || reached >= 2) {
     const text =
       !anyAutoBuy && s.workers === 0
-        ? '在工坊开启自动买料并招募 1 名雇佣工，建立稳定产能'
+        ? '点选一台加工台逐项勾选自动买料与自动卖弹，并招募 1 名雇佣工'
         : !anyAutoBuy
-          ? '点击加工台开启「自动买料」，避免缺料停产'
+          ? '点选一台加工台勾选「缺料自动买料」（另一台不受影响），避免缺料停产'
           : `招募 1 名雇佣工（${ECONOMY.recruitFee} 金），准备外出探索`;
     if (s.workers === 0 && opts?.canRecruitNow) {
       return {
@@ -1779,10 +1779,21 @@ export function evaluateMainlineGoal(
     };
   }
 
+  if (s.flags.firstAmmoTaskCompleted && !s.flags.firstAmmoTaskPaid) {
+    return {
+      stepIdx: 1,
+      doneAll: false,
+      text: `首批弹药已完工，请前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金启动资金`,
+      ctaAct: 'open-tasks',
+      ctaLabel: `领取 ${ECONOMY.firstAmmoTaskReward} 金`,
+      ctaPrimary: true,
+    };
+  }
+
   return {
     stepIdx: 1,
     doneAll: false,
-    text: `生产首批弹药，完工即领 +${ECONOMY.firstAmmoTaskReward} 金启动资金`,
+    text: `生产首批弹药，完工后可在「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金启动资金`,
     ctaAct: inProd ? null : 'go-production',
     ctaLabel: inProd ? null : '去生产间查看',
     ctaPrimary: true,
