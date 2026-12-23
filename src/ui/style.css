@@ -4343,3 +4343,204 @@ body > h1 {
 @media(max-width:380px) {
   .cargo .cargo-grid { grid-template-columns: 1fr; }
 }
+
+/* === RC9 V18 视觉接入（生产间九宫格舱壁 + 2:1 拆解台场景 + 2x2 透明物品图集） === */
+.v17-factory .v17-floor.v17-bay-v18 {
+  --rim: clamp(20px, 3.2vw, 48px);
+  --pitch: max(46px, min(
+    122px,
+    calc((100cqw - 2 * var(--rim) - 8px) / var(--cols)),
+    calc((68dvh - 2.125 * var(--rim)) / var(--rows))
+  ));
+  width: fit-content;
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 0;
+  border-style: solid;
+  border-color: transparent;
+  border-width: var(--rim) var(--rim) calc(var(--rim) * 1.125);
+  border-radius: 6px;
+  background: transparent;
+  border-image-source: url('../assets/art/bay-v18.webp');
+  border-image-slice: 128 128 144 128 fill;
+  border-image-repeat: stretch;
+  box-shadow: 0 15px 36px #0009;
+  overflow: visible;
+}
+
+.v17-factory .v17-floor.v17-bay-v18:has(.large-bay) {
+  --pitch: max(46px, min(
+    112px,
+    calc((100cqw - 2 * var(--rim) - 8px) / var(--cols)),
+    calc((68dvh - 2.125 * var(--rim)) / var(--rows))
+  ));
+}
+
+@container (max-width: 970px) {
+  .v17-factory .v17-floor.v17-bay-v18 {
+    --rim: clamp(16px, 2.8vw, 34px);
+    --pitch: max(40px, min(
+      96px,
+      calc((100cqw - 2 * var(--rim) - 6px) / var(--cols)),
+      calc((66dvh - 2.125 * var(--rim)) / var(--rows))
+    ));
+  }
+}
+
+.v17-floor.v17-bay-v18 .v17-well {
+  width: calc(var(--cols) * var(--pitch));
+  height: calc(var(--rows) * var(--pitch));
+  margin: 0;
+  max-height: none;
+  background: transparent;
+  outline: 1px solid #aaccc866;
+  box-shadow: inset 0 0 0 1px rgba(8, 22, 28, 0.45);
+}
+
+.v17-floor.v17-bay-v18 .v17-board {
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
+  background: transparent;
+}
+
+.v17-floor.v17-bay-v18 .v17-board .v17-slot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(170, 204, 200, 0.22);
+}
+
+.v17-floor.v17-bay-v18 .v17-board .v17-slot.empty:hover {
+  background: rgba(129, 201, 215, 0.18);
+  box-shadow: inset 0 0 0 1.5px rgba(154, 224, 232, 0.65);
+}
+
+.v17-floor.v17-bay-v18 .v17-board .v17-slot[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 2px #a5daef;
+  background: rgba(149, 186, 204, 0.16);
+}
+
+.v17-floor.v17-bay-v18 .v17-sprite-wrap img {
+  max-width: 112%;
+  max-height: 112%;
+  object-fit: contain;
+}
+
+.v17-floor.v17-bay-v18 .v17-popover {
+  max-width: min(348px, calc(100vw - 24px));
+  z-index: 20;
+}
+
+/* 2:1 拆解整备台无字背景场景 */
+.v17-bench-art.v17-bench-art-v18 {
+  aspect-ratio: 2 / 1;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: end center;
+  background: center / 100% 100% no-repeat url('../assets/art/bench-v18.webp');
+  border: 1px solid #3c545e;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 12px 32px #0008;
+}
+
+.v17-bench-art-scrim {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px 16px 12px;
+  text-align: center;
+  background: linear-gradient(180deg, rgba(8, 18, 24, 0) 0%, rgba(8, 18, 24, 0.72) 38%, rgba(8, 18, 24, 0.88) 100%);
+}
+
+.bench-station.bench-v18-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+  padding: 16px;
+}
+
+.bench-v18-visual {
+  aspect-ratio: 2 / 1;
+  width: 100%;
+  display: grid;
+  place-items: end center;
+  background: center / 100% 100% no-repeat url('../assets/art/bench-v18.webp');
+  border: 1px solid #3c545e;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 12px 30px #0008;
+}
+
+.bench-v18-label {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px 10px;
+  text-align: center;
+  background: linear-gradient(180deg, rgba(8, 18, 24, 0) 0%, rgba(8, 18, 24, 0.74) 40%, rgba(8, 18, 24, 0.88) 100%);
+}
+
+.bench-v18-label h2 {
+  margin: 4px 0 2px;
+  font-size: 18px;
+  color: #f1f5f4;
+}
+
+.bench-v18-label p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #b7d7dc;
+}
+
+@media (max-width: 1010px) {
+  .bench-station.bench-v18-stage {
+    grid-template-columns: 1fr;
+    padding: 10px;
+  }
+  .bench-station.bench-v18-stage > .bench-v18-visual {
+    display: grid;
+  }
+}
+
+/* V18 2×2 透明物品图集（plan / part / gun / gold） */
+.v18-item {
+  display: inline-block;
+  flex-shrink: 0;
+  background-image: url('../assets/art/items-v18.webp');
+  background-size: 200% 200%;
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.55));
+}
+.v18-item-plan { background-position: 0 0; }
+.v18-item-part { background-position: 100% 0; }
+.v18-item-gun  { background-position: 0 100%; }
+.v18-item-gold { background-position: 100% 100%; }
+
+/* 整备台与物资槽：图标下方名称与数量同行显示，长名称截断但数量保持可读 */
+.bench-item-caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.25;
+}
+.bench-item-caption b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+  color: #e6f2f4;
+}
+.bench-item-caption span {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 700;
+  color: #ffda9f;
+}

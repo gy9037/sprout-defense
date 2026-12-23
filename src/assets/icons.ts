@@ -31,6 +31,17 @@ export type IconSlot =
   | 'gun_part'
   | 'blueprint';
 
+export type V18AtlasKey = 'plan' | 'part' | 'gun' | 'gold';
+
+const V18_ATLAS_MAP: Partial<Record<IconSlot, V18AtlasKey>> = {
+  blueprint: 'plan',
+  device_part: 'part',
+  gun_part: 'part',
+  damaged_weapon: 'gun',
+  ak47: 'gun',
+  coin: 'gold',
+};
+
 export const ICON_ASSETS: Record<IconSlot, string | null> = {
   coin: null,
   ark: mapArkImg,
@@ -94,4 +105,13 @@ export function renderIcon(slot: IconSlot, alt = '', size = 24): string {
     return `<img class="slot-icon" data-icon-slot="${slot}" src="${src}" alt="${alt}" width="${size}" height="${size}">`;
   }
   return `<svg class="slot-icon" data-icon-slot="${slot}" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${FALLBACK_SVG[slot]}</svg>`;
+}
+
+/** 返航物资箱与整备台专用：优先使用 V18 透明物品图集（plan/part/gun/gold），未覆盖槽位回退 renderIcon */
+export function renderV18LootIcon(slot: IconSlot, alt = '', size = 56): string {
+  const atlasKey = V18_ATLAS_MAP[slot];
+  if (atlasKey) {
+    return `<span class="v18-item v18-item-${atlasKey}" data-icon-slot="${slot}" data-v18-atlas="${atlasKey}" style="width:${size}px;height:${size}px" role="img" aria-label="${alt}"></span>`;
+  }
+  return renderIcon(slot, alt, size);
 }

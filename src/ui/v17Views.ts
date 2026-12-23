@@ -1,6 +1,6 @@
 import { benchOrder } from './firstVoyage.ts';
 import { expansionReason, nextBuild } from './guidedTour.ts';
-import { renderIcon } from '../assets/icons.ts';
+import { renderIcon, renderV18LootIcon } from '../assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART, machineSpriteStyle } from '../assets/scenes.ts';
 import * as act from '../core/actions.ts';
 import {
@@ -674,10 +674,7 @@ export function v17ProductionView(
     ${isBuildOverlay ? buildBarHtml : ''}
 
     <div class="bay-layout">
-    <div class="v17-floor${installing ? ' installing' : ''}" style="--cols:${ws.cols};--rows:${ws.rows}">
-      <div class="v17-floor-clip" aria-hidden="true">
-        <div class="v17-floor-bg" style="background-image:url('${SCENE_BGS.workshopFloor}')"></div>
-      </div>
+    <div class="v17-floor v17-bay-v18${installing ? ' installing' : ''}" style="--cols:${ws.cols};--rows:${ws.rows}">
       <div class="v17-well" style="--cols:${ws.cols};--rows:${ws.rows}">
         <canvas class="v17-canvas" data-k="ws-canvas"></canvas>
         <div class="v17-board${isBuildOverlay ? ' build' : ''}${isLargeBay ? ' large-bay' : ''}${opts.pulseCls('ws-board-default')}" data-k="ws-board">
@@ -904,10 +901,16 @@ export function v17WorkbenchView(
     return `${subCrumb('回收整备台', '研究 → 部署 → 拆解 → 修复')}
     <section class="v17-bench-shell" data-panel="workbench">
       ${wbStepperHtml}
-      <div class="bench-station"><div>${renderIcon(wb.deployed ? 'ak47' : 'workbench', '整备工位', 100)}
-      <h2>${wb.deployed ? '武器维修' : '回收整备台'}</h2>
-      ${tutorialProtected ? '<p>已为你保留待修 AK-47</p>' : ''}</div>
-      ${benchOrder(s)}</div>
+      <div class="bench-station bench-v18-stage">
+        <div class="bench-v18-visual">
+          <div class="bench-v18-label">
+            ${renderV18LootIcon(wb.deployed ? 'ak47' : 'blueprint', '整备工位', 64)}
+            <h2>${wb.deployed ? '武器维修' : '回收整备台'}</h2>
+            ${tutorialProtected ? '<p>已为你保留待修 AK-47</p>' : ''}
+          </div>
+        </div>
+        ${benchOrder(s)}
+      </div>
       ${!wbStep1Done || shortageText.startsWith('部署整备台') || shortageText.includes('还差') ? `<p>${esc(shortageText)} ${shortageBtn}</p>` : ''}
     </section>`;
   }
@@ -920,11 +923,11 @@ export function v17WorkbenchView(
     ${wbStepperHtml}
     ${tutorialProtected ? '<div class="protect-banner" data-k="a18-banner">教学防误拆／防误卖保护已开启：首把教学 AK-47 修复前，禁止拆解或出售必经材料。</div>' : ''}
     <div class="v17-bench-card">
-      <div class="v17-bench-art">
-        <div style="text-align:center">
-          ${renderIcon('ak47', 'AK-47', 64)}
-          <div style="margin-top:10px;font-size:15px;font-weight:700;color:#f1f0e8">${wb.firstRifleRepaired ? '完好 AK-47 已入库' : '教学待修 AK-47 拆修台'}</div>
-          <div class="muted" style="font-size:12.5px;margin-top:4px">拆解损坏武器得枪械零件 ×${WORKBENCH.dismantleGunPartsYield}，消耗 ${WORKBENCH.repairGunPartsCost} 零件 + ${WORKBENCH.repairMoneyCost} 金修复</div>
+      <div class="v17-bench-art v17-bench-art-v18">
+        <div class="v17-bench-art-scrim">
+          ${renderV18LootIcon('ak47', 'AK-47', 64)}
+          <div style="margin-top:8px;font-size:15px;font-weight:700;color:#f1f0e8">${wb.firstRifleRepaired ? '完好 AK-47 已入库' : '教学待修 AK-47 拆修台'}</div>
+          <div class="muted" style="font-size:12.5px;margin-top:4px;color:#d6e4e8">拆解损坏武器得枪械零件 ×${WORKBENCH.dismantleGunPartsYield}，消耗 ${WORKBENCH.repairGunPartsCost} 零件 + ${WORKBENCH.repairMoneyCost} 金修复</div>
         </div>
       </div>
       <div>
@@ -937,7 +940,7 @@ export function v17WorkbenchView(
             ['ak47','待修 AK-47',s.damagedTutorialAk47,'tut-ak'],
             ['ak47','完好 AK-47',s.rifles,'rifles'],
             ['coin','金币',s.money,'bench-gold']
-          ] as const).map(([icon,name,n,key])=>`<div>${renderIcon(icon,name,36)}<b>${name}</b><span data-k="${key}">${n}</span></div>`).join('')}
+          ] as const).map(([icon,name,n,key])=>`<div title="${name} ×${n}">${renderV18LootIcon(icon,name,44)}<div class="bench-item-caption"><b>${name}</b><span data-k="${key}">${n}</span></div></div>`).join('')}
         </div>
         <div style="margin-top:14px">
           ${
