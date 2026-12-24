@@ -167,6 +167,7 @@ export function deserialize(raw: string): GameState {
         : {}),
       ...(typeof data.flags?.taskSeenSig === 'string' ? { taskSeenSig: data.flags.taskSeenSig } : {}),
       ...(data.flags?.taskBoxOpenedOnce ? { taskBoxOpenedOnce: true } : {}),
+      ...(data.flags?.postExpandTaskSeen ? { postExpandTaskSeen: true } : {}),
       ...(data.flags?.taskFirstSaleDone ? { taskFirstSaleDone: true } : {}),
     },
     rifles: data.rifles ?? 0,

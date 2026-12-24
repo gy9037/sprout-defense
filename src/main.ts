@@ -1059,7 +1059,11 @@ function header(s: GameState): string {
           <button data-act="repay" ${repayMax <= 0 ? 'disabled' : ''}>偿还</button>
           <button data-act="repay-all" class="${dg.canFullRepay ? 'btn-primary' : ''}" ${repayMax <= 0 ? 'disabled' : ''}>${esc(dg.repayButtonLabel)}</button>
         </div>
-        ${actionBtns ? `<div class="debt-guide-actions" data-k="debt-guide-actions">${actionBtns}</div>` : ''}
+        ${actionBtns
+          ? `<div class="debt-guide-actions" data-k="debt-guide-actions">${actionBtns}<small class="muted">${esc(dg.actions.find((a) => a.id !== 'repay-all')?.hint ?? '')}</small>${dg.passiveIncomeHint ? `<small class="warn">${esc(dg.passiveIncomeHint)}</small>` : ''}</div>`
+          : !dg.canFullRepay && (dg.passiveIncomeHint || dg.status === 'no_path')
+            ? `<div class="debt-guide-actions" data-k="debt-guide-actions"><small class="warn">${esc(dg.passiveIncomeHint ?? '当前无待领任务奖励、整批可售物资或可续产条件，请留意据点周期补给或手动检查库存。')}</small></div>`
+            : ''}
       </div>`;
     })()}
   </header>`;

@@ -58,9 +58,11 @@ test('debtGuide: 1 material + 2 gold can buy 1 missing material for pistol1 batc
 
 test('debtGuide: surplus 4th device part or 3rd gun part is sellable; protected counts are not', () => {
   const s = readyWorkshopState();
+  s.world.tutorialWreckClaimed = true;
   s.workbench.deployed = false;
-  s.deviceParts = WORKBENCH.deployDevicePartsCost; // 3 protected
-  s.gunParts = WORKBENCH.repairGunPartsCost; // 2 protected
+  s.deviceParts = WORKBENCH.deployDevicePartsCost; // 3 hard-protected (不可售)
+  s.gunParts = WORKBENCH.repairGunPartsCost; // 2 hard-protected (不可售)
+  s.captain.kind = 'contract'; // 已开启代加工，排除主动开启按钮以测试纯无物资可售分支
   const pProtected = evaluateDebtRecovery(s);
   assert.equal(pProtected.actions.some((a) => a.id === 'go-market'), false);
   assert.equal(pProtected.status, 'no_path');

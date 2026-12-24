@@ -117,6 +117,8 @@ export interface GameState {
     taskSeenSig?: string;
     /** V0.1.1 引导收尾前玩家是否已实际打开过任务框 */
     taskBoxOpenedOnce?: boolean;
+    /** V0.1.1 Fix2 扩舱至 8×4 后玩家是否已实际打开任务框查看下一目标 */
+    postExpandTaskSeen?: boolean;
     /** V0.1.1 是否已发生真实首笔售弹（跨日保留） */
     taskFirstSaleDone?: boolean;
   };

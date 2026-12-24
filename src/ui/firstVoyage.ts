@@ -64,11 +64,14 @@ export function benchOrder(s: GameState) {
     : dismantle ? ['wb-dismantle-scrap','拆解损坏武器',`保留待修的 AK-47。拆掉另一把损坏武器，回收 ${wb.dismantleGunPartsYield} 个枪械零件。`,act.dismantleWeaponBlock(s,'damaged_weapon')]
     : ['wb-repair-ak47','修复 AK-47','将损坏的 AK-47 修成可出征的步枪。出征还需要步枪弹。',act.repairTutorialRifleBlock(s)];
   const missingBlueprint = research && s.workbenchBlueprint < wb.researchBlueprintCost && !s.expedition && !s.world.tutorialWreckClaimed;
+  const missingWeapon = !research && !deploy && !dismantle && !s.damagedTutorialAk47 && !s.workbench.firstRifleRepaired && !s.expedition && !s.world.tutorialWreckClaimed;
   const needGoldCost = research ? wb.researchMoneyCost : !deploy && !dismantle ? wb.repairMoneyCost : 0;
   const missingGold = needGoldCost > 0 && s.money < needGoldCost;
   const gapActions: string[] = [];
   if (missingBlueprint) {
     gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸寻图纸</button>');
+  } else if (missingWeapon) {
+    gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸取武器</button>');
   } else if (missingGold) {
     if (isFirstAmmoTaskClaimable(s)) {
       gapActions.push(`<button class="btn-primary" data-act="open-tasks">领取任务 +${ECONOMY.firstAmmoTaskReward} 金</button>`);

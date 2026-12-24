@@ -1,9 +1,9 @@
 import { ECONOMY, RECIPES, WORKBENCH } from './config.ts';
 import type { GameState } from './state.ts';
 import { isFirstAmmoTaskClaimable } from './actions.ts';
-import { diagnoseWorkshopGrid } from './workshopGrid.ts';
+import { diagnoseWorkshopGrid, getWorkshopStaffSnapshot } from './workshopGrid.ts';
 
-export type DebtActionId = 'repay-all' | 'open-tasks' | 'go-market' | 'go-production';
+export type DebtActionId = 'repay-all' | 'open-tasks' | 'go-market' | 'go-production' | 'contract-on';
 
 export interface DebtAction {
   id: DebtActionId;
@@ -112,28 +112,60 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
       primary: actions.length === 0,
     });
   } else {
-    // 3. 检查是否可出售多余零件（保留整备台部署/修复所需的教学保护件）
-    const sellableDevParts = s.workbench.deployed
+    // 3. 检查是否可出售多余零件，区分「建议保留（可手动售）」与「不可售（教学硬保护）」
+    const devHardLocked = !s.workbench.deployed && s.world.tutorialWreckClaimed;
+    const manuallySellableDevParts = s.workbench.deployed
       ? s.deviceParts
-      : Math.max(0, s.deviceParts - WORKBENCH.deployDevicePartsCost);
+      : devHardLocked
+        ? Math.max(0, s.deviceParts - WORKBENCH.deployDevicePartsCost)
+        : s.deviceParts;
+    const devRecommendedKeep =
+      !s.workbench.deployed && !devHardLocked
+        ? Math.min(s.deviceParts, WORKBENCH.deployDevicePartsCost)
+        : 0;
+    const devLockedCount = devHardLocked
+      ? Math.min(s.deviceParts, WORKBENCH.deployDevicePartsCost)
+      : 0;
+
     const sellableGunParts = s.workbench.firstRifleRepaired
       ? s.gunParts
       : Math.max(0, s.gunParts - WORKBENCH.repairGunPartsCost);
-    if (sellableDevParts > 0 || sellableGunParts > 0) {
-      const partHint = sellableDevParts > 0
-        ? `可售设备零件 ${sellableDevParts} 个（3 金/个）`
-        : `可售枪械零件 ${sellableGunParts} 个（2 金/个）`;
+    const gunLockedCount = !s.workbench.firstRifleRepaired
+      ? Math.min(s.gunParts, WORKBENCH.repairGunPartsCost)
+      : 0;
+
+    if (manuallySellableDevParts > 0 || sellableGunParts > 0) {
+      const hints: string[] = [];
+      if (manuallySellableDevParts > 0) {
+        if (devRecommendedKeep > 0) {
+          hints.push(`设备零件 ${devRecommendedKeep} 个可手动出售（${ECONOMY.devicePartSellPrice} 金/个），但建议保留用于部署整备台（不自动出售）`);
+          const extraDev = manuallySellableDevParts - devRecommendedKeep;
+          if (extraDev > 0) hints.push(`另有可售设备零件 ${extraDev} 个（${ECONOMY.devicePartSellPrice} 金/个）`);
+        } else {
+          hints.push(`可售设备零件 ${manuallySellableDevParts} 个（${ECONOMY.devicePartSellPrice} 金/个）`);
+        }
+      }
+      if (devLockedCount > 0) {
+        hints.push(`另 ${devLockedCount} 个设备零件不可售（部署保护）`);
+      }
+      if (sellableGunParts > 0) {
+        hints.push(`可售枪械零件 ${sellableGunParts} 个（${WORKBENCH.gunPartSellPrice} 金/个）`);
+      }
+      if (gunLockedCount > 0) {
+        hints.push(`另 ${gunLockedCount} 个枪械零件不可售（首修保护）`);
+      }
       actions.push({
         id: 'go-market',
-        label: '去黑市卖零件筹钱',
-        hint: `${partHint}（售出后须手动还款）。`,
+        label: devRecommendedKeep > 0 && manuallySellableDevParts === devRecommendedKeep ? '去黑市查看零件' : '去黑市卖零件筹钱',
+        hint: `${hints.join('；')}（售出后须手动还款）。`,
         primary: actions.length === 0,
       });
     }
   }
 
-  // 4. 检查生产间是否确实能产弹赚钱（含已扣料在制批次、部分补料及在岗人力核验）
+  // 4. 检查生产间是否确实能产弹赚钱（含已扣料在制批次、部分补料及按机台实际在岗人力核验）
   const diag = diagnoseWorkshopGrid(s.workshop);
+  const staffSnap = getWorkshopStaffSnapshot(s);
   const hasConnectedPress = diag.ok && diag.connectedPressIds.length > 0;
   const presses = Object.entries(s.workshop.layout).filter(
     ([id, c]) => c.type === 'press' && diag.connectedPressIds.includes(id),
@@ -143,8 +175,10 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
     const r = RECIPES[c.recipe ?? 'pistol1'];
     return Math.min(min, r.materialsPerBatch);
   }, Infinity);
-  const localWorkers = Math.max(0, s.workers - s.deployed);
-  const hasWorkingStaff = s.captain.kind !== 'contract' || localWorkers > 0;
+  const hasRunningConnectedPress = presses.some(([id]) => (staffSnap.pressStaff[id] ?? 0) > 0);
+  const hasUnstaffedInProgress = presses.some(
+    ([id, c]) => (Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) && (staffSnap.pressStaff[id] ?? 0) === 0,
+  );
   const hasInProgressOrBuffer =
     presses.some(([, c]) => Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) ||
     loaders.some((c) => Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe));
@@ -154,7 +188,14 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
     (Number.isFinite(minMatCost) && s.materials >= minMatCost) ||
     (Number.isFinite(missingMat) && s.money >= missingMat * ECONOMY.materialPrice);
 
-  if (hasConnectedPress && hasWorkingStaff && canSupplyMat) {
+  if (hasConnectedPress && hasUnstaffedInProgress && !hasRunningConnectedPress) {
+    actions.push({
+      id: 'go-production',
+      label: '去生产间复员/补工',
+      hint: '已投料的在制批次因加工台无人在岗而停工。请前往生产间为停工机台恢复人手（复员/补工），同批可继续产出。',
+      primary: actions.length === 0,
+    });
+  } else if (hasConnectedPress && hasRunningConnectedPress && canSupplyMat) {
     actions.push({
       id: 'go-production',
       label: hasInProgressOrBuffer && s.materials < minMatCost ? '查看在制批次' : '去生产间产弹售卖',
@@ -165,10 +206,18 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
     });
   }
 
-  // 5. 临时船长合同收入（每 30s +2 金，作为真实被动收入提示暴露，不污染主动操作列表）
+  // 5. 核心技师代加工（未开启时提供真实可执行入口并提示工坊影响；已开启时提示周期入账）
+  if (s.captain.kind !== 'contract') {
+    actions.push({
+      id: 'contract-on',
+      label: `开启代加工 +${ECONOMY.contractPay * (60000 / ECONOMY.contractMs)}金/分`,
+      hint: `手动开启后每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金；核心技师将暂离工坊，工坊产线速度会受影响（无其他在岗人员时将停工）。到账后请手动还款。`,
+      primary: actions.length === 0,
+    });
+  }
   const passiveIncomeHint =
     s.captain.kind === 'contract'
-      ? `临时船长合同收益：每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金，到账后请手动还款。`
+      ? `临时船长合同收益：每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金（核心技师已暂离工坊），到账后请手动还款。`
       : undefined;
 
   const hasEarningPath = actions.some((a) => a.id !== 'repay-all');

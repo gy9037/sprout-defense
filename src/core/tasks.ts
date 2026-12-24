@@ -169,4 +169,10 @@ export function markTaskBoardSeen(s: GameState): void {
   const board = evaluateTaskBoard(s);
   s.flags.taskSeenSig = board.signature;
   s.flags.taskBoxOpenedOnce = true;
+  if (s.workbench.firstRifleRepaired) {
+    const cap = gridCapForLevel(s.mechanicLevel);
+    if (s.workshop.cols >= cap.cols && s.workshop.rows >= cap.rows) {
+      s.flags.postExpandTaskSeen = true;
+    }
+  }
 }
