@@ -59,6 +59,7 @@ test('debtGuide: 1 material + 2 gold can buy 1 missing material for pistol1 batc
 test('debtGuide: surplus 4th device part or 3rd gun part is sellable; protected counts are not', () => {
   const s = readyWorkshopState();
   s.world.tutorialWreckClaimed = true;
+  s.damagedTutorialAk47 = 1;
   s.workbench.deployed = false;
   s.deviceParts = WORKBENCH.deployDevicePartsCost; // 3 hard-protected (不可售)
   s.gunParts = WORKBENCH.repairGunPartsCost; // 2 hard-protected (不可售)

@@ -4,6 +4,7 @@ import * as act from '../core/actions.ts';
 import { renderIcon, renderV18LootIcon, type IconSlot } from '../assets/icons.ts';
 import { lootRevealRule } from '../core/lootReveal.ts';
 import { isFirstAmmoTaskClaimable } from '../core/actions.ts';
+import { evaluateProductionReadiness, evaluateSellableParts } from '../core/debtGuide.ts';
 
 import type { Salvage } from '../core/report.ts';
 import { WORKSHOP_ART } from '../assets/scenes.ts';
@@ -68,6 +69,7 @@ export function benchOrder(s: GameState) {
   const needGoldCost = research ? wb.researchMoneyCost : !deploy && !dismantle ? wb.repairMoneyCost : 0;
   const missingGold = needGoldCost > 0 && s.money < needGoldCost;
   const gapActions: string[] = [];
+  let gapHint = '';
   if (missingBlueprint) {
     gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸寻图纸</button>');
   } else if (missingWeapon) {
@@ -78,13 +80,35 @@ export function benchOrder(s: GameState) {
     } else if (s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch || s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch) {
       gapActions.push('<button class="btn-primary" data-act="go-market">去黑市卖弹筹钱</button>');
     } else {
-      gapActions.push('<button class="btn-subtle" data-act="go-production">去生产间产弹筹钱</button>');
+      const prod = evaluateProductionReadiness(s);
+      const partsAssess = evaluateSellableParts(s);
+      const targetAttr = prod.targetCellId ? ` data-target-cell="${prod.targetCellId}"` : '';
+      if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress)) {
+        gapActions.push(`<button class="btn-primary" data-act="go-production"${targetAttr}>去生产间复员/补工</button>`);
+        gapHint = '已投料在制批次因机台无人在岗而停工，恢复人手后可继续产出（不重复扣料）。';
+      } else if (prod.canProduce) {
+        gapActions.push(`<button class="btn-subtle" data-act="go-production"${targetAttr}>${prod.hasInProgressOrBuffer && s.materials < prod.minMatCost ? '查看在制批次' : '去生产间产弹筹钱'}</button>`);
+      } else {
+        if (partsAssess.hasAnySellable) {
+          gapActions.push(`<button class="btn-subtle" data-act="go-market">${partsAssess.label}</button>`);
+          gapHint = partsAssess.hints.join('；');
+        }
+        if (s.captain.kind !== 'contract') {
+          const payPerMin = ECONOMY.contractPay * (60000 / ECONOMY.contractMs);
+          gapActions.push(`<button class="btn-primary" data-act="contract-on">开启代加工 +${payPerMin}金/分</button>`);
+          const contractHint = `当前无钱无料可开工。手动开启代加工后每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金，但核心技师将暂离工坊（无其他在岗人员时产线停工）；到账后自动重新评估研究条件。`;
+          gapHint = gapHint ? `${gapHint}。${contractHint}` : contractHint;
+        } else if (!gapHint) {
+          gapHint = `代加工进行中（核心技师已暂离工坊），每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金，到账后可继续研究。`;
+        }
+      }
     }
   }
   return `<div class="bench-order">
     <div class="voyage-kicker">回收整备台　/　${research ? '01 研究' : deploy ? '02 部署' : dismantle ? '03 拆解' : '04 修复'}</div>
     <h2>${title}</h2><p>${detail}</p>${stocks(rows)}
     ${blocked ? `<p class="warn">${blocked}</p>` : ''}
+    ${gapHint ? `<p class="muted" style="font-size:12px;margin:4px 0 8px">${gapHint}</p>` : ''}
     <div class="row" style="gap:8px;flex-wrap:wrap">
       <button class="btn-primary" data-act="${action}" ${blocked ? 'disabled' : ''}>${title}</button>
       ${gapActions.join('')}

@@ -1050,7 +1050,7 @@ function header(s: GameState): string {
       const dg = evaluateDebtRecovery(s);
       const actionBtns = dg.actions
         .filter((a) => a.id !== 'repay-all')
-        .map((a) => `<button data-act="${a.id}" class="${a.primary ? 'btn-primary' : 'btn-subtle'}" title="${esc(a.hint)}">${esc(a.label)}</button>`)
+        .map((a) => `<button data-act="${a.id}"${a.targetCellId ? ` data-target-cell="${esc(a.targetCellId)}"` : ''} class="${a.primary ? 'btn-primary' : 'btn-subtle'}" title="${esc(a.hint)}">${esc(a.label)}</button>`)
         .join('');
       return `<div class="debt-bar" data-k="debt-bar">
         <div class="debt-summary">
@@ -2491,13 +2491,13 @@ function billDetails(r: Report): string {
     }
 
     ${
-        r.resourceMaterialsGained > 0 || r.resourceMoneyGained > 0
-          ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin:6px 0;font-size:12.5px">
-              <span>资源点周期产出</span>
-              <b class="ok">${r.resourceMaterialsGained > 0 ? `原料 +${fmtNum(r.resourceMaterialsGained)} 份` : ''}${r.resourceMaterialsGained > 0 && r.resourceMoneyGained > 0 ? ' · ' : ''}${r.resourceMoneyGained > 0 ? `金币 +${fmtNum(r.resourceMoneyGained)} 金` : ''}</b>
-            </div>`
-          : ''
-      }
+      r.resourceMaterialsGained > 0
+        ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin:6px 0;font-size:12.5px">
+            <span>资源点原料产出</span>
+            <b class="ok">原料 +${fmtNum(r.resourceMaterialsGained)} 份</b>
+          </div>`
+        : ''
+    }
     <details class="off-more">
       <summary>明细（交易、产销与结算记录）</summary>
       ${
@@ -3478,6 +3478,12 @@ function onClick(b: HTMLButtonElement): void {
       receipt = null;
       tab = 'workshop';
       workshopSub = 'line';
+      if (d.targetCell && state?.workshop.layout[d.targetCell]) {
+        wsBuildMode = false;
+        wsTool = null;
+        wsQuickBuildCell = null;
+        wsSelected = d.targetCell;
+      }
       render();
       return;
     case 'go-market':
