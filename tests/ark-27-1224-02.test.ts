@@ -108,6 +108,10 @@ test('ARK-27-1224-02 ③ 任务框统一：7项真实目标链、旧档如实回
   const s = newGame(0);
   const b0 = evaluateTaskBoard(s);
   assert.equal(b0.items.length, 7);
+  // 初始工坊 6×4 未扩舱时，首次免费扩舱必须为 pending
+  assert.equal(s.workshop.cols, 6);
+  assert.equal(s.workshop.rows, 4);
+  assert.equal(b0.items.find((i) => i.id === 'first_expand')?.status, 'pending');
   assert.equal(b0.hasUnread, true);
   assert.equal(b0.hasClaimable, false);
   // 只有首批弹药有奖励文案
@@ -139,6 +143,15 @@ test('ARK-27-1224-02 ③ 任务框统一：7项真实目标链、旧档如实回
   const bBackfill = evaluateTaskBoard(reloaded);
   assert.equal(bBackfill.items.find((i) => i.id === 'first_sale')?.status, 'pending');
   assert.equal(bBackfill.items.find((i) => i.id === 'first_outpost')?.status, 'done');
+  assert.equal(bBackfill.items.find((i) => i.id === 'first_expand')?.status, 'pending');
+
+  // 扩舱至 8×4 后，首次免费扩舱变为 done
+  reloaded.workshop.cols = 8;
+  reloaded.workshop.rows = 4;
+  assert.equal(
+    evaluateTaskBoard(reloaded).items.find((i) => i.id === 'first_expand')?.status,
+    'done',
+  );
 });
 
 test('ARK-27-1224-02 ④ 返航搜箱按稀有度延迟、放大镜扫视揭示前隐藏、统一独立原料图标与 V0.1.1 版本同源', () => {

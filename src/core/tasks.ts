@@ -52,7 +52,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
   const benchDeployed = Boolean(s.workbench.researched && s.workbench.deployed);
   const rifleRepaired = Boolean(s.workbench.firstRifleRepaired);
   const wsCap = gridCapForLevel(s.mechanicLevel);
-  const expanded = s.workshop.cols >= 8 || s.workshop.rows >= 4;
+  const expanded = s.workshop.cols >= 8 && s.workshop.rows >= 4;
   const hasOutpost = Object.values(s.world.tiles).some(
     (t) => t.resourcePoint?.owner === 'player',
   );
