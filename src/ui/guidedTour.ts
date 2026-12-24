@@ -68,7 +68,9 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     if (ui.room !== 'deck') return { target: '[data-act="go-deck"]', phase, title: '返回工坊甲板', body: `从甲板进入${name}。` };
     return { target: `[data-deck-hot="${room}"]`, phase, title: `点击${name}`, body: room === 'line'
       ? nextBuild(s) ? '舱里还没有设备。点击舱门，用随船配发的设备和原料建第一条弹药线。' : '进舱看看原料怎样变成子弹。'
-      : '小队带回了图纸和损坏的武器。在这里把它们修成能用的装备。' };
+      : s.damagedTutorialAk47 > 0 || s.world.tutorialWreckClaimed
+        ? '小队带回了图纸和损坏的武器。在这里把它们修成能用的装备。'
+        : '进入回收整备台查看研究、部署或待修装备状态。' };
   };
   const rounds = ui.dispatch && ui.crewChosen !== undefined ? WEAPONS.pistol.defaultRounds : s.loadoutPresets.find(p => p.id === 'preset-pistol')?.ammo ?? WEAPONS.pistol.defaultRounds;
   const short = s.ammo.pistol1 < rounds;
@@ -115,11 +117,39 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     s.workbench.researched ||
     s.workbench.deployed;
   if (hasBenchProgress) {
+    // 欠薪时优先引导手动清偿，绝不引导研究/维修花光还款资金，也不替玩家自动代还。
+    if (s.wageDebt > 0) {
+      if (s.money >= s.wageDebt) {
+        return {
+          target: '[data-act="repay-all"]',
+          phase: phase4,
+          title: `先手动清偿欠薪 ${s.wageDebt} 金`,
+          body: `当前欠薪 ${s.wageDebt} 金、余额 ${s.money} 金。先清偿欠薪再重新核对研究与维修缺口（不会自动代还）。`,
+        };
+      }
+      if (isFirstAmmoTaskClaimable(s)) {
+        return {
+          target: '[data-act="open-tasks"]',
+          phase: phase4,
+          title: `领取首批奖励 +${ECONOMY.firstAmmoTaskReward} 金`,
+          body: `当前欠薪 ${s.wageDebt} 金、余额 ${s.money} 金。先手动领取首批弹药奖励，再到顶部欠薪栏手动还款。`,
+        };
+      }
+      return null;
+    }
     const needGold = !s.workbench.researched ? WORKBENCH.researchMoneyCost : s.workbench.deployed ? WORKBENCH.repairMoneyCost : 0;
     const needParts = s.workbench.researched && !s.workbench.deployed && s.deviceParts < WORKBENCH.deployDevicePartsCost;
     const hasSellableAmmo =
       s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch ||
       s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
+    // 已研究且已部署但尚未首探拿到 AK-47 时，必须直接沿区域图指路近海漂浮残骸，避免在工坊和区域图之间来回绕圈。
+    if (s.workbench.researched && s.workbench.deployed && !s.damagedTutorialAk47 && !s.world.tutorialWreckClaimed && !s.workbench.firstRifleRepaired) {
+      if (!s.workers) return { target: '[data-act="recruit"]', phase: phase3, title: '招募一名船员', body: `整备台已就绪，但还未取回待修 AK-47。先招募船员（${ECONOMY.recruitFee} 金）再去近海漂浮残骸搜寻。` };
+      if (!s.pistols) return { target: '[data-tab="market"]', phase: phase3, title: '补充手枪', body: '去黑市买一把手枪，再到区域图前往近海漂浮残骸取回武器。' };
+      if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '前往近海残骸取武器', body: '整备台已就绪，但还未取回待修 AK-47。打开区域图前往近海漂浮残骸搜寻。' };
+      if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能取回待修 AK-47。点选地图上的残骸查看出征入口。' };
+      return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」取回武器', body: '检查配装后确认出征，把待修 AK-47 带回整备台。' };
+    }
     if (s.money < needGold) {
       if (isFirstAmmoTaskClaimable(s)) {
         return {
@@ -147,17 +177,7 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     if (!s.workbench.researched) return { target: '[data-act="wb-research"]', phase: phase4, title: '研究整备台', body: `用图纸和 ${WORKBENCH.researchMoneyCost} 金解锁设备。研究后还需要部署。` };
     if (!s.workbench.deployed) return { target: '[data-act="wb-deploy"]', phase: phase4, title: '部署整备台', body: `消耗 ${WORKBENCH.deployDevicePartsCost} 个设备零件，解锁拆解和维修。` };
     if (s.gunParts < WORKBENCH.repairGunPartsCost && s.damagedWeapons > 0) return { target: '[data-act="wb-dismantle-scrap"]', phase: phase4, title: '拆解待拆武器', body: '留下 AK-47。拆掉另一把损坏的武器，取出修枪用的零件。' };
-    if (!s.damagedTutorialAk47) {
-      if (!s.world.tutorialWreckClaimed && !s.workbench.firstRifleRepaired) {
-        if (s.wageDebt > 0) return null;
-        if (!s.workers) return { target: '[data-act="recruit"]', phase: phase3, title: '招募一名船员', body: `整备台已就绪，但还未取回待修 AK-47。先招募船员（${ECONOMY.recruitFee} 金）再去近海漂浮残骸搜寻。` };
-        if (!s.pistols) return { target: '[data-tab="market"]', phase: phase3, title: '补充手枪', body: '去黑市买一把手枪，再到区域图前往近海漂浮残骸取回武器。' };
-        if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '前往近海残骸取武器', body: '整备台已就绪，但还未取回待修 AK-47。打开区域图前往近海漂浮残骸搜寻。' };
-        if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能取回待修 AK-47。点选地图上的残骸查看出征入口。' };
-        return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」取回武器', body: '检查配装后确认出征，把待修 AK-47 带回整备台。' };
-      }
-      return null;
-    }
+    if (!s.damagedTutorialAk47) return null;
     return { target: '[data-act="wb-repair-ak47"]', phase: phase4, title: '修好第一把步枪', body: `花 ${WORKBENCH.repairMoneyCost} 金和 ${WORKBENCH.repairGunPartsCost} 个枪械零件修复 AK-47，之后就能给小队配装。` };
   }
 

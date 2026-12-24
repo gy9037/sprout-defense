@@ -2491,35 +2491,33 @@ function billDetails(r: Report): string {
     }
 
     ${
-      ammoRows.length > 0
-        ? `<div class="off-sec">
-            <div class="muted" style="font-size:12px;margin-bottom:4px">分弹种产销明细（共完工 ${fmtNum(r.batchesCompleted)} 批；自动直售不计入库）</div>
-            <table>
-              <tr><th>弹种</th><th class="num">产出</th><th class="num">自动直售</th><th class="num">净入库</th></tr>
-              ${ammoRows.join('')}
-            </table>
-          </div>`
-        : ''
-    }
-
-    ${
-      r.resourceMaterialsGained > 0 || r.resourceMoneyGained > 0
-        ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin-bottom:8px;font-size:12.5px">
-            <span>资源点周期产出</span>
-            <b class="ok">${r.resourceMaterialsGained > 0 ? `原料 +${fmtNum(r.resourceMaterialsGained)} 份` : ''}${r.resourceMaterialsGained > 0 && r.resourceMoneyGained > 0 ? ' · ' : ''}${r.resourceMoneyGained > 0 ? `金币 +${fmtNum(r.resourceMoneyGained)} 金` : ''}</b>
-          </div>`
-        : ''
-    }
-
-    <div class="off-sec bill-lines" data-k="cash-lines">
-      <strong>金币收支明细</strong>
-      <table>${[...activeIncomeRows, ...activeExpenseRows].map(x => {
-        const gain = activeIncomeRows.includes(x);
-        return `<tr><td>${x.label} ${x.sub ? `<small>${x.sub}</small>` : ''}</td><td class="num ${gain ? 'ok':'warn'}">${gain?'+':'−'}${fmtNum(x.val)} 金</td></tr>`;
-      }).join('') || '<tr><td>本次没有金币收支</td></tr>'}</table>
-    </div>
+        r.resourceMaterialsGained > 0 || r.resourceMoneyGained > 0
+          ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin:6px 0;font-size:12.5px">
+              <span>资源点周期产出</span>
+              <b class="ok">${r.resourceMaterialsGained > 0 ? `原料 +${fmtNum(r.resourceMaterialsGained)} 份` : ''}${r.resourceMaterialsGained > 0 && r.resourceMoneyGained > 0 ? ' · ' : ''}${r.resourceMoneyGained > 0 ? `金币 +${fmtNum(r.resourceMoneyGained)} 金` : ''}</b>
+            </div>`
+          : ''
+      }
     <details class="off-more">
-      <summary>原料、工资与结算记录</summary>
+      <summary>明细（交易、产销与结算记录）</summary>
+      ${
+        ammoRows.length > 0
+          ? `<div class="off-sec" style="margin-top:6px">
+              <div class="muted" style="font-size:12px;margin-bottom:4px">分弹种产销明细（共完工 ${fmtNum(r.batchesCompleted)} 批；自动直售不计入库）</div>
+              <table>
+                <tr><th>弹种</th><th class="num">产出</th><th class="num">自动直售</th><th class="num">净入库</th></tr>
+                ${ammoRows.join('')}
+              </table>
+            </div>`
+          : ''
+      }
+      <div class="off-sec bill-lines" data-k="cash-lines">
+        <strong>金币收支明细</strong>
+        <table>${[...activeIncomeRows, ...activeExpenseRows].map(x => {
+          const gain = activeIncomeRows.includes(x);
+          return `<tr><td>${x.label} ${x.sub ? `<small>${x.sub}</small>` : ''}</td><td class="num ${gain ? 'ok':'warn'}">${gain?'+':'−'}${fmtNum(x.val)} 金</td></tr>`;
+        }).join('') || '<tr><td>本次没有金币收支</td></tr>'}</table>
+      </div>
       <table style="margin-top:6px">
         <tr><td>资源点原料入库</td><td class="num" data-k="off-rp-mat">+${fmtNum(r.resourceMaterialsGained)} 份（总原料 −${fmtNum(r.materialsUsed)}／+${fmtNum(r.materialsGained)}）</td></tr>
         <tr><td>工资应付／实付</td><td class="num" data-k="off-wages">${fmtNum(r.wagesDue)}／${fmtNum(r.wagesPaid)} 金</td></tr>

@@ -141,7 +141,8 @@ test('Fix2: 区分设备零件「建议保留」与「不可售」且缺金可�
   assert.match(cue.title, /\+40 金/);
 });
 
-test('Fix3: 未首探旧档无待修武器时指引去近海残骸取武器，不指向禁用修复或误报已带回', () => {
+test('Fix3: 未首探旧档沿高亮完整走通取武器（研究/部署→区域图残骸→配装→在途→返航→整备台修枪），不往返绕圈或误报已带回', () => {
+  const wreck = '2,2';
   const s = newGame(1000);
   s.workbench.researched = true;
   s.workbench.deployed = true;
@@ -150,14 +151,75 @@ test('Fix3: 未首探旧档无待修武器时指引去近海残骸取武器，�
   s.damagedTutorialAk47 = 0;
   s.workers = 1;
   s.pistols = 1;
+  s.ammo.pistol1 = 12;
   s.money = 50;
   s.flags.seenTips = { tour_dispatched: true };
 
-  const cue = guideCue(s, baseUi({ tab: 'workshop', room: 'workbench' }));
-  assert.ok(cue);
-  assert.equal(cue.target, '[data-tab="region"]');
-  assert.doesNotMatch(cue.body, /已带回/);
-  assert.notEqual(cue.target, '[data-act="wb-repair-ak47"]');
+  // 甲板刷新不应误报已带回武器
+  const deckBefore = guideCue(s, baseUi({ tab: 'workshop', room: 'deck' }));
+  assert.ok(deckBefore);
+  assert.doesNotMatch(deckBefore.body, /已带回/);
+  assert.equal(deckBefore.target, '[data-tab="region"]');
+
+  // 整备台 -> 点击区域图
+  const c1 = guideCue(s, baseUi({ tab: 'workshop', room: 'workbench' }));
+  assert.ok(c1);
+  assert.equal(c1.target, '[data-tab="region"]');
+  assert.doesNotMatch(c1.body, /已带回/);
+  assert.notEqual(c1.target, '[data-act="wb-repair-ak47"]');
+
+  // 进入区域图 -> 持续指向近海漂浮残骸（不得回跳工坊）
+  const c2 = guideCue(s, baseUi({ tab: 'region', tile: 'home' }));
+  assert.ok(c2);
+  assert.match(c2.target, /data-act="select-tile"/);
+  assert.notEqual(c2.target, '[data-tab="workshop"]');
+
+  // 选中残骸 -> 指向出征
+  s.flags.seenTips.tour_wreck_selected = true;
+  const c3 = guideCue(s, baseUi({ tab: 'region', tile: wreck }));
+  assert.ok(c3);
+  assert.equal(c3.target, '[data-act="open-dispatch-modal"]');
+
+  // 打开配装窗 -> 确认出征
+  const c4 = guideCue(s, baseUi({ tab: 'region', tile: wreck, dispatch: wreck, crewChosen: true, canDispatch: true, gun: 'pistol' }));
+  assert.ok(c4);
+  assert.equal(c4.target, '[data-act="confirm-dispatch"]');
+
+  // 模拟在途刷新 -> 反映在途状态
+  s.expedition = {
+    id: 'exp-1',
+    targetTileId: wreck,
+    startedAt: 1000,
+    durationMs: 10_000,
+    remainingMs: 5_000,
+    crewCount: 1,
+    ammoLoaded: { pistol1: 12, rifle1: 0 },
+    weapons: { pistol: 1, rifle: 0 },
+    kind: 'tutorial_wreck',
+  } as any;
+  const c5 = guideCue(s, baseUi({ tab: 'region', tile: wreck }));
+  assert.ok(c5);
+  assert.equal(c5.target, '[data-k="expedition-active"]');
+  assert.doesNotMatch(c5.body, /已带回/);
+
+  // 返航入库（拿到 AK-47、坏枪、图纸）-> 回整备台拆解并修复
+  s.expedition = null;
+  s.world.tutorialWreckClaimed = true;
+  s.damagedTutorialAk47 = 1;
+  s.damagedWeapons = 1;
+  s.gunParts = 0;
+  s.flags.seenTips.step3_safe_wreck = true;
+  const c6 = guideCue(s, baseUi({ tab: 'region', tile: wreck }));
+  assert.ok(c6);
+  assert.equal(c6.target, '[data-tab="workshop"]');
+  const c7 = guideCue(s, baseUi({ tab: 'workshop', room: 'workbench' }));
+  assert.ok(c7);
+  assert.equal(c7.target, '[data-act="wb-dismantle-scrap"]');
+  s.damagedWeapons = 0;
+  s.gunParts = 2;
+  const c8 = guideCue(s, baseUi({ tab: 'workshop', room: 'workbench' }));
+  assert.ok(c8);
+  assert.equal(c8.target, '[data-act="wb-repair-ak47"]');
 });
 
 test('Fix4: 先领 40 金再扩舱后立即刷新仍保留下一目标引导，实际打开后不再重复', () => {

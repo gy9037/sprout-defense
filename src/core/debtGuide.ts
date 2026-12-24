@@ -112,7 +112,7 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
       primary: actions.length === 0,
     });
   } else {
-    // 3. 检查是否可出售多余零件，区分「建议保留（可手动售）」与「不可售（教学硬保护）」
+    // 3. 检查是否可出售零件，严格与 workbench.ts 保护判定对齐，区分「可售」「建议保留」与「不可售（教学硬保护）」
     const devHardLocked = !s.workbench.deployed && s.world.tutorialWreckClaimed;
     const manuallySellableDevParts = s.workbench.deployed
       ? s.deviceParts
@@ -127,12 +127,19 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
       ? Math.min(s.deviceParts, WORKBENCH.deployDevicePartsCost)
       : 0;
 
-    const sellableGunParts = s.workbench.firstRifleRepaired
-      ? s.gunParts
-      : Math.max(0, s.gunParts - WORKBENCH.repairGunPartsCost);
-    const gunLockedCount = !s.workbench.firstRifleRepaired
-      ? Math.min(s.gunParts, WORKBENCH.repairGunPartsCost)
-      : 0;
+    const gunHardLocked = !s.workbench.firstRifleRepaired;
+    const potentialGunParts = s.gunParts + s.damagedWeapons * WORKBENCH.dismantleGunPartsYield;
+    const minKeepGunParts = gunHardLocked ? WORKBENCH.repairGunPartsCost : 0;
+    const sellableGunParts = Math.min(
+      s.gunParts,
+      Math.max(0, potentialGunParts - minKeepGunParts),
+    );
+    const gunLockedCount = Math.max(0, s.gunParts - sellableGunParts);
+    const gunRecommendedKeep =
+      gunHardLocked && sellableGunParts > 0
+        ? Math.max(0, Math.min(sellableGunParts, WORKBENCH.repairGunPartsCost - gunLockedCount))
+        : 0;
+    const gunPurelyExtra = Math.max(0, sellableGunParts - gunRecommendedKeep);
 
     if (manuallySellableDevParts > 0 || sellableGunParts > 0) {
       const hints: string[] = [];
@@ -149,50 +156,80 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
         hints.push(`另 ${devLockedCount} 个设备零件不可售（部署保护）`);
       }
       if (sellableGunParts > 0) {
-        hints.push(`可售枪械零件 ${sellableGunParts} 个（${WORKBENCH.gunPartSellPrice} 金/个）`);
+        if (gunRecommendedKeep > 0 && s.damagedWeapons > 0) {
+          hints.push(`枪械零件 ${gunRecommendedKeep} 个可手动出售（${WORKBENCH.gunPartSellPrice} 金/个），有可拆坏枪 ${s.damagedWeapons} 把兜底首修但建议保留以免拆枪`);
+          if (gunPurelyExtra > 0) hints.push(`另有可售枪械零件 ${gunPurelyExtra} 个（${WORKBENCH.gunPartSellPrice} 金/个）`);
+        } else {
+          hints.push(`可售枪械零件 ${sellableGunParts} 个（${WORKBENCH.gunPartSellPrice} 金/个）`);
+        }
       }
       if (gunLockedCount > 0) {
         hints.push(`另 ${gunLockedCount} 个枪械零件不可售（首修保护）`);
       }
+      const onlyRecommendedKeep =
+        (manuallySellableDevParts === devRecommendedKeep) &&
+        (sellableGunParts === gunRecommendedKeep);
       actions.push({
         id: 'go-market',
-        label: devRecommendedKeep > 0 && manuallySellableDevParts === devRecommendedKeep ? '去黑市查看零件' : '去黑市卖零件筹钱',
+        label: onlyRecommendedKeep ? '去黑市查看零件' : '去黑市卖零件筹钱',
         hint: `${hints.join('；')}（售出后须手动还款）。`,
         primary: actions.length === 0,
       });
     }
   }
 
-  // 4. 检查生产间是否确实能产弹赚钱（含已扣料在制批次、部分补料及按机台实际在岗人力核验）
+  // 4. 检查生产间是否确实能产弹赚钱（含装料台/加工台已扣料在制批次，按实际停工机台引回复员）
   const diag = diagnoseWorkshopGrid(s.workshop);
   const staffSnap = getWorkshopStaffSnapshot(s);
   const hasConnectedPress = diag.ok && diag.connectedPressIds.length > 0;
   const presses = Object.entries(s.workshop.layout).filter(
     ([id, c]) => c.type === 'press' && diag.connectedPressIds.includes(id),
   );
-  const loaders = Object.values(s.workshop.layout).filter((c) => c.type === 'loader');
+  const loaders = Object.entries(s.workshop.layout).filter(
+    ([id, c]) => c.type === 'loader' && diag.connectedLoaderIds.includes(id),
+  );
   const minMatCost = presses.reduce((min, [, c]) => {
     const r = RECIPES[c.recipe ?? 'pistol1'];
     return Math.min(min, r.materialsPerBatch);
   }, Infinity);
+
   const hasRunningConnectedPress = presses.some(([id]) => (staffSnap.pressStaff[id] ?? 0) > 0);
-  const hasUnstaffedInProgress = presses.some(
-    ([id, c]) => (Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) && (staffSnap.pressStaff[id] ?? 0) === 0,
+  const stalledLoaders = loaders.filter(
+    ([id, c]) =>
+      (Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe)) &&
+      (staffSnap.loaderStaff[id] ?? 0) === 0,
   );
+  const stalledPresses = presses.filter(
+    ([id, c]) =>
+      (Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) &&
+      (staffSnap.pressStaff[id] ?? 0) === 0,
+  );
+  const hasActiveLoaderBatch = loaders.some(
+    ([, c]) => Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe),
+  );
+  const loaderWaitingOnUnstaffedPress =
+    hasActiveLoaderBatch && !hasRunningConnectedPress && presses.length > 0;
   const hasInProgressOrBuffer =
     presses.some(([, c]) => Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) ||
-    loaders.some((c) => Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe));
+    hasActiveLoaderBatch;
   const missingMat = Number.isFinite(minMatCost) ? Math.max(0, minMatCost - s.materials) : Infinity;
   const canSupplyMat =
     hasInProgressOrBuffer ||
     (Number.isFinite(minMatCost) && s.materials >= minMatCost) ||
     (Number.isFinite(missingMat) && s.money >= missingMat * ECONOMY.materialPrice);
 
-  if (hasConnectedPress && hasUnstaffedInProgress && !hasRunningConnectedPress) {
+  const needRestaffLoader = stalledLoaders.length > 0;
+  const needRestaffPress = stalledPresses.length > 0 || loaderWaitingOnUnstaffedPress;
+
+  if (hasConnectedPress && (needRestaffLoader || needRestaffPress)) {
+    const stalledNames: string[] = [];
+    if (needRestaffLoader) stalledNames.push('装料台');
+    if (needRestaffPress) stalledNames.push('加工台');
+    const targetDesc = stalledNames.join('、');
     actions.push({
       id: 'go-production',
-      label: '去生产间复员/补工',
-      hint: '已投料的在制批次因加工台无人在岗而停工。请前往生产间为停工机台恢复人手（复员/补工），同批可继续产出。',
+      label: `去生产间复员/${targetDesc}补工`,
+      hint: `已投料的在制批次因${targetDesc}无人在岗而停工。请前往生产间为${targetDesc}恢复人手（复员/补工），同批可继续产出（不重复扣料）。`,
       primary: actions.length === 0,
     });
   } else if (hasConnectedPress && hasRunningConnectedPress && canSupplyMat) {
