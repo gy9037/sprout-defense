@@ -4251,6 +4251,27 @@ body > h1 {
 .cargo-grid .scanning {color:#b0ead3}
 .cargo-grid .scanning:after {content:'';position:absolute;inset:0;background:linear-gradient(transparent,#80e8c93a 47%,#b4ffdf 50%,transparent 52%);animation:sonar .5s linear infinite}
 @keyframes sonar {from {transform:translateY(-50%)} to {transform:translateY(50%)}}
+.cargo-grid .scanning {display:grid;place-items:center;position:relative}
+.cargo-grid .scanning:after {content:none}
+.loot-hidden-q {font-size:22px;font-weight:700;color:#5f8193;opacity:0.75}
+.loot-magnifier {position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;pointer-events:none;animation:mag-orbit 1.1s linear infinite}
+.loot-mag-svg {display:block;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.45));animation:mag-counter 1.1s linear infinite}
+@keyframes mag-orbit {
+  from {transform:rotate(0deg) translateX(13px)}
+  to {transform:rotate(360deg) translateX(13px)}
+}
+@keyframes mag-counter {
+  from {transform:rotate(0deg)}
+  to {transform:rotate(-360deg)}
+}
+.cargo-grid .rarity-epic {border-bottom-color:#f0b84b}
+.cargo-grid .rarity-rare {border-bottom-color:#7fb3e4}
+.cargo-grid .rarity-uncommon {border-bottom-color:#7fd1a8}
+.debt-summary {display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
+.debt-guide-actions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;margin-top:4px;font-size:12px}
+.task-red-dot {display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff5d5d;box-shadow:0 0 0 2px rgba(255,93,93,0.28);flex-shrink:0}
+.task-list-chain {display:grid;gap:8px;max-height:66dvh;overflow:auto;padding-right:2px}
+.task-row.active {border-color:#7fb3e4;background:rgba(36,68,86,0.6)}
 .cargo button[data-act=fast-case] {margin-top:12px}
 .modal .bay-preview {width:min(650px,93vw);box-sizing:border-box;max-height:91dvh;overflow:auto;border:1px solid #47616e;padding:24px;background:#162b36;border-radius:14px}
 .bay-preview h2 b {color:#94e7c6}
@@ -4275,7 +4296,7 @@ body > h1 {
 .bay-help button {margin:3px 6px 3px 0;color:#f8cc8e}
 .modal > [data-k="battle-settlement"] {max-height:85dvh;overflow:auto}
 .bench-inventory {grid-template-columns:repeat(auto-fit,minmax(114px,1fr))}
-@media(prefers-reduced-motion:reduce){.cargo-grid .scanning:after{animation:none;background:none}}
+@media(prefers-reduced-motion:reduce){.cargo-grid .scanning:after{animation:none;background:none}.loot-magnifier,.loot-mag-svg{animation:none}}
 
 .v17-nav-task {
   display: inline-flex;

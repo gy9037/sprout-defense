@@ -1,6 +1,10 @@
 import './ui/style.css';
 import { packedSquad, rosterView, type Seat } from './ui/roster.ts';
-import { cargoView, cargoModal, resultSlip, type Slip } from './ui/firstVoyage.ts';
+import { cargoKeys, cargoView, cargoModal, resultSlip, type Slip } from './ui/firstVoyage.ts';
+import type { Salvage } from './core/report.ts';
+import { evaluateDebtRecovery } from './core/debtGuide.ts';
+import { lootRevealDelayMs } from './core/lootReveal.ts';
+import { evaluateTaskBoard, markTaskBoardSeen } from './core/tasks.ts';
 import { seaBed } from './ui/seaBed.ts';
 import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
 let cue: ReturnType<typeof guideCue> = null;
@@ -160,6 +164,7 @@ let found: Report['salvage'];
 let revealed = -1;
 let scanTimer = 0;
 function resetCase() {
+  clearTimeout(scanTimer);
   clearInterval(scanTimer);
   revealed = -1;
   found = undefined;
@@ -684,14 +689,14 @@ function render(): void {
       ? `<div style="margin-top:12px">${s.lines.map((l) => lineCardView(s, l, idleWorkers(s), act.recruitBlock(s))).join('')}</div>`
       : '';
 
-  const sideMission = mode==='play' && isInProductionBay() && s.workbench.firstRifleRepaired && s.workshop.cols>=8 && s.workshop.cols<10;
+  const sideMission = false;
   let bodyHtml = '';
   if (tab === 'workshop') {
     if (workshopSub === 'deck') {
       bodyHtml = v17DeckView(s, { deckLabelsOn, pulseCls, expeditionPresetCounts });
     } else if (workshopSub === 'line') {
       bodyHtml = v17ProductionView(s, {
-        mission:sideMission ? mainlineGuideBar(s) : undefined,
+        mission: undefined,
         wsBuildMode,
         wsTool,
         wsSelected,
@@ -726,9 +731,12 @@ function render(): void {
       ${tabBtn('research', '研发', techSummary.readyCount > 0)}
       ${tabBtn('market', '黑市')}
       ${tabBtn('region', '区域图')}
-      <button data-act="open-tasks" class="v17-nav-task${taskPanelOpen ? ' on' : ''}${pulseCls('nav-tasks')}" data-k="nav-tasks">任务${act.isFirstAmmoTaskClaimable(s) ? `<span class="task-claim-badge" data-k="task-claim-badge">可领 +${ECONOMY.firstAmmoTaskReward}</span>` : ''}</button>
+      ${(() => {
+        const tb = evaluateTaskBoard(s);
+        return `<button data-act="open-tasks" class="v17-nav-task${taskPanelOpen ? ' on' : ''}${pulseCls('nav-tasks')}" data-k="nav-tasks">任务${tb.hasUnread ? '<span class="task-red-dot" data-k="task-red-dot" aria-label="任务有新动态"></span>' : ''}${tb.hasClaimable ? `<span class="task-claim-badge" data-k="task-claim-badge">可领 +${ECONOMY.firstAmmoTaskReward}</span>` : ''}</button>`;
+      })()}
     </nav>
-    ${mode === 'test' || (!sideMission && !cue && (s.workbench.firstRifleRepaired || (!isInProductionBay() && s.flags.guideSkipped))) ? mainlineGuideBar(s) : ''}
+    ${mode === 'test' ? mainlineGuideBar(s) : ''}
     ${mode === 'test' ? coachmarkBar(s) : cue ? guideHtml(cue) : ''}
     ${bodyHtml}
     ${v17OpsFooterView(s, { opsDrawerOpen, ledger, buildId: BUILD, mode, confirmingReset, pulseCls })}
@@ -836,33 +844,51 @@ function mainlineGuideBar(s: GameState): string {
 }
 
 function taskDrawerView(s: GameState): string {
-  const paid = Boolean(s.flags.firstAmmoTaskPaid);
-  const completed = paid || Boolean(s.flags.firstAmmoTaskCompleted);
-  const claimable = completed && !paid;
-  const statusBadge = paid
-    ? '<span class="badge ok" data-k="task-first-ammo-status">已领取</span>'
-    : claimable
-      ? '<span class="badge info" data-k="task-first-ammo-status">可领取</span>'
-      : '<span class="badge" data-k="task-first-ammo-status">未完成</span>';
+  const board = evaluateTaskBoard(s);
+  const rowsHtml = board.items
+    .map((it) => {
+      const isFirst = it.id === 'first_ammo';
+      const badgeCls = it.status === 'done' ? 'ok' : it.status === 'claimable' ? 'info' : it.status === 'active' ? 'info' : '';
+      const badgeText =
+        isFirst && it.status === 'done'
+          ? '已领取'
+          : it.status === 'done'
+            ? '已完成'
+            : it.status === 'claimable'
+              ? '可领取'
+              : it.status === 'active'
+                ? '进行中'
+                : '待解锁';
+      const rowK = isFirst ? 'task-first-ammo' : `task-${it.id}`;
+      const statusK = isFirst ? 'task-first-ammo-status' : `task-${it.id}-status`;
+      const btnHtml =
+        isFirst
+          ? `<button data-act="claim-first-ammo" class="${it.status === 'claimable' ? 'btn-primary' : 'btn-subtle'}" ${it.status === 'claimable' ? '' : 'disabled'}>${it.status === 'done' ? '已领取' : it.status === 'claimable' ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>`
+          : it.ctaAct && it.ctaLabel
+            ? `<button data-act="${it.ctaAct}" data-from-task="1" class="${it.status === 'active' ? 'btn-primary' : 'btn-subtle'}">${esc(it.ctaLabel)}</button>`
+            : '';
+      return `<div class="task-row ${it.status === 'claimable' ? 'claimable' : it.status === 'done' ? 'done' : it.status === 'active' ? 'active' : ''}" data-k="${rowK}">
+        <div class="task-row-info">
+          <div class="row" style="margin:0 0 4px;gap:8px">
+            <b>${esc(it.title)}</b>
+            <span class="badge ${badgeCls}" data-k="${statusK}">${badgeText}</span>
+          </div>
+          <div class="muted" style="font-size:12.5px">${esc(it.desc)}</div>
+        </div>
+        <div class="task-row-action">
+          ${it.rewardText ? `<span class="task-reward">${esc(it.rewardText)}</span>` : ''}
+          ${btnHtml}
+        </div>
+      </div>`;
+    })
+    .join('');
   return `<div class="modal" data-k="task-panel-backdrop">
     <section class="panel card task-panel" data-k="task-panel" role="dialog" aria-label="任务清单">
       <div class="row" style="justify-content:space-between;margin:0 0 10px">
         <h3 style="margin:0">任务清单</h3>
         <button data-act="close-tasks" class="btn-subtle" aria-label="关闭任务">关闭</button>
       </div>
-      <div class="task-row ${claimable ? 'claimable' : paid ? 'done' : ''}" data-k="task-first-ammo">
-        <div class="task-row-info">
-          <div class="row" style="margin:0 0 4px;gap:8px">
-            <b>首批弹药完工</b>
-            ${statusBadge}
-          </div>
-          <div class="muted" style="font-size:12.5px">完成首批一级手枪弹生产后，需在此手动领取启动资金（跳过引导、离线返回或刷新后仍可随时领取）。</div>
-        </div>
-        <div class="task-row-action">
-          <span class="task-reward">+${ECONOMY.firstAmmoTaskReward} 金</span>
-          <button data-act="claim-first-ammo" class="${claimable ? 'btn-primary' : 'btn-subtle'}" ${claimable ? '' : 'disabled'}>${paid ? '已领取' : claimable ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>
-        </div>
-      </div>
+      <div class="task-list-chain" data-k="task-list-chain">${rowsHtml}</div>
     </section>
   </div>`;
 }
@@ -960,7 +986,7 @@ function header(s: GameState): string {
   return `<header class="hud-topbar">
     <div class="hud-row">
       <span class="hud-pill">金币 <b data-k="money">${fmtNum(s.money)}</b>${wagePopText ? `<span class="float-pop wage" data-k="wage-pop">${esc(wagePopText)}</span>` : ''}</span>
-      <span class="hud-pill">原料 <b data-k="materials">${s.materials}</b></span>
+      <span class="hud-pill">${renderIcon('materials', '子弹原料', 16)} 原料 <b data-k="materials">${s.materials}</b></span>
       <span class="hud-pill">${renderIcon('pistol_ammo', '手枪弹', 16)} 手枪弹 <b data-k="pistol1">${s.ammo.pistol1}</b></span>
       ${s.learned.rifle1 || s.ammo.rifle1 > 0 ? `<span class="hud-pill">${renderIcon('rifle_ammo', '步枪弹', 16)} 步枪弹 <b data-k="rifle1">${s.ammo.rifle1}</b></span>` : ''}
       <span class="hud-pill">手枪 <b data-k="pistols">${s.pistols}</b></span>
@@ -1001,16 +1027,23 @@ function header(s: GameState): string {
       </span>
     </div>
 
-    ${
-      s.wageDebt > 0
-        ? `<div class="debt-bar" data-k="debt-bar">
-            <span class="warn"><b>欠薪 <span data-k="debt">${s.wageDebt}</span> 金</b>（清零前禁止招募，新收入不自动抵扣）</span>
-            <input id="repay" type="number" min="1" max="${Math.max(1, repayMax)}" value="${Math.max(0, repayVal)}" style="width:72px">
-            <button data-act="repay" ${repayMax <= 0 ? 'disabled' : ''}>偿还</button>
-            <button data-act="repay-all" class="btn-primary" ${repayMax <= 0 ? 'disabled' : ''}>一键还清（${repayMax} 金）</button>
-          </div>`
-        : ''
-    }
+    ${(() => {
+      if (s.wageDebt <= 0) return '';
+      const dg = evaluateDebtRecovery(s);
+      const actionBtns = dg.actions
+        .filter((a) => a.id !== 'repay-all')
+        .map((a) => `<button data-act="${a.id}" class="${a.primary ? 'btn-primary' : 'btn-subtle'}" title="${esc(a.hint)}">${esc(a.label)}</button>`)
+        .join('');
+      return `<div class="debt-bar" data-k="debt-bar">
+        <div class="debt-summary">
+          <span class="warn"><b>欠薪 <span data-k="debt">${dg.debt}</span> 金</b> · 现有 <b>${dg.money}</b> 金 · 差 <b data-k="debt-shortfall">${dg.shortfall}</b> 金（清零前禁止招募，新收入须手动还款）</span>
+          <input id="repay" type="number" min="1" max="${Math.max(1, repayMax)}" value="${Math.max(0, repayVal)}" style="width:72px">
+          <button data-act="repay" ${repayMax <= 0 ? 'disabled' : ''}>偿还</button>
+          <button data-act="repay-all" class="${dg.canFullRepay ? 'btn-primary' : ''}" ${repayMax <= 0 ? 'disabled' : ''}>${esc(dg.repayButtonLabel)}</button>
+        </div>
+        ${actionBtns ? `<div class="debt-guide-actions" data-k="debt-guide-actions">${actionBtns}</div>` : ''}
+      </div>`;
+    })()}
   </header>`;
 }
 
@@ -1616,7 +1649,7 @@ function warehouseView(s: GameState): string {
   const yardOwned = yard?.owner === 'player';
 
   const items: Array<{ id: string; slot: IconSlot; name: string; qty: number; unit: string; desc: string; dataK?: string }> = [
-    { id: 'materials', slot: 'warehouse', name: '子弹原料', qty: s.materials, unit: '份', desc: '生产手枪弹（2 料/批）与步枪弹（3 料/批）的基础原料；黑市价 2 金/份。' },
+    { id: 'materials', slot: 'materials', name: '子弹原料', qty: s.materials, unit: '份', desc: '生产手枪弹（2 料/批）与步枪弹（3 料/批）的基础原料；黑市价 2 金/份。' },
     { id: 'pistol1', slot: 'pistol_ammo', name: '一级手枪弹', qty: s.ammo.pistol1, unit: '发', desc: '适配手枪；1 批 = 12 发，当日独立阶梯收购（8 / 6 / 5 金/批）。' },
     { id: 'rifle1', slot: 'rifle_ammo', name: '一级步枪弹', qty: s.ammo.rifle1, unit: '发', desc: '适配 AK-47；1 批 = 12 发，当日独立阶梯收购（11 / 9 / 8 金/批）。' },
     { id: 'pistols', slot: 'pistol', name: '完好手枪', qty: s.pistols, unit: '把', desc: '基础副/主武器，黑市可购（12 金/把）。' },
@@ -3009,6 +3042,7 @@ function onClick(b: HTMLButtonElement): void {
   }
   const recipe = d.recipe as RecipeId;
   const line = d.line ?? '';
+  if (d.fromTask) taskPanelOpen = false;
   switch (d.act) {
     case 'register':
       state = register(kv, Date.now(), saveKey());
@@ -3132,9 +3166,15 @@ function onClick(b: HTMLButtonElement): void {
       repayInput = null;
       return run((s) => act.repayDebt(s, v));
     }
-    case 'repay-all':
+    case 'repay-all': {
       repayInput = null;
-      return run((s) => act.repayDebt(s, s.wageDebt), '已清零全部欠薪');
+      const amt = state ? Math.min(state.money, state.wageDebt) : 0;
+      const remain = state ? Math.max(0, state.wageDebt - amt) : 0;
+      return run(
+        (s) => act.repayDebt(s, Math.min(s.money, s.wageDebt)),
+        remain <= 0 ? '已清零全部欠薪' : `已偿还 ${amt} 金，仍欠 ${remain} 金`,
+      );
+    }
     case 'buy-mat':
       return run((s) => act.buyMaterials(s, Number(d.n)));
     case 'buy-devpart':
@@ -3148,10 +3188,18 @@ function onClick(b: HTMLButtonElement): void {
     case 'sell-ammo': {
       if (d.keep !== undefined) {
         const keep = Math.max(0, Number(d.keep));
-        return run((s) => act.sellAmmoKeepRounds(s, recipe, keep));
+        return run((s) => {
+          const r = act.sellAmmoKeepRounds(s, recipe, keep);
+          if (r.ok) s.flags.taskFirstSaleDone = true;
+          return r;
+        });
       }
       const batches = Math.max(1, Number(d.batches) || 1);
-      return run((s) => act.sellAmmoBatch(s, recipe, batches));
+      return run((s) => {
+        const r = act.sellAmmoBatch(s, recipe, batches);
+        if (r.ok) s.flags.taskFirstSaleDone = true;
+        return r;
+      });
     }
     case 'dismiss-idle':
       return run((s) => act.dismissIdleWorker(s, 1), '已免费遣散 1 名闲置雇佣工');
@@ -3294,18 +3342,28 @@ function onClick(b: HTMLButtonElement): void {
       }
       return;
     case 'open-case': {
-      const count = Number(b.closest<HTMLElement>('.cargo')?.dataset.count);
+      const cargoEl = b.closest<HTMLElement>('.cargo');
+      const keys = (cargoEl?.dataset.keys?.split(',').filter(Boolean) ?? []) as (keyof Salvage)[];
+      const fallbackKeys = found ? cargoKeys(found) : [];
+      const orderKeys = keys.length ? keys : fallbackKeys;
+      clearTimeout(scanTimer);
       clearInterval(scanTimer);
-      revealed=0;
-      scanTimer=window.setInterval(()=>{
-        revealed++;
-        if(revealed>=count) clearInterval(scanTimer);
-        render();
-      },500);
+      revealed = 0;
+      const stepNext = () => {
+        if (revealed >= orderKeys.length) return;
+        const delay = lootRevealDelayMs(orderKeys[revealed]!);
+        scanTimer = window.setTimeout(() => {
+          revealed++;
+          render();
+          if (revealed < orderKeys.length) stepNext();
+        }, delay);
+      };
       render();
+      stepNext();
       return;
     }
     case 'fast-case':
+      clearTimeout(scanTimer);
       clearInterval(scanTimer);
       revealed = 99;
       render();
@@ -3327,6 +3385,10 @@ function onClick(b: HTMLButtonElement): void {
       return;
     case 'open-tasks':
       taskPanelOpen = !taskPanelOpen;
+      if (taskPanelOpen && state) {
+        markTaskBoardSeen(state);
+        persist();
+      }
       render();
       return;
     case 'close-tasks':
@@ -3427,6 +3489,10 @@ function onClick(b: HTMLButtonElement): void {
       return;
     }
     case 'go-wreck':
+      if (state) {
+        markTipSeen(state, 'tour_bench_gap_seen');
+        persist();
+      }
       tab = 'region';
       selectedTileId = MAP_TILE_IDS.tutorialWreck;
       render();
