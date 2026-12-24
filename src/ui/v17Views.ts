@@ -12,6 +12,7 @@ import {
 } from '../core/config.ts';
 import { evaluateOfflineProfitability, forecast } from '../core/preview.ts';
 import { evaluateOfflineLampHint, summarizeRecentCashflow } from '../core/sim.ts';
+import { evaluateDebtRecovery } from '../core/debtGuide.ts';
 import { idleWorkers, productionWorkers, type GameState } from '../core/state.ts';
 import {
   DIR_ARROWS,
@@ -185,13 +186,13 @@ export function v17HeaderView(
         <div class="v17-crew-group" data-k="topbar-crew-group">
           <span class="v17-cap">待命船员 <strong data-k="idle">${idle}</strong><span class="v17-cap-sub">/ 雇佣 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span></span>
           <span class="v17-crew-quick">
-            <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${opts.pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
+            <button data-act="recruit" class="${recBlock ? '' : `btn-primary${opts.pulseCls('recruit')}`}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
           </span>
         </div>
       </div>
       <div class="v17-topbar-right v17-capsules" data-k="topbar-right">
         <button type="button" data-act="guide-first" class="v17-cap gold" title="查看金币来源和收支">金币 <strong data-k="money">${fmtNum(s.money)}</strong>${opts.wagePopText ? `<span class="float-pop wage" data-k="wage-pop">${esc(opts.wagePopText)}</span>` : ''}</button>
-        <span class="v17-cap">原料 <strong data-k="materials">${s.materials}</strong></span>
+        <span class="v17-cap">${renderIcon('materials', '子弹原料', 14)} 原料 <strong data-k="materials">${s.materials}</strong></span>
         <div class="v17-ammo-wrap${opts.ammoBreakdownOpen ? ' open' : ''}" data-k="ammo-dropdown-wrap">
           <button type="button" class="v17-cap v17-ammo-trigger" data-act="toggle-ammo-breakdown" aria-expanded="${Boolean(opts.ammoBreakdownOpen)}" title="悬停或点击查看各弹种库存明细">
             <span>弹药</span>
@@ -226,16 +227,27 @@ export function v17HeaderView(
         </div>
       </div>
     </div>
-    ${
-      s.wageDebt > 0
-        ? `<div class="debt-bar" data-k="debt-bar">
-            <span class="warn"><b>欠薪 <span data-k="debt">${s.wageDebt}</span> 金</b>（清零前禁止招募，新收入不自动抵扣）</span>
-            <input id="repay" type="number" min="1" max="${Math.max(1, repayMax)}" value="${Math.max(0, repayVal)}" style="width:72px">
-            <button data-act="repay" ${repayMax <= 0 ? 'disabled' : ''}>偿还</button>
-            <button data-act="repay-all" class="btn-primary" ${repayMax <= 0 ? 'disabled' : ''}>一键还清（${repayMax} 金）</button>
-          </div>`
-        : ''
-    }
+    ${(() => {
+      if (s.wageDebt <= 0) return '';
+      const dg = evaluateDebtRecovery(s);
+      const actionBtns = dg.actions
+        .filter((a) => a.id !== 'repay-all')
+        .map((a) => `<button data-act="${a.id}" class="${a.primary ? 'btn-primary' : 'btn-subtle'}" title="${esc(a.hint)}">${esc(a.label)}</button>`)
+        .join('');
+      return `<div class="debt-bar" data-k="debt-bar">
+        <div class="debt-summary">
+          <span class="warn"><b>欠薪 <span data-k="debt">${dg.debt}</span> 金</b> · 现有 <b>${dg.money}</b> 金 · 差 <b data-k="debt-shortfall">${dg.shortfall}</b> 金（清零前禁止招募，新收入须手动还款）</span>
+          <input id="repay" type="number" min="1" max="${Math.max(1, repayMax)}" value="${Math.max(0, repayVal)}" style="width:72px">
+          <button data-act="repay" ${repayMax <= 0 ? 'disabled' : ''}>偿还</button>
+          <button data-act="repay-all" class="${dg.canFullRepay ? 'btn-primary' : ''}" ${repayMax <= 0 ? 'disabled' : ''}>${esc(dg.repayButtonLabel)}</button>
+        </div>
+        ${actionBtns
+          ? `<div class="debt-guide-actions" data-k="debt-guide-actions">${actionBtns}<small class="muted">${esc(dg.actions.find((a) => a.id !== 'repay-all')?.hint ?? '')}</small></div>`
+          : !dg.canFullRepay && dg.status === 'no_path'
+            ? `<div class="debt-guide-actions" data-k="debt-guide-actions"><small class="warn">${esc(dg.passiveIncomeHint ?? '当前无待领任务奖励、整批可售物资或可续产条件，请留意据点周期补给或手动检查库存。')}</small></div>`
+            : ''}
+      </div>`;
+    })()}
   </header>`;
 }
 
@@ -591,7 +603,7 @@ export function v17ProductionView(
         body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, opts.wsSelected))}</div>`;
       } else if (existing.type === 'source') {
         body += `<div class="ws-pop-sec">
-          <div class="v17-pop-kv"><span>当前原料仓存</span><b>${s.materials} 份</b></div>
+          <div class="v17-pop-kv"><span>${renderIcon('materials', '子弹原料', 14)} 当前原料仓存</span><b>${s.materials} 份</b></div>
           <button class="v17-pop-link" data-tab="market">去黑市购料 →</button>
         </div>`;
       } else if (existing.type === 'bin') {
