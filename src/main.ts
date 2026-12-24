@@ -643,7 +643,7 @@ function setHtml(html: string): void {
   lastHtml = html;
   const detailsOpen = app.querySelector('.off-more[open]');
   const dialogScroll = new Map<string,number>();
-  app.querySelectorAll<HTMLElement>('.modal > [data-k],.v17-popover').forEach(el => {
+  app.querySelectorAll<HTMLElement>('.modal > [data-k],.task-list-chain,.v17-popover').forEach(el => {
     if (el.scrollTop) dialogScroll.set(el.dataset.k!,el.scrollTop);
   });
   app.innerHTML = html;
