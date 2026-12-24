@@ -26,6 +26,9 @@ test('RC2 统一人力体系：新档核心人力默认在基础线就位，选�
   assert.equal(s.lines[0]!.active, true);
   advance(s, 30_000);
   assert.equal(s.ammo.pistol1, 12);
+  assert.equal(s.money, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(act.claimFirstAmmoTask(s).ok, true);
   assert.equal(s.money, 40);
 
   // 招募 1 名普通队员后，产线点 +1 自动补普通队员，点 -1 优先撤回普通队员（便于出征）

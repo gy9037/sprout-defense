@@ -224,6 +224,9 @@ test('A19 新档正常阅读与操作节奏全路径（A01→A04→A05→A06→A
   assert.equal(act.setLineRecipe(s, 'base', 'pistol1').ok, true);
   assert.equal(act.setLineActive(s, 'base', true).ok, true);
   advance(s, 30_000);
+  assert.equal(s.money, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(act.claimFirstAmmoTask(s).ok, true);
   assert.equal(s.money, 40);
   assert.equal(s.ammo.pistol1, 12);
 
