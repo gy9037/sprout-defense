@@ -133,7 +133,11 @@ try {
  assert.equal(press21State.autoSellAmmo, true);
  if (await page.$('[data-ws-pop-close]')) await click('[data-ws-pop-close]');
  await next('[data-act=recruit]');
- await next('[data-tab=region]');
+ // ARK-27-1224-02: 先经甲板进入真实整备台看清图纸/金币缺口，再从整备台跳转至近海漂浮残骸
+ await next('[data-act=go-deck]');
+ await next('[data-deck-hot=workbench]');
+ await shot('bench-gap'+w);
+ await next('[data-act=go-wreck]');
  await shot('chart'+w);
  await next('[data-act=select-tile]');
  await next('[data-act=open-dispatch-modal]');
@@ -172,7 +176,14 @@ try {
  assert.deepEqual(afterSnap.devices, beforeSnap.devices, '扩舱居中后设备放置与朝向必须一致');
  assert.deepEqual(afterSnap.rel, beforeSnap.rel, '扩舱居中后设备相对坐标与尺寸必须一致');
  assert.equal(await page.$$eval('.new-bay',els=>els.length),0);
- assert.ok(await page.$('.mission-strip [data-act=go-salvage]'));
+ // ARK-27-1224-02: 统一任务框替代常驻顶部任务条；扩舱后结束引导前实际打开任务框，校验红点亮起→打开后清除与下一步真实目标展示
+ assert.ok(await page.$('[data-k="task-red-dot"]'), '扩舱解锁新任务后，任务按钮应亮红点');
+ await click('[data-act=open-tasks]');
+ await page.waitForSelector('[data-k="task-panel"]');
+ assert.equal(await page.$('[data-k="task-red-dot"]'), null, '打开任务框后红点应已清除');
+ assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).flags.taskBoxOpenedOnce, SAVE_KEY), true, '任务框应记录已打开一次');
+ assert.ok(await page.$('[data-k="task-panel"] [data-act=go-salvage]'), '任务框应提供近海据点直达入口');
+ await click('[data-act=close-tasks]');
  // 校验扩舱 8x4 四角格子均可真实点击
  for (const corner of ['0,0', '7,0', '0,3', '7,3']) {
   await click(`[data-ws-cell="${corner}"]`);
@@ -182,7 +193,8 @@ try {
   }
   if (await page.$('[data-ws-pop-close]')) await click('[data-ws-pop-close]');
  }
- await click('.mission-strip [data-act=go-salvage]');
+ await click('[data-act=open-tasks]');
+ await click('[data-k="task-panel"] [data-act=go-salvage]');
  await click('[data-act=open-dispatch-modal]');
  await click('[data-act=choose-crew]');
  await click('[data-gun=ak47]');
