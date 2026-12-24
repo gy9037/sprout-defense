@@ -106,16 +106,37 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
       body: s.expedition ? '倒计时结束后，船员自动归队。点击返航物资箱，逐件查看这次的收获。' : '已带回整备台图纸、零件和损坏的武器。下一步去甲板修复武器。',
       action: 'return', ready: s.world.tutorialWreckClaimed };
   }
-  if (s.world.tutorialWreckClaimed) {
+  const hasBenchProgress =
+    s.world.tutorialWreckClaimed ||
+    s.workbenchBlueprint >= WORKBENCH.researchBlueprintCost ||
+    s.workbench.researched ||
+    s.workbench.deployed;
+  if (hasBenchProgress) {
+    const needGold = !s.workbench.researched ? WORKBENCH.researchMoneyCost : s.workbench.deployed ? WORKBENCH.repairMoneyCost : 0;
+    const needParts = s.workbench.researched && !s.workbench.deployed && s.deviceParts < WORKBENCH.deployDevicePartsCost;
+    const hasSellableAmmo =
+      s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch ||
+      s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
+    if (s.money < needGold) {
+      if (ui.tab === 'market' || (ui.tab === 'workshop' && ui.room === 'line')) return null;
+      const route = toRoom('workbench', phase4);
+      if (route) return route;
+      return hasSellableAmmo
+        ? { target: '[data-act="go-market"]', phase: phase4, title: `还差 ${needGold - s.money} 金`, body: '可先去黑市卖弹筹钱，或回生产间继续产弹。' }
+        : { target: '[data-act="go-production"]', phase: phase4, title: `还差 ${needGold - s.money} 金`, body: '先回生产间产弹筹钱，凑够后再回整备台继续。' };
+    }
+    if (needParts) {
+      if (ui.tab === 'market') return null;
+      const route = toRoom('workbench', phase4);
+      if (route) return route;
+      return { target: '.bench-order', phase: phase4, title: '缺少设备零件', body: '可以到黑市购买设备零件，再回到这里部署。' };
+    }
     const route = toRoom('workbench', phase4);
     if (route) return route;
-    const needGold = !s.workbench.researched ? WORKBENCH.researchMoneyCost : s.workbench.deployed ? WORKBENCH.repairMoneyCost : 0;
-    if (s.money < needGold) return { target: '.bench-order', phase:phase4, title:`还差 ${needGold-s.money} 金`, body:'等产线卖弹，或返回生产间补充原料。' };
-    if (s.workbench.researched && !s.workbench.deployed && s.deviceParts < WORKBENCH.deployDevicePartsCost)
-      return { target: '.bench-order', phase:phase4, title:'缺少设备零件', body:'可以到黑市购买设备零件，再回到这里部署。' };
     if (!s.workbench.researched) return { target: '[data-act="wb-research"]', phase: phase4, title: '研究整备台', body: `用图纸和 ${WORKBENCH.researchMoneyCost} 金解锁设备。研究后还需要部署。` };
     if (!s.workbench.deployed) return { target: '[data-act="wb-deploy"]', phase: phase4, title: '部署整备台', body: `消耗 ${WORKBENCH.deployDevicePartsCost} 个设备零件，解锁拆解和维修。` };
     if (s.gunParts < WORKBENCH.repairGunPartsCost && s.damagedWeapons > 0) return { target: '[data-act="wb-dismantle-scrap"]', phase: phase4, title: '拆解待拆武器', body: '留下 AK-47。拆掉另一把损坏的武器，取出修枪用的零件。' };
+    if (!s.damagedTutorialAk47) return null;
     return { target: '[data-act="wb-repair-ak47"]', phase: phase4, title: '修好第一把步枪', body: `花 ${WORKBENCH.repairMoneyCost} 金和 ${WORKBENCH.repairGunPartsCost} 个枪械零件修复 AK-47，之后就能给小队配装。` };
   }
 
@@ -190,6 +211,7 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
       }
     }
   }
+  if (s.wageDebt > 0) return null;
   if (!s.workers) return { target: '[data-act="recruit"]', phase: phase2, title: '招募一名船员', body: `招募花 ${ECONOMY.recruitFee} 金，每分钟还要付 ${ECONOMY.wagePerWorkerPerMinute} 金工资。先让他待命，准备出海。` };
   if (!s.pistols) return { target: '[data-tab="market"]', phase:phase3, title:'补充手枪', body:'去黑市买一把手枪，再到区域图出发。' };
   if (!s.workbench.researched && s.workbenchBlueprint < WORKBENCH.researchBlueprintCost && !s.world.tutorialWreckClaimed && !isTipSeen(s, 'tour_bench_gap_seen')) {
@@ -232,8 +254,18 @@ export function placeGuide(root: HTMLElement, cue: Cue | null): void {
   target.classList.add('tour-target');
   const focus = panel ?? target;
   const bottom = innerHeight - 52;
+  let clipTop = 8;
+  let clipBottom = bottom;
+  for (let anc = focus.parentElement; anc && anc !== document.body; anc = anc.parentElement) {
+    const oy = getComputedStyle(anc).overflowY;
+    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+      const ar = anc.getBoundingClientRect();
+      clipTop = Math.max(clipTop, ar.top + 4);
+      clipBottom = Math.min(clipBottom, ar.bottom - 4);
+    }
+  }
   let rect = focus.getBoundingClientRect();
-  if (cue.target !== lastTarget && (rect.bottom > bottom || rect.top < 8)) {
+  if (cue.target !== lastTarget && (rect.bottom > clipBottom || rect.top < clipTop)) {
     focus.scrollIntoView({ block: 'center', behavior: 'instant' });
     rect = focus.getBoundingClientRect();
   }

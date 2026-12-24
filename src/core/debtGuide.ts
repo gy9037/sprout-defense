@@ -1,6 +1,5 @@
-import { ECONOMY, RECIPES } from './config.ts';
+import { ECONOMY, RECIPES, WORKBENCH } from './config.ts';
 import type { GameState } from './state.ts';
-import { idleWorkers } from './state.ts';
 import { isFirstAmmoTaskClaimable } from './actions.ts';
 import { diagnoseWorkshopGrid } from './workshopGrid.ts';
 
@@ -23,6 +22,7 @@ export interface DebtRecoveryPlan {
   status: 'none' | 'can_repay_full' | 'can_repay_partial' | 'need_income' | 'no_path';
   summary: string;
   repayButtonLabel: string;
+  passiveIncomeHint?: string;
   actions: DebtAction[];
 }
 
@@ -112,13 +112,17 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
       primary: actions.length === 0,
     });
   } else {
-    // 3. 检查是否可出售多余零件（不碰教学保护件）
-    const canSellDevParts = s.workbench.deployed && s.deviceParts > 0;
-    const canSellGunParts = s.workbench.firstRifleRepaired && s.gunParts > 0;
-    if (canSellDevParts || canSellGunParts) {
-      const partHint = canSellDevParts
-        ? `可售设备零件 ${s.deviceParts} 个（3 金/个）`
-        : `可售枪械零件 ${s.gunParts} 个（2 金/个）`;
+    // 3. 检查是否可出售多余零件（保留整备台部署/修复所需的教学保护件）
+    const sellableDevParts = s.workbench.deployed
+      ? s.deviceParts
+      : Math.max(0, s.deviceParts - WORKBENCH.deployDevicePartsCost);
+    const sellableGunParts = s.workbench.firstRifleRepaired
+      ? s.gunParts
+      : Math.max(0, s.gunParts - WORKBENCH.repairGunPartsCost);
+    if (sellableDevParts > 0 || sellableGunParts > 0) {
+      const partHint = sellableDevParts > 0
+        ? `可售设备零件 ${sellableDevParts} 个（3 金/个）`
+        : `可售枪械零件 ${sellableGunParts} 个（2 金/个）`;
       actions.push({
         id: 'go-market',
         label: '去黑市卖零件筹钱',
@@ -128,32 +132,44 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
     }
   }
 
-  // 4. 检查生产间是否确实能产弹赚钱（不空口建议无人/无料/断路产线）
+  // 4. 检查生产间是否确实能产弹赚钱（含已扣料在制批次、部分补料及在岗人力核验）
   const diag = diagnoseWorkshopGrid(s.workshop);
   const hasConnectedPress = diag.ok && diag.connectedPressIds.length > 0;
   const presses = Object.entries(s.workshop.layout).filter(
     ([id, c]) => c.type === 'press' && diag.connectedPressIds.includes(id),
   );
+  const loaders = Object.values(s.workshop.layout).filter((c) => c.type === 'loader');
   const minMatCost = presses.reduce((min, [, c]) => {
     const r = RECIPES[c.recipe ?? 'pistol1'];
     return Math.min(min, r.materialsPerBatch);
   }, Infinity);
-  const hasWorkingStaff =
-    s.captain.kind !== 'contract' || s.workers > 0 || idleWorkers(s) > 0;
-  const hasInProgressOrBuffer = presses.some(([, c]) => Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0);
+  const localWorkers = Math.max(0, s.workers - s.deployed);
+  const hasWorkingStaff = s.captain.kind !== 'contract' || localWorkers > 0;
+  const hasInProgressOrBuffer =
+    presses.some(([, c]) => Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) ||
+    loaders.some((c) => Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe));
+  const missingMat = Number.isFinite(minMatCost) ? Math.max(0, minMatCost - s.materials) : Infinity;
   const canSupplyMat =
     hasInProgressOrBuffer ||
     (Number.isFinite(minMatCost) && s.materials >= minMatCost) ||
-    (Number.isFinite(minMatCost) && s.money >= minMatCost * ECONOMY.materialPrice);
+    (Number.isFinite(missingMat) && s.money >= missingMat * ECONOMY.materialPrice);
 
   if (hasConnectedPress && hasWorkingStaff && canSupplyMat) {
     actions.push({
       id: 'go-production',
-      label: '去生产间产弹售卖',
-      hint: '产线具备续产条件：生产成批弹药并在黑市出售或开启直售，有收入后手动还款。',
+      label: hasInProgressOrBuffer && s.materials < minMatCost ? '查看在制批次' : '去生产间产弹售卖',
+      hint: hasInProgressOrBuffer && s.materials < minMatCost
+        ? '已投入原料的在制批次正在加工，等待完工成批后前往黑市售卖并手动还款。'
+        : '产线具备续产条件：生产成批弹药并在黑市出售或开启直售，有收入后手动还款。',
       primary: actions.length === 0,
     });
   }
+
+  // 5. 临时船长合同收入（每 30s +2 金，作为真实被动收入提示暴露，不污染主动操作列表）
+  const passiveIncomeHint =
+    s.captain.kind === 'contract'
+      ? `临时船长合同收益：每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金，到账后请手动还款。`
+      : undefined;
 
   const hasEarningPath = actions.some((a) => a.id !== 'repay-all');
   const status = !hasEarningPath
@@ -179,6 +195,7 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
     status,
     summary,
     repayButtonLabel,
+    ...(passiveIncomeHint ? { passiveIncomeHint } : {}),
     actions,
   };
 }

@@ -163,11 +163,13 @@ let lastFind = '';
 let found: Report['salvage'];
 let revealed = -1;
 let scanTimer = 0;
+const scanAnimStart = new Map<string, number>();
 function resetCase() {
   clearTimeout(scanTimer);
   clearInterval(scanTimer);
   revealed = -1;
   found = undefined;
+  scanAnimStart.clear();
 }
 function collectCargo(r:Report) {
   if (mode!=='play' || !r.salvage) return;
@@ -645,6 +647,22 @@ function setHtml(html: string): void {
     if (el.scrollTop) dialogScroll.set(el.dataset.k!,el.scrollTop);
   });
   app.innerHTML = html;
+  const activeScan = app.querySelector<HTMLElement>('.cargo-grid [data-scanning]');
+  if (activeScan) {
+    const sKey = activeScan.dataset.scanning ?? '';
+    let startAt = scanAnimStart.get(sKey);
+    if (startAt === undefined) {
+      startAt = performance.now();
+      scanAnimStart.set(sKey, startAt);
+    }
+    const offset = `-${Math.max(0, performance.now() - startAt).toFixed(1)}ms`;
+    const orb = activeScan.querySelector<HTMLElement>('.loot-magnifier');
+    const svg = activeScan.querySelector<HTMLElement>('.loot-mag-svg');
+    if (orb) orb.style.animationDelay = offset;
+    if (svg) svg.style.animationDelay = offset;
+  } else if (scanAnimStart.size > 0) {
+    scanAnimStart.clear();
+  }
   if (detailsOpen) app.querySelector('.off-more')?.setAttribute('open','');
   for (const [key,top] of dialogScroll) {
     const panel = app.querySelector<HTMLElement>(`[data-k="${key}"]`);
@@ -862,7 +880,7 @@ function taskDrawerView(s: GameState): string {
       const rowK = isFirst ? 'task-first-ammo' : `task-${it.id}`;
       const statusK = isFirst ? 'task-first-ammo-status' : `task-${it.id}-status`;
       const btnHtml =
-        isFirst
+        isFirst && (it.status === 'done' || it.status === 'claimable' || !it.ctaAct)
           ? `<button data-act="claim-first-ammo" class="${it.status === 'claimable' ? 'btn-primary' : 'btn-subtle'}" ${it.status === 'claimable' ? '' : 'disabled'}>${it.status === 'done' ? '已领取' : it.status === 'claimable' ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>`
           : it.ctaAct && it.ctaLabel
             ? `<button data-act="${it.ctaAct}" data-from-task="1" class="${it.status === 'active' ? 'btn-primary' : 'btn-subtle'}">${esc(it.ctaLabel)}</button>`
@@ -1022,7 +1040,7 @@ function header(s: GameState): string {
       </span>
       ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">总净耗 -${totalCashLoss}/分${prof.wagesPerMin > 0 ? `（含工资 -${prof.wagesPerMin}）` : ''}</span>` : ''}
       <span class="workforce-actions">
-        <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
+        <button data-act="recruit" class="${recBlock ? '' : `btn-primary${pulseCls('recruit')}`}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
         <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名闲置雇佣工">遣散闲置</button>
       </span>
     </div>
@@ -3327,6 +3345,16 @@ function onClick(b: HTMLButtonElement): void {
       return;
     case 'receipt-close':
       if (receipt === 'rifle') { tab = 'workshop'; workshopSub = 'line'; }
+      if (receipt === 'expand') {
+        receipt = null;
+        taskPanelOpen = true;
+        if (state) {
+          markTaskBoardSeen(state);
+          persist();
+        }
+        render();
+        return;
+      }
       receipt = null;
       render();
       return;
@@ -3435,11 +3463,30 @@ function onClick(b: HTMLButtonElement): void {
       render();
       return;
     case 'go-production':
+      taskPanelOpen = false;
+      dispatchModalTileId = null;
+      expeditionPresetCounts = {};
+      previewBay = false;
+      receipt = null;
       tab = 'workshop';
       workshopSub = 'line';
       render();
       return;
+    case 'go-market':
+      taskPanelOpen = false;
+      dispatchModalTileId = null;
+      expeditionPresetCounts = {};
+      previewBay = false;
+      receipt = null;
+      wsSelected = null;
+      wsQuickBuildCell = null;
+      tab = 'market';
+      marketSubTab = 'goods';
+      marketFilter = 'all';
+      render();
+      return;
     case 'go-workbench':
+      taskPanelOpen = false;
       dispatchModalTileId = null;
       expeditionPresetCounts = {};
       tab = 'workshop';
@@ -3447,6 +3494,7 @@ function onClick(b: HTMLButtonElement): void {
       render();
       return;
     case 'go-warehouse':
+      taskPanelOpen = false;
       tab = 'workshop';
       workshopSub = 'warehouse';
       render();

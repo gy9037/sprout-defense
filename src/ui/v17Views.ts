@@ -186,7 +186,7 @@ export function v17HeaderView(
         <div class="v17-crew-group" data-k="topbar-crew-group">
           <span class="v17-cap">待命船员 <strong data-k="idle">${idle}</strong><span class="v17-cap-sub">/ 雇佣 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span></span>
           <span class="v17-crew-quick">
-            <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}${opts.pulseCls('recruit')}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
+            <button data-act="recruit" class="${recBlock ? '' : `btn-primary${opts.pulseCls('recruit')}`}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋招募 ${ECONOMY.recruitFee}金</button>
           </span>
         </div>
       </div>
@@ -244,7 +244,7 @@ export function v17HeaderView(
         ${actionBtns
           ? `<div class="debt-guide-actions" data-k="debt-guide-actions">${actionBtns}<small class="muted">${esc(dg.actions.find((a) => a.id !== 'repay-all')?.hint ?? '')}</small></div>`
           : !dg.canFullRepay && dg.status === 'no_path'
-            ? `<div class="debt-guide-actions" data-k="debt-guide-actions"><small class="warn">当前无待领任务奖励、整批可售物资或可续产条件，请留意据点周期补给或手动检查库存。</small></div>`
+            ? `<div class="debt-guide-actions" data-k="debt-guide-actions"><small class="warn">${esc(dg.passiveIncomeHint ?? '当前无待领任务奖励、整批可售物资或可续产条件，请留意据点周期补给或手动检查库存。')}</small></div>`
             : ''}
       </div>`;
     })()}
