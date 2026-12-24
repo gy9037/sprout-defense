@@ -2,6 +2,8 @@ import { ECONOMY, RECIPES, TUTORIAL_WRECK_LOOT as loot, WORKBENCH as wb } from '
 import { type GameState } from '../core/state.ts';
 import * as act from '../core/actions.ts';
 import { renderIcon, renderV18LootIcon, type IconSlot } from '../assets/icons.ts';
+import { lootRevealRule } from '../core/lootReveal.ts';
+import { isFirstAmmoTaskClaimable } from '../core/actions.ts';
 
 import type { Salvage } from '../core/report.ts';
 import { WORKSHOP_ART } from '../assets/scenes.ts';
@@ -17,16 +19,28 @@ const manifest: [keyof Salvage, IconSlot,string][] = [
   ['materials','materials','子弹原料'],['deviceParts','device_part','设备零件'],['gunParts','gun_part','枪械零件'],
   ['damagedWeapons','damaged_weapon','待拆损坏武器'],['damagedTutorialAk47','ak47','待修 AK-47'],['workbenchBlueprint','blueprint','整备台图纸']
 ];
+export function cargoKeys(cargo: Salvage): (keyof Salvage)[] {
+  return manifest.filter(([key]) => cargo[key]).map(([key]) => key);
+}
 export function cargoView(cargo:Salvage, opened:number, first:boolean, battle=false) {
   const items = manifest.filter(([key])=>cargo[key]);
   if (!items.length) return '<p>本次没有额外物资。</p>';
   const done = opened>=items.length;
-  return `<div class="cargo" data-count="${items.length}">
-    <div class="cargo-head"><b>${first?'近海漂浮残骸':battle?'战场回收':'海上搜救'}</b><span>${opened<0?'封存完好':done?'已清点入库':`搜寻中　${opened} / ${items.length}`}</span></div>
+  const activeKey = opened >= 0 && opened < items.length ? items[opened]![0] : null;
+  const activeRule = activeKey ? lootRevealRule(activeKey) : null;
+  return `<div class="cargo" data-count="${items.length}" data-keys="${items.map(([k]) => k).join(',')}">
+    <div class="cargo-head"><b>${first?'近海漂浮残骸':battle?'战场回收':'海上搜救'}</b><span>${opened<0?'封存完好':done?'已清点入库':`清点中　${opened} / ${items.length}`}</span></div>
     ${opened<0 ? `<button class="case-lid" data-act="open-case"><img alt="" src="${WORKSHOP_ART.machineBin}"><strong>打开返航物资箱</strong><small>逐格查看小队带回的物资</small></button>`
-    : `<div class="cargo-grid">${items.map(([key,icon,name],i)=>i<opened?
-      `<div class="found ${key}" data-found="${key}" title="${name} ×${cargo[key]}">${renderV18LootIcon(icon,name,56)}<div class="cargo-caption"><b>${name}</b><span>×${cargo[key]}</span></div></div>`:
-      `<div class="${i===opened?'scanning':''}">${i===opened?'搜寻中':'？'}</div>`).join('')}</div>
+    : `<div class="cargo-grid">${items.map(([key,icon,name],i)=>{
+      const rule = lootRevealRule(key);
+      if (i < opened) {
+        return `<div class="found ${key} rarity-${rule.rarity}" data-found="${key}" data-rarity="${rule.rarity}" title="${name} ×${cargo[key]}（${rule.label}）">${renderV18LootIcon(icon,name,56)}<div class="cargo-caption"><b>${name}</b><span>×${cargo[key]}</span></div></div>`;
+      }
+      if (i === opened) {
+        return `<div class="scanning rarity-${activeRule?.rarity ?? 'common'}" data-scanning="${key}" data-delay="${rule.delayMs}" aria-label="放大镜清点中"><span class="loot-hidden-q">？</span><span class="loot-magnifier" aria-hidden="true"><svg class="loot-mag-svg" viewBox="0 0 36 36" width="34" height="34"><circle cx="15" cy="15" r="8" fill="rgba(180,255,223,0.16)" stroke="#b4ffdf" stroke-width="2.4"/><path d="M21 21L30 30" stroke="#ffd88d" stroke-width="3.2" stroke-linecap="round"/></svg></span></div>`;
+      }
+      return `<div class="unopened">？</div>`;
+    }).join('')}</div>
       ${!done?'<button data-act="fast-case">快速清点</button>':''}`}
     ${done&&!battle ? `<p>${first?'船员和装备已归队。用图纸研究整备台，再用零件部署。':'物资已入库，可以在工坊查看。'}</p>
     <button class="btn-primary" data-act="${first?'guide-return':'close-cargo'}">${first?'回甲板找整备台':'返回航程'}</button>`:''}
@@ -49,11 +63,32 @@ export function benchOrder(s: GameState) {
     : deploy ? ['wb-deploy','部署整备台','装好设备才能拆枪、修枪。完成后升至机械师Ⅱ级，可免费扩舱。',act.deployWorkbenchBlock(s)]
     : dismantle ? ['wb-dismantle-scrap','拆解损坏武器',`保留待修的 AK-47。拆掉另一把损坏武器，回收 ${wb.dismantleGunPartsYield} 个枪械零件。`,act.dismantleWeaponBlock(s,'damaged_weapon')]
     : ['wb-repair-ak47','修复 AK-47','将损坏的 AK-47 修成可出征的步枪。出征还需要步枪弹。',act.repairTutorialRifleBlock(s)];
+  const missingBlueprint = research && s.workbenchBlueprint < wb.researchBlueprintCost && !s.expedition && !s.world.tutorialWreckClaimed;
+  const missingWeapon = !research && !deploy && !dismantle && !s.damagedTutorialAk47 && !s.workbench.firstRifleRepaired && !s.expedition && !s.world.tutorialWreckClaimed;
+  const needGoldCost = research ? wb.researchMoneyCost : !deploy && !dismantle ? wb.repairMoneyCost : 0;
+  const missingGold = needGoldCost > 0 && s.money < needGoldCost;
+  const gapActions: string[] = [];
+  if (missingBlueprint) {
+    gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸寻图纸</button>');
+  } else if (missingWeapon) {
+    gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸取武器</button>');
+  } else if (missingGold) {
+    if (isFirstAmmoTaskClaimable(s)) {
+      gapActions.push(`<button class="btn-primary" data-act="open-tasks">领取任务 +${ECONOMY.firstAmmoTaskReward} 金</button>`);
+    } else if (s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch || s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch) {
+      gapActions.push('<button class="btn-primary" data-act="go-market">去黑市卖弹筹钱</button>');
+    } else {
+      gapActions.push('<button class="btn-subtle" data-act="go-production">去生产间产弹筹钱</button>');
+    }
+  }
   return `<div class="bench-order">
     <div class="voyage-kicker">回收整备台　/　${research ? '01 研究' : deploy ? '02 部署' : dismantle ? '03 拆解' : '04 修复'}</div>
     <h2>${title}</h2><p>${detail}</p>${stocks(rows)}
     ${blocked ? `<p class="warn">${blocked}</p>` : ''}
-    <button class="btn-primary" data-act="${action}" ${blocked ? 'disabled' : ''}>${title}</button>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn-primary" data-act="${action}" ${blocked ? 'disabled' : ''}>${title}</button>
+      ${gapActions.join('')}
+    </div>
   </div>`;
 }
 

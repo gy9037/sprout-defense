@@ -6,6 +6,7 @@ export type OnboardingTipId =
   | 'tour_build'
   | 'tour_started'
   | 'tour_inspected'
+  | 'tour_bench_gap_seen'
   | 'tour_wreck_selected'
   | 'tour_dispatched'
   | 'step1_first_batch'
