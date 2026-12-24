@@ -168,7 +168,14 @@ try {
  assert.equal((await page.$$('.v17-slot')).length,24);
  await next('[data-ws-act=expand]');
  await click('[data-ws-act=expand-confirm]');
+ assert.ok(await page.$('[data-k="task-red-dot"]'), '扩舱解锁新任务后，任务按钮应亮红点');
  await receipt('expand');
+ // SD-8032399090: 点「查看主线任务」必须实际打开任务框并展示下一步目标后再结业
+ await page.waitForSelector('[data-k="task-panel"]');
+ assert.equal(await page.$('[data-k="task-red-dot"]'), null, '打开任务框后红点应已清除');
+ assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).flags.taskBoxOpenedOnce, SAVE_KEY), true, '任务框应记录已打开一次');
+ assert.ok(await page.$('[data-k="task-panel"] [data-act=go-salvage]'), '任务框应提供近海据点直达入口');
+ await click('[data-act=close-tasks]');
  await shot('after'+w);
  const afterSnap=await layoutSnapshot();
  console.log('layout-check', { before: beforeSnap.occupied, after: afterSnap.occupied });
@@ -176,14 +183,6 @@ try {
  assert.deepEqual(afterSnap.devices, beforeSnap.devices, '扩舱居中后设备放置与朝向必须一致');
  assert.deepEqual(afterSnap.rel, beforeSnap.rel, '扩舱居中后设备相对坐标与尺寸必须一致');
  assert.equal(await page.$$eval('.new-bay',els=>els.length),0);
- // ARK-27-1224-02: 统一任务框替代常驻顶部任务条；扩舱后结束引导前实际打开任务框，校验红点亮起→打开后清除与下一步真实目标展示
- assert.ok(await page.$('[data-k="task-red-dot"]'), '扩舱解锁新任务后，任务按钮应亮红点');
- await click('[data-act=open-tasks]');
- await page.waitForSelector('[data-k="task-panel"]');
- assert.equal(await page.$('[data-k="task-red-dot"]'), null, '打开任务框后红点应已清除');
- assert.equal(await page.evaluate(k => JSON.parse(localStorage.getItem(k)).flags.taskBoxOpenedOnce, SAVE_KEY), true, '任务框应记录已打开一次');
- assert.ok(await page.$('[data-k="task-panel"] [data-act=go-salvage]'), '任务框应提供近海据点直达入口');
- await click('[data-act=close-tasks]');
  // 校验扩舱 8x4 四角格子均可真实点击
  for (const corner of ['0,0', '7,0', '0,3', '7,3']) {
   await click(`[data-ws-cell="${corner}"]`);

@@ -3353,6 +3353,8 @@ function onClick(b: HTMLButtonElement): void {
           persist();
         }
         render();
+        app.querySelector<HTMLElement>('[data-k="task-list-chain"] .task-row.claimable, [data-k="task-list-chain"] .task-row.active')
+          ?.scrollIntoView({ block: 'center', behavior: 'instant' });
         return;
       }
       receipt = null;
@@ -3418,6 +3420,10 @@ function onClick(b: HTMLButtonElement): void {
         persist();
       }
       render();
+      if (taskPanelOpen) {
+        app.querySelector<HTMLElement>('[data-k="task-list-chain"] .task-row.claimable, [data-k="task-list-chain"] .task-row.active')
+          ?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
       return;
     case 'close-tasks':
       taskPanelOpen = false;

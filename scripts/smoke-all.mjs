@@ -726,6 +726,9 @@ try {
       if (await page.$('[data-act="receipt-close"]')) {
         await click('[data-act="receipt-close"]');
       }
+      if (await page.$('[data-act="close-tasks"]')) {
+        await click('[data-act="close-tasks"]');
+      }
       await delay(150);
       await checkLayout(`${cols}x${rows}`, cols, rows);
     }
