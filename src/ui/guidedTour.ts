@@ -88,10 +88,16 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   }
   if (s.workbench.firstRifleRepaired) {
     const cap = gridCapForLevel(s.mechanicLevel);
-    if (s.workshop.cols >= cap.cols && s.workshop.rows >= cap.rows) return null;
-    const route = toRoom('line', '扩舱');
-    return route ?? { target: '[data-ws-act="expand"]', phase: '05  /  扩舱', title: '点开扩舱预览',
-      body: `${expansionReason(s.mechanicLevel)}，已满足扩舱条件。从 ${s.workshop.cols}×${s.workshop.rows} 扩至 ${cap.cols}×${cap.rows}，新增 ${cap.cols * cap.rows - s.workshop.cols * s.workshop.rows} 格。原产线留在原位。` };
+    if (s.workshop.cols < cap.cols || s.workshop.rows < cap.rows) {
+      const route = toRoom('line', '扩舱');
+      return route ?? { target: '[data-ws-act="expand"]', phase: '05  /  扩舱', title: '点开扩舱预览',
+        body: `${expansionReason(s.mechanicLevel)}，已满足扩舱条件。从 ${s.workshop.cols}×${s.workshop.rows} 扩至 ${cap.cols}×${cap.rows}，新增 ${cap.cols * cap.rows - s.workshop.cols * s.workshop.rows} 格。原产线留在原位。` };
+    }
+    if (!s.flags.taskBoxOpenedOnce) {
+      return { target: '[data-act="open-tasks"]', phase: '05  /  任务', title: '打开任务框查看下一步',
+        body: '点击上方「任务」按钮，查看下一步可执行的真实目标与直达入口；后续所有阶段目标均汇总在此。' };
+    }
+    return null;
   }
   if (s.expedition || (isTipSeen(s, 'tour_dispatched') && !isTipSeen(s, 'step3_safe_wreck') && s.world.tutorialWreckClaimed)) {
     if (s.expedition && s.expedition.targetTileId !== wreck) return null;
@@ -186,6 +192,11 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   }
   if (!s.workers) return { target: '[data-act="recruit"]', phase: phase2, title: '招募一名船员', body: `招募花 ${ECONOMY.recruitFee} 金，每分钟还要付 ${ECONOMY.wagePerWorkerPerMinute} 金工资。先让他待命，准备出海。` };
   if (!s.pistols) return { target: '[data-tab="market"]', phase:phase3, title:'补充手枪', body:'去黑市买一把手枪，再到区域图出发。' };
+  if (!s.workbench.researched && s.workbenchBlueprint < WORKBENCH.researchBlueprintCost && !s.world.tutorialWreckClaimed && !isTipSeen(s, 'tour_bench_gap_seen')) {
+    const route = toRoom('workbench', phase3);
+    if (route) return { ...route, title: '先去整备台查看缺口', body: `研究整备台需要 ${WORKBENCH.researchBlueprintCost} 张图纸与 ${WORKBENCH.researchMoneyCost} 金。先看清缺口，再去出海搜寻。` };
+    return { target: '[data-act="go-wreck"]', phase: phase3, title: '缺整备台图纸 · 前往残骸', body: `当前图纸 ${s.workbenchBlueprint}/${WORKBENCH.researchBlueprintCost}，金币 ${s.money}/${WORKBENCH.researchMoneyCost}。点按钮前往近海漂浮残骸搜寻图纸。` };
+  }
   if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '打开区域图', body: '去附近的残骸搜寻图纸。第一次出海不用战斗。' };
   if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能找到整备台图纸。点选地图上的残骸，查看出征入口。' };
   return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」检查配装', body: '先查看小队和弹药。下一步确认后才会派出船员。' };

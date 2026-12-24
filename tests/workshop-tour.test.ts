@@ -96,6 +96,11 @@ test('提前开启直售后，引导玩家手动留弹，库存足够才回到�
   assert.equal(s.ammo.pistol1, 12);
   assert.equal(guideCue(s, ui)?.target, '[data-press-auto-sell="2,1"]');
   setPressAutomation(s, '2,1', { autoSellAmmo: true });
+  // V0.1.1：先去整备台看清图纸/金币缺口，再引导去区域图残骸
+  assert.equal(guideCue(s, ui)?.target, '[data-act="go-deck"]');
+  assert.equal(guideCue(s, { ...ui, room: 'deck' })?.target, '[data-deck-hot="workbench"]');
+  assert.equal(guideCue(s, { ...ui, room: 'workbench' })?.target, '[data-act="go-wreck"]');
+  markTipSeen(s, 'tour_bench_gap_seen');
   assert.equal(guideCue(s, ui)?.target, '[data-tab="region"]');
 });
 
@@ -200,7 +205,11 @@ test('每级扩舱保留设备、方向和库存，旧版稍后提示不阻止�
     assert.deepEqual([s.workshop.cols,s.workshop.rows],[cols,rows]);
     assert.deepEqual(s.workshop.layout,original);
     assert.equal(s.materials,2);
+    // V0.1.1：结束引导前须先实际打开任务框查看下一步目标
+    assert.equal(guideCue(s,ui)?.target,'[data-act="open-tasks"]');
+    s.flags.taskBoxOpenedOnce = true;
     assert.equal(guideCue(s,ui),null);
+    s.flags.taskBoxOpenedOnce = false;
   }
 });
 

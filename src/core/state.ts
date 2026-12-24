@@ -113,6 +113,12 @@ export interface GameState {
     seenTips?: Partial<Record<OnboardingTipId, boolean>>;
     /** RC9 主线最高已达成里程碑（1..5），单调递增、持久化不倒退 */
     mainlineStepReached?: number;
+    /** V0.1.1 任务框已读签名（变更时显示红点，打开后清除且刷新不重复提醒） */
+    taskSeenSig?: string;
+    /** V0.1.1 引导收尾前玩家是否已实际打开过任务框 */
+    taskBoxOpenedOnce?: boolean;
+    /** V0.1.1 是否已发生真实首笔售弹（跨日保留） */
+    taskFirstSaleDone?: boolean;
   };
   pistols: number;
   /** 完好 AK-47 库存 */
