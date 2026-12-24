@@ -383,6 +383,12 @@ export function stepExpedition(s: GameState, dt: number, report: Report): void {
     const tile = findTile(s.world, exp.targetTileId);
     if (tile && tile.kind === 'explore_spot') {
       const outcome = resolveExploreSpot(s, tile, report);
+      if (outcome.kind !== 'closed') {
+        const cargo = report.salvage ??= {};
+        const key = outcome.kind==='resource-only' ? 'materials' :
+          outcome.grade==='common' ? 'deviceParts' : outcome.grade==='uncommon' ? 'gunParts' : 'damagedWeapons';
+        cargo[key]=(cargo[key]??0)+(outcome.kind==='resource-only'?outcome.materials:1);
+      }
       s.expedition = null;
       if (s.autoLoopExplore[tile.id]) {
         const stats =
