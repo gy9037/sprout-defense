@@ -3675,6 +3675,7 @@ export function placeWorkshopCell(
   let prevInProgressRecipe: RecipeId | undefined;
   let prevPendingDeliveryRecipe: RecipeId | null | undefined;
   let prevTargetPressId: string | undefined;
+  let prevLastTargetPressId: string | undefined;
   let prevInputBuffer = 0;
   let prevProgressMs = 0;
   let prevAutoBuy = false;
@@ -3688,6 +3689,7 @@ export function placeWorkshopCell(
     prevInProgressRecipe = src.inProgressRecipe;
     prevPendingDeliveryRecipe = src.pendingDeliveryRecipe;
     prevTargetPressId = src.targetPressId;
+    prevLastTargetPressId = src.lastTargetPressId;
     prevInputBuffer = Math.max(0, Math.min(PRESS_BUFFER_CAP, Math.floor(src.inputBuffer ?? 0)));
     prevProgressMs = src.progressMs ?? 0;
     prevAutoBuy = Boolean(src.autoBuyMaterials);
@@ -3721,6 +3723,9 @@ export function placeWorkshopCell(
       ...(prevInProgressRecipe ? { inProgressRecipe: prevInProgressRecipe } : {}),
       ...(prevPendingDeliveryRecipe ? { pendingDeliveryRecipe: prevPendingDeliveryRecipe } : {}),
       ...(prevTargetPressId ? { targetPressId: prevTargetPressId } : {}),
+      ...(prevLastTargetPressId && (prevInProgress || Boolean(prevPendingDeliveryRecipe))
+        ? { lastTargetPressId: prevLastTargetPressId }
+        : {}),
       progressMs: prevProgressMs,
     };
   } else {
@@ -3808,6 +3813,7 @@ export function setPressRecipe(s: GameState, id: string, recipe: RecipeId): Work
         s.materials += RECIPES[pRec].materialsPerBatch;
         lCell.pendingDeliveryRecipe = null;
         lCell.targetPressId = undefined;
+        lCell.lastTargetPressId = undefined;
       } else if (lCell.targetPressId === id) {
         lCell.targetPressId = undefined;
       }
@@ -3820,6 +3826,7 @@ export function setPressRecipe(s: GameState, id: string, recipe: RecipeId): Work
         lCell.progressMs = 0;
         lCell.inProgressRecipe = undefined;
         lCell.targetPressId = undefined;
+        lCell.lastTargetPressId = undefined;
       } else if (lCell.targetPressId === id) {
         lCell.targetPressId = undefined;
       }
