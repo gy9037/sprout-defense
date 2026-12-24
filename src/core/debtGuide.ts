@@ -1,0 +1,287 @@
+import { ECONOMY, RECIPES, WORKBENCH } from './config.ts';
+import type { GameState } from './state.ts';
+import { isFirstAmmoTaskClaimable } from './actions.ts';
+import { diagnoseWorkshopGrid, getWorkshopStaffSnapshot } from './workshopGrid.ts';
+
+export type DebtActionId = 'repay-all' | 'open-tasks' | 'go-market' | 'go-production' | 'contract-on';
+
+export interface DebtAction {
+  id: DebtActionId;
+  label: string;
+  hint: string;
+  primary?: boolean;
+}
+
+export interface DebtRecoveryPlan {
+  hasDebt: boolean;
+  debt: number;
+  money: number;
+  shortfall: number;
+  repayMax: number;
+  canFullRepay: boolean;
+  status: 'none' | 'can_repay_full' | 'can_repay_partial' | 'need_income' | 'no_path';
+  summary: string;
+  repayButtonLabel: string;
+  passiveIncomeHint?: string;
+  actions: DebtAction[];
+}
+
+/**
+ * 评估欠薪状态与可执行解法（纯函数，不改状态、不推荐被锁招募、不编造空转途径）。
+ */
+export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
+  const debt = Math.max(0, Math.floor(s.wageDebt));
+  const money = Math.max(0, Math.floor(s.money));
+  if (debt <= 0) {
+    return {
+      hasDebt: false,
+      debt: 0,
+      money,
+      shortfall: 0,
+      repayMax: 0,
+      canFullRepay: false,
+      status: 'none',
+      summary: '',
+      repayButtonLabel: '',
+      actions: [],
+    };
+  }
+
+  const repayMax = Math.min(money, debt);
+  const shortfall = Math.max(0, debt - money);
+  const canFullRepay = money >= debt;
+  const repayButtonLabel = canFullRepay
+    ? `一键还清（${repayMax} 金）`
+    : repayMax > 0
+      ? `偿还 ${repayMax} 金（仍欠 ${shortfall} 金）`
+      : `资金不足（差 ${shortfall} 金）`;
+
+  const actions: DebtAction[] = [];
+
+  if (canFullRepay) {
+    actions.push({
+      id: 'repay-all',
+      label: `立即还清 ${debt} 金`,
+      hint: '资金已足够，手动还款即可清零欠薪并解除招募限制。',
+      primary: true,
+    });
+    return {
+      hasDebt: true,
+      debt,
+      money,
+      shortfall: 0,
+      repayMax,
+      canFullRepay: true,
+      status: 'can_repay_full',
+      summary: `欠薪 ${debt} 金 · 现有 ${money} 金 · 差 0 金（新收入须手动还款）`,
+      repayButtonLabel,
+      actions,
+    };
+  }
+
+  if (repayMax > 0) {
+    actions.push({
+      id: 'repay-all',
+      label: `先还 ${repayMax} 金`,
+      hint: `先减少欠薪至 ${shortfall} 金；剩余欠薪需筹钱后手动偿还。`,
+      primary: true,
+    });
+  }
+
+  // 1. 优先检查可领任务奖励
+  if (isFirstAmmoTaskClaimable(s)) {
+    actions.push({
+      id: 'open-tasks',
+      label: `领取任务 +${ECONOMY.firstAmmoTaskReward} 金`,
+      hint: '首批弹药奖励待领取，领到后请手动点击偿还欠薪。',
+      primary: actions.length === 0,
+    });
+  }
+
+  // 2. 检查可整批出售的弹药库存（提示出征保留弹药）
+  const pistolBatches = Math.floor(s.ammo.pistol1 / RECIPES.pistol1.roundsPerBatch);
+  const rifleBatches = Math.floor(s.ammo.rifle1 / RECIPES.rifle1.roundsPerBatch);
+  if (pistolBatches > 0 || rifleBatches > 0) {
+    const parts: string[] = [];
+    if (pistolBatches > 0) parts.push(`手枪弹 ${pistolBatches} 批`);
+    if (rifleBatches > 0) parts.push(`步枪弹 ${rifleBatches} 批`);
+    actions.push({
+      id: 'go-market',
+      label: '去黑市卖弹筹钱',
+      hint: `可售库存：${parts.join('、')}（建议留意出征所需备弹；售出后须手动还款）。`,
+      primary: actions.length === 0,
+    });
+  } else {
+    // 3. 检查是否可出售零件，严格与 workbench.ts 保护判定对齐，区分「可售」「建议保留」与「不可售（教学硬保护）」
+    const devHardLocked = !s.workbench.deployed && s.world.tutorialWreckClaimed;
+    const manuallySellableDevParts = s.workbench.deployed
+      ? s.deviceParts
+      : devHardLocked
+        ? Math.max(0, s.deviceParts - WORKBENCH.deployDevicePartsCost)
+        : s.deviceParts;
+    const devRecommendedKeep =
+      !s.workbench.deployed && !devHardLocked
+        ? Math.min(s.deviceParts, WORKBENCH.deployDevicePartsCost)
+        : 0;
+    const devLockedCount = devHardLocked
+      ? Math.min(s.deviceParts, WORKBENCH.deployDevicePartsCost)
+      : 0;
+
+    const gunHardLocked = !s.workbench.firstRifleRepaired;
+    const potentialGunParts = s.gunParts + s.damagedWeapons * WORKBENCH.dismantleGunPartsYield;
+    const minKeepGunParts = gunHardLocked ? WORKBENCH.repairGunPartsCost : 0;
+    const sellableGunParts = Math.min(
+      s.gunParts,
+      Math.max(0, potentialGunParts - minKeepGunParts),
+    );
+    const gunLockedCount = Math.max(0, s.gunParts - sellableGunParts);
+    const gunRecommendedKeep =
+      gunHardLocked && sellableGunParts > 0
+        ? Math.max(0, Math.min(sellableGunParts, WORKBENCH.repairGunPartsCost - gunLockedCount))
+        : 0;
+    const gunPurelyExtra = Math.max(0, sellableGunParts - gunRecommendedKeep);
+
+    if (manuallySellableDevParts > 0 || sellableGunParts > 0) {
+      const hints: string[] = [];
+      if (manuallySellableDevParts > 0) {
+        if (devRecommendedKeep > 0) {
+          hints.push(`设备零件 ${devRecommendedKeep} 个可手动出售（${ECONOMY.devicePartSellPrice} 金/个），但建议保留用于部署整备台（不自动出售）`);
+          const extraDev = manuallySellableDevParts - devRecommendedKeep;
+          if (extraDev > 0) hints.push(`另有可售设备零件 ${extraDev} 个（${ECONOMY.devicePartSellPrice} 金/个）`);
+        } else {
+          hints.push(`可售设备零件 ${manuallySellableDevParts} 个（${ECONOMY.devicePartSellPrice} 金/个）`);
+        }
+      }
+      if (devLockedCount > 0) {
+        hints.push(`另 ${devLockedCount} 个设备零件不可售（部署保护）`);
+      }
+      if (sellableGunParts > 0) {
+        if (gunRecommendedKeep > 0 && s.damagedWeapons > 0) {
+          hints.push(`枪械零件 ${gunRecommendedKeep} 个可手动出售（${WORKBENCH.gunPartSellPrice} 金/个），有可拆坏枪 ${s.damagedWeapons} 把兜底首修但建议保留以免拆枪`);
+          if (gunPurelyExtra > 0) hints.push(`另有可售枪械零件 ${gunPurelyExtra} 个（${WORKBENCH.gunPartSellPrice} 金/个）`);
+        } else {
+          hints.push(`可售枪械零件 ${sellableGunParts} 个（${WORKBENCH.gunPartSellPrice} 金/个）`);
+        }
+      }
+      if (gunLockedCount > 0) {
+        hints.push(`另 ${gunLockedCount} 个枪械零件不可售（首修保护）`);
+      }
+      const onlyRecommendedKeep =
+        (manuallySellableDevParts === devRecommendedKeep) &&
+        (sellableGunParts === gunRecommendedKeep);
+      actions.push({
+        id: 'go-market',
+        label: onlyRecommendedKeep ? '去黑市查看零件' : '去黑市卖零件筹钱',
+        hint: `${hints.join('；')}（售出后须手动还款）。`,
+        primary: actions.length === 0,
+      });
+    }
+  }
+
+  // 4. 检查生产间是否确实能产弹赚钱（含装料台/加工台已扣料在制批次，按实际停工机台引回复员）
+  const diag = diagnoseWorkshopGrid(s.workshop);
+  const staffSnap = getWorkshopStaffSnapshot(s);
+  const hasConnectedPress = diag.ok && diag.connectedPressIds.length > 0;
+  const presses = Object.entries(s.workshop.layout).filter(
+    ([id, c]) => c.type === 'press' && diag.connectedPressIds.includes(id),
+  );
+  const loaders = Object.entries(s.workshop.layout).filter(
+    ([id, c]) => c.type === 'loader' && diag.connectedLoaderIds.includes(id),
+  );
+  const minMatCost = presses.reduce((min, [, c]) => {
+    const r = RECIPES[c.recipe ?? 'pistol1'];
+    return Math.min(min, r.materialsPerBatch);
+  }, Infinity);
+
+  const hasRunningConnectedPress = presses.some(([id]) => (staffSnap.pressStaff[id] ?? 0) > 0);
+  const stalledLoaders = loaders.filter(
+    ([id, c]) =>
+      (Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe)) &&
+      (staffSnap.loaderStaff[id] ?? 0) === 0,
+  );
+  const stalledPresses = presses.filter(
+    ([id, c]) =>
+      (Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) &&
+      (staffSnap.pressStaff[id] ?? 0) === 0,
+  );
+  const hasActiveLoaderBatch = loaders.some(
+    ([, c]) => Boolean(c.inProgress) || Boolean(c.pendingDeliveryRecipe),
+  );
+  const loaderWaitingOnUnstaffedPress =
+    hasActiveLoaderBatch && !hasRunningConnectedPress && presses.length > 0;
+  const hasInProgressOrBuffer =
+    presses.some(([, c]) => Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) ||
+    hasActiveLoaderBatch;
+  const missingMat = Number.isFinite(minMatCost) ? Math.max(0, minMatCost - s.materials) : Infinity;
+  const canSupplyMat =
+    hasInProgressOrBuffer ||
+    (Number.isFinite(minMatCost) && s.materials >= minMatCost) ||
+    (Number.isFinite(missingMat) && s.money >= missingMat * ECONOMY.materialPrice);
+
+  const needRestaffLoader = stalledLoaders.length > 0;
+  const needRestaffPress = stalledPresses.length > 0 || loaderWaitingOnUnstaffedPress;
+
+  if (hasConnectedPress && (needRestaffLoader || needRestaffPress)) {
+    const stalledNames: string[] = [];
+    if (needRestaffLoader) stalledNames.push('装料台');
+    if (needRestaffPress) stalledNames.push('加工台');
+    const targetDesc = stalledNames.join('、');
+    actions.push({
+      id: 'go-production',
+      label: `去生产间复员/${targetDesc}补工`,
+      hint: `已投料的在制批次因${targetDesc}无人在岗而停工。请前往生产间为${targetDesc}恢复人手（复员/补工），同批可继续产出（不重复扣料）。`,
+      primary: actions.length === 0,
+    });
+  } else if (hasConnectedPress && hasRunningConnectedPress && canSupplyMat) {
+    actions.push({
+      id: 'go-production',
+      label: hasInProgressOrBuffer && s.materials < minMatCost ? '查看在制批次' : '去生产间产弹售卖',
+      hint: hasInProgressOrBuffer && s.materials < minMatCost
+        ? '已投入原料的在制批次正在加工，等待完工成批后前往黑市售卖并手动还款。'
+        : '产线具备续产条件：生产成批弹药并在黑市出售或开启直售，有收入后手动还款。',
+      primary: actions.length === 0,
+    });
+  }
+
+  // 5. 核心技师代加工（未开启时提供真实可执行入口并提示工坊影响；已开启时提示周期入账）
+  if (s.captain.kind !== 'contract') {
+    actions.push({
+      id: 'contract-on',
+      label: `开启代加工 +${ECONOMY.contractPay * (60000 / ECONOMY.contractMs)}金/分`,
+      hint: `手动开启后每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金；核心技师将暂离工坊，工坊产线速度会受影响（无其他在岗人员时将停工）。到账后请手动还款。`,
+      primary: actions.length === 0,
+    });
+  }
+  const passiveIncomeHint =
+    s.captain.kind === 'contract'
+      ? `临时船长合同收益：每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金（核心技师已暂离工坊），到账后请手动还款。`
+      : undefined;
+
+  const hasEarningPath = actions.some((a) => a.id !== 'repay-all');
+  const status = !hasEarningPath
+    ? repayMax > 0
+      ? 'can_repay_partial'
+      : 'no_path'
+    : repayMax > 0
+      ? 'can_repay_partial'
+      : 'need_income';
+
+  const summary =
+    status === 'no_path'
+      ? `欠薪 ${debt} 金 · 现有 ${money} 金 · 差 ${shortfall} 金（新收入须手动还款；当前无待领奖励、整批可售物资或可续产条件）`
+      : `欠薪 ${debt} 金 · 现有 ${money} 金 · 差 ${shortfall} 金（新收入须手动还款）`;
+
+  return {
+    hasDebt: true,
+    debt,
+    money,
+    shortfall,
+    repayMax,
+    canFullRepay: false,
+    status,
+    summary,
+    repayButtonLabel,
+    ...(passiveIncomeHint ? { passiveIncomeHint } : {}),
+    actions,
+  };
+}
