@@ -9,6 +9,7 @@ import iconPistolAmmoImg from './icon-pistol-ammo.png';
 import iconRifleAmmoImg from './icon-rifle-ammo.png';
 import iconWorkbenchImg from './icon-workbench.png';
 import iconAk47Img from './icon-ak47.png';
+import iconMaterialsImg from './icon-materials.png';
 
 export type IconSlot =
   | 'coin'
@@ -58,7 +59,7 @@ export const ICON_ASSETS: Record<IconSlot, string | null> = {
   pistol_ammo: iconPistolAmmoImg,
   rifle_ammo: iconRifleAmmoImg,
   damaged_weapon: null,
-  materials: null,
+  materials: iconMaterialsImg,
   device_part: null,
   gun_part: null,
   blueprint: null,
