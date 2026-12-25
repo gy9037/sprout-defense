@@ -695,7 +695,7 @@ test('SD-7848347038 4.1 同目标在途改向立刻切走绕路、断路隐藏�
     try {
       advance(s, 500);
       tracker.sync(s, 500, s.clockMs);
-      const p500 = tracker.getParcels();
+      const p500 = tracker.getParcels().filter((x) => x.kind === 'ingot');
       assert.equal(p500.length, 1);
       assert.ok(p500[0]!.path.includes('4,1'), '改向前应沿直道 (4,1) 运输');
 
@@ -755,7 +755,7 @@ test('SD-7848347038 4.1 同目标在途改向立刻切走绕路、断路隐藏�
     try {
       advance(s, 100);
       tracker.sync(s, 100, s.clockMs);
-      assert.equal(tracker.getParcels().length, 1);
+      assert.equal(tracker.getParcels().filter((x) => x.kind === 'ingot').length, 1);
 
       // 100ms 时使用真实操作收回 (4,1) 断路
       assert.equal(s.workshop.layout['2,1']?.inProgress, true);

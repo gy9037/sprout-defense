@@ -591,10 +591,13 @@ try {
     assert.ok(await page.$('.off-two-cards'), '#21 应展示金币收入/支出两张主卡');
     assert.equal(await page.$$eval('.off-two-cards .off-card', (els) => els.length), 2, '#21 顶部主卡必须恰好为 2 张');
     assert.match(bill, /已按 8 小时上限结算/);
-    assert.match(bill, /1,?920 金/);
+    assert.match(bill, /金币收支\s*0 金/, '#21 A12 收支相抵(1920-1920)左卡应显示 0 金');
+    assert.match(bill, /弹药产量\s*0 发/, '#21 A12 零产右卡应显示 0 发');
+    assert.doesNotMatch(bill, /余额变动/, '#21 不得再出现单独的余额变动整行');
     assert.doesNotMatch(bill, /1,?440 份/, '折叠态不应展示资源点原料明细');
     await click('[data-k=offline-bill] details.off-more summary');
     const billExpanded = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
+    assert.match(billExpanded, /1,?920 金/, '展开后应在明细内展示 1,920 金收支来源');
     assert.match(billExpanded, /1,?440 份/, '展开后应展示资源点原料明细');
     await click('[data-act=close-offline]');
     await page.reload();

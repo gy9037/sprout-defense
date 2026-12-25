@@ -69,7 +69,9 @@ test('RC5 单台加工台 0~3 人速度倍率（1.0×/1.6×/2.2×）与严格人
   snap = getWorkshopStaffSnapshot(s);
   assert.equal(snap.runningPressIds.length, 0);
   assert.equal(snap.pausedPressIds.includes('2,1'), true);
-  assert.equal(snap.idlePersons, 3);
+  // 装料台 (0,1) 仍由 1 名核心技师值守，故实际在岗 1 人、待命 2 人（SD-8064496973 #4 修复仅装料计零人）
+  assert.equal(snap.totalStaffAssigned, 1);
+  assert.equal(snap.idlePersons, 2);
   const repPaused = advance(s, 10_000);
   assert.equal(repPaused.batchesCompleted, 0);
 });
