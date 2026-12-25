@@ -99,7 +99,7 @@ try {
   // ---------- 1. 5 栏导航 + A2 工坊甲板（4 热区/标签开关持久化）+ 研发室三分支 + 全宽生产间交互 ----------
   await check('RC9-01-五栏甲板研发与全宽生产间交互', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /0\.1\.0-rc9/);
+    assert.match(await text(), /V0\.1\.1/);
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
@@ -591,8 +591,11 @@ try {
     assert.ok(await page.$('.off-two-cards'), '#21 应展示金币收入/支出两张主卡');
     assert.equal(await page.$$eval('.off-two-cards .off-card', (els) => els.length), 2, '#21 顶部主卡必须恰好为 2 张');
     assert.match(bill, /已按 8 小时上限结算/);
-    assert.match(bill, /1,?440 份/);
     assert.match(bill, /1,?920 金/);
+    assert.doesNotMatch(bill, /1,?440 份/, '折叠态不应展示资源点原料明细');
+    await click('[data-k=offline-bill] details.off-more summary');
+    const billExpanded = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
+    assert.match(billExpanded, /1,?440 份/, '展开后应展示资源点原料明细');
     await click('[data-act=close-offline]');
     await page.reload();
     await delay(200);
@@ -639,8 +642,11 @@ try {
     await page.waitForSelector('[data-k=offline-bill]');
     const bill = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
     assert.match(bill, /已按 8 小时上限结算/);
-    assert.match(bill, /\+1,?440 份/);
     assert.match(bill, /−960 金/);
+    assert.doesNotMatch(bill, /\+1,?440 份/, '折叠态不应展示资源点原料明细');
+    await click('[data-k=offline-bill] details.off-more summary');
+    const billExpanded = await page.$eval('[data-k=offline-bill]', (e) => e.innerText);
+    assert.match(billExpanded, /\+1,?440 份/, '展开后应展示资源点原料明细');
     await click('[data-act=close-offline]');
     assert.equal(await num('money'), 40);
     assert.equal(await num('materials'), 1445);
@@ -725,6 +731,9 @@ try {
       }
       if (await page.$('[data-act="receipt-close"]')) {
         await click('[data-act="receipt-close"]');
+      }
+      if (await page.$('[data-act="close-tasks"]')) {
+        await click('[data-act="close-tasks"]');
       }
       await delay(150);
       await checkLayout(`${cols}x${rows}`, cols, rows);

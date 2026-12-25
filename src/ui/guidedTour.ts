@@ -1,7 +1,10 @@
 import { ECONOMY, MAP_TILE_IDS, RECIPES, WEAPONS, WORKBENCH } from '../core/config.ts';
+import { isFirstAmmoTaskClaimable } from '../core/actions.ts';
+import { getAmmoSellTierInfo } from '../core/market.ts';
+import { evaluateProductionReadiness, evaluateSellableParts } from '../core/debtGuide.ts';
 import { isTipSeen } from '../core/onboarding.ts';
 import { idleWorkers, productionWorkers, type GameState } from '../core/state.ts';
-import { createDefaultWorkshopGrid, diagnoseWorkshopGrid, remainingQuota, WORKSHOP_TILE_META, gridCapForLevel } from '../core/workshopGrid.ts';
+import { createDefaultWorkshopGrid, diagnoseWorkshopGrid, getWorkshopStaffSnapshot, remainingQuota, WORKSHOP_TILE_META, gridCapForLevel } from '../core/workshopGrid.ts';
 
 interface Location {
   tab: string;
@@ -13,6 +16,7 @@ interface Location {
   crewChosen?: boolean;
   gun?: string;
   picker?: string | null;
+  marketFilter?: 'all' | 'ammo_mat' | 'weapon_part' | 'bp';
 }
 
 interface Cue {
@@ -67,10 +71,135 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     if (ui.room !== 'deck') return { target: '[data-act="go-deck"]', phase, title: '返回工坊甲板', body: `从甲板进入${name}。` };
     return { target: `[data-deck-hot="${room}"]`, phase, title: `点击${name}`, body: room === 'line'
       ? nextBuild(s) ? '舱里还没有设备。点击舱门，用随船配发的设备和原料建第一条弹药线。' : '进舱看看原料怎样变成子弹。'
-      : '小队带回了图纸和损坏的武器。在这里把它们修成能用的装备。' };
+      : s.damagedTutorialAk47 > 0 || s.world.tutorialWreckClaimed
+        ? '小队带回了图纸和损坏的武器。在这里把它们修成能用的装备。'
+        : '进入回收整备台查看研究、部署或待修装备状态。' };
   };
   const rounds = ui.dispatch && ui.crewChosen !== undefined ? WEAPONS.pistol.defaultRounds : s.loadoutPresets.find(p => p.id === 'preset-pistol')?.ammo ?? WEAPONS.pistol.defaultRounds;
   const short = s.ammo.pistol1 < rounds;
+  const presses = Object.entries(s.workshop.layout).filter(([, c]) => c.type === 'press');
+  const pistolPresses = presses.filter(([, c]) => (c.recipe ?? 'pistol1') === 'pistol1');
+  const stockPress = pistolPresses.find(([, c]) => !c.autoSellAmmo) ?? pistolPresses[0];
+  const stockUpCue = (): Cue | null => {
+    if (!short || !stockPress) return null;
+    const route = toRoom('line', phase2);
+    const [id, cell] = stockPress;
+    const need = `出海要带 ${rounds} 发手枪弹，仓库有 ${s.ammo.pistol1} 发。`;
+    if (route) return { ...route, body: need + '去生产间留出弹药。' };
+    const target = `[data-ws-cell="${id}"]`;
+    if (cell.autoSellAmmo) return ui.selected === id
+      ? { target: `[data-press-auto-sell="${id}"]`, phase: phase2, title: '取消勾选「自动卖弹」', body: need + '保留自动买料，新做的子弹就会进仓库。' }
+      : { target, phase: phase2, title: '点击加工台，先留弹', body: need + '这台正在卖掉新产的子弹。' };
+    if (!cell.autoBuyMaterials && !cell.inProgress && !cell.inputBuffer && s.materials < RECIPES.pistol1.materialsPerBatch) {
+      return ui.selected === id
+        ? { target: `[data-press-auto-buy="${id}"]`, phase: phase2, title: '只勾选「缺料自动买料」',
+            body: need + `缺料时每份花 ${ECONOMY.materialPrice} 金。先别开启自动卖弹。` }
+        : { target, phase: phase2, title: '点击加工台，补充原料', body: need + '原料不足，先设置自动买料。' };
+    }
+    return { target, phase: phase2, title: '等手枪弹入库', body: need + '备足后再开自动卖弹，库存不会被卖掉。' };
+  };
+  const fundingCueForGap = (phase: string, title: string, goalText: string, hasSellableAmmo: boolean): Cue | null => {
+    if (hasSellableAmmo) {
+      const canSellRifle = s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
+      const canSellPistol = s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch;
+      const pTier = getAmmoSellTierInfo(s, 'pistol1');
+      const rTier = getAmmoSellTierInfo(s, 'rifle1');
+      const sellRecipe = canSellRifle && (!canSellPistol || rTier.unitPrice >= pTier.unitPrice)
+        ? 'rifle1'
+        : 'pistol1';
+      const recipe = RECIPES[sellRecipe];
+      const tierPrice = sellRecipe === 'rifle1' ? rTier.unitPrice : pTier.unitPrice;
+      if (ui.tab === 'market') {
+        if (ui.marketFilter && ui.marketFilter !== 'all' && ui.marketFilter !== 'ammo_mat') {
+          return {
+            target: '[data-mk-filter="ammo_mat"]',
+            phase,
+            title: '切到「弹药与原料」卖弹筹钱',
+            body: `当前黑市分类未显示弹药。点击「弹药与原料」查看可售${recipe.name}（当前收购价 +${tierPrice} 金/批），筹够后再${goalText}。`,
+          };
+        }
+        return {
+          target: `[data-act="sell-ammo"][data-recipe="${sellRecipe}"]:not([data-batches]):not([data-keep])`,
+          phase,
+          title: `卖 1 批${recipe.name}筹钱`,
+          body: `点击「卖 1 批」出售 ${recipe.roundsPerBatch} 发${recipe.name}（+${tierPrice} 金），筹够后再${goalText}。`,
+        };
+      }
+      if (ui.tab === 'workshop' && ui.room === 'line' && ui.selected) {
+        return {
+          target: '[data-ws-pop-close="1"]',
+          phase,
+          title: '关闭机台详情去黑市',
+          body: `${recipe.name}已够 1 批。先关闭机台详情，再去黑市卖弹筹钱并${goalText}。`,
+        };
+      }
+      return { target: '[data-tab="market"]', phase, title, body: `可先去黑市卖弹筹钱，再${goalText}。` };
+    }
+    const prod = evaluateProductionReadiness(s);
+    const canRestaffNow = getWorkshopStaffSnapshot(s).idlePersons > 0;
+    if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress) && canRestaffNow) {
+      const route = toRoom('line', phase);
+      const body = prod.hasInProgressOrBuffer
+        ? `已投料在制批次因机台无人在岗而停工。先回生产间复员/补工，再${goalText}。`
+        : `装料台无人在岗，产线无法开工。先回生产间补工，再${goalText}。`;
+      if (route) return { ...route, title, body };
+      if (!prod.targetCellId) return null;
+      if (ui.selected === prod.targetCellId) {
+        return { target: '[data-ws-staff-delta="1"]', phase, title, body: `点击「＋」为该机台补充 1 名待命船员，再${goalText}。` };
+      }
+      return { target: `[data-ws-cell="${prod.targetCellId}"]`, phase, title, body };
+    }
+    if (prod.canProduce) {
+      const route = toRoom('line', phase);
+      const pressId = prod.targetCellId;
+      const pressCell = pressId ? s.workshop.layout[pressId] : undefined;
+      const needAutoBuy =
+        Boolean(pressId && pressCell?.type === 'press') &&
+        !prod.hasInProgressOrBuffer &&
+        !pressCell!.autoBuyMaterials &&
+        s.materials < RECIPES[pressCell!.recipe ?? 'pistol1'].materialsPerBatch &&
+        s.money >=
+          (RECIPES[pressCell!.recipe ?? 'pistol1'].materialsPerBatch - s.materials) *
+            ECONOMY.materialPrice;
+      if (needAutoBuy && pressId && pressCell) {
+        const recipe = RECIPES[pressCell.recipe ?? 'pistol1'];
+        const missing = recipe.materialsPerBatch - s.materials;
+        const cost = missing * ECONOMY.materialPrice;
+        const body = `当前原料 ${s.materials}/${recipe.materialsPerBatch}，现有 ${s.money} 金足够补购 ${missing} 份（${cost} 金）。勾选「缺料自动买料」开工产弹，完工卖弹后再${goalText}。`;
+        if (route) return { ...route, title, body };
+        return ui.selected === pressId
+          ? { target: `[data-press-auto-buy="${pressId}"]`, phase, title: '勾选「缺料自动买料」', body }
+          : { target: `[data-ws-cell="${pressId}"]`, phase, title: '点选加工台，开启买料', body };
+      }
+      const body = prod.hasInProgressOrBuffer && s.materials < prod.minMatCost
+        ? `已投入原料的在制批次正在加工，等待完工成批后筹钱，再${goalText}。`
+        : `先回生产间产弹筹钱，凑够后再${goalText}。`;
+      if (route) return { ...route, title, body };
+      return prod.targetCellId
+        ? { target: `[data-ws-cell="${prod.targetCellId}"]`, phase, title, body }
+        : null;
+    }
+    const partsAssess = evaluateSellableParts(s);
+    if (partsAssess.hasAnySellable) {
+      if (ui.tab === 'market') return null;
+      return {
+        target: '[data-tab="market"]',
+        phase,
+        title,
+        body: `${partsAssess.hints.join('；')}。手动出售后再${goalText}（不会自动出售）。`,
+      };
+    }
+    if (s.captain.kind !== 'contract') {
+      const payPerMin = ECONOMY.contractPay * (60000 / ECONOMY.contractMs);
+      const body = `当前无钱无料可开工。手动开启代加工每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金（+${payPerMin}金/分），但核心技师将暂离工坊（无其他在岗人员时产线停工）；到账后再${goalText}。`;
+      if (s.wageDebt > 0 || (ui.tab === 'workshop' && ui.room === 'workbench')) {
+        return { target: '[data-act="contract-on"]', phase, title: `${title} · 可开启代加工`, body };
+      }
+      const route = toRoom('workbench', phase);
+      if (route) return { ...route, title: `${title} · 可开启代加工`, body };
+    }
+    return null;
+  };
   if (ui.dispatch) {
     if (ui.dispatch !== wreck || s.world.tutorialWreckClaimed) return null;
     if (ui.crewChosen === false && idleWorkers(s) > 0 && !short && s.pistols > 0) return { target: '[data-act="choose-crew"]', phase: phase3, title: '加入一名待命船员', body: '点「＋ 加入船员」。以后招到新人，也从这里加入小队。' };
@@ -80,7 +209,9 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
         body: `手枪配套需要 ${rounds} 发，仓库只有 ${s.ammo.pistol1} 发。先关闭配装窗，回工坊留弹，不会扣费。` };
       if (!idleWorkers(s)) return productionWorkers(s)
         ? { target: '[data-act="pull-worker"]', phase: phase3, title: '抽调一名船员', body: '目前没有待命船员。从产线抽调一人后再选配装。' }
-        : { target: '[data-act="close-dispatch-modal"]', phase: phase3, title: '先准备一名船员', body: '没有待命船员。关闭配装窗后再招募。' };
+        : s.wageDebt > 0
+          ? { target: '[data-act="close-dispatch-modal"]', phase: phase3, title: '先清零欠薪再招募', body: '当前欠薪状态下禁止招募船员。请关闭配装窗，在顶部欠薪栏筹钱并手动还款清零后再招募。' }
+          : { target: '[data-act="close-dispatch-modal"]', phase: phase3, title: '先准备一名船员', body: '没有待命船员。关闭配装窗后再招募。' };
       if (!ui.gun) return {target:'[data-gun="pistol"]',phase:phase3,title:'点选手枪',body:'左边是当前船员，右边是可用装备。以后点选其他船员，就能单独换枪。'};
       return {target:'[data-act="load-mag"]',phase:phase3,title:'装入一夹手枪弹',body:'点加号装入 12 发，减号卸下。出发前可以调整。'};
     }
@@ -88,10 +219,16 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   }
   if (s.workbench.firstRifleRepaired) {
     const cap = gridCapForLevel(s.mechanicLevel);
-    if (s.workshop.cols >= cap.cols && s.workshop.rows >= cap.rows) return null;
-    const route = toRoom('line', '扩舱');
-    return route ?? { target: '[data-ws-act="expand"]', phase: '05  /  扩舱', title: '点开扩舱预览',
-      body: `${expansionReason(s.mechanicLevel)}，已满足扩舱条件。从 ${s.workshop.cols}×${s.workshop.rows} 扩至 ${cap.cols}×${cap.rows}，新增 ${cap.cols * cap.rows - s.workshop.cols * s.workshop.rows} 格。原产线留在原位。` };
+    if (s.workshop.cols < cap.cols || s.workshop.rows < cap.rows) {
+      const route = toRoom('line', '扩舱');
+      return route ?? { target: '[data-ws-act="expand"]', phase: '05  /  扩舱', title: '点开扩舱预览',
+        body: `${expansionReason(s.mechanicLevel)}，已满足扩舱条件。从 ${s.workshop.cols}×${s.workshop.rows} 扩至 ${cap.cols}×${cap.rows}，新增 ${cap.cols * cap.rows - s.workshop.cols * s.workshop.rows} 格。原产线留在原位。` };
+    }
+    if (!s.flags.postExpandTaskSeen) {
+      return { target: '[data-act="open-tasks"]', phase: '05  /  任务', title: '打开任务框查看下一步',
+        body: '点击上方「任务」按钮，查看下一步可执行的真实目标与直达入口；后续所有阶段目标均汇总在此。' };
+    }
+    return null;
   }
   if (s.expedition || (isTipSeen(s, 'tour_dispatched') && !isTipSeen(s, 'step3_safe_wreck') && s.world.tutorialWreckClaimed)) {
     if (s.expedition && s.expedition.targetTileId !== wreck) return null;
@@ -100,20 +237,92 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
       body: s.expedition ? '倒计时结束后，船员自动归队。点击返航物资箱，逐件查看这次的收获。' : '已带回整备台图纸、零件和损坏的武器。下一步去甲板修复武器。',
       action: 'return', ready: s.world.tutorialWreckClaimed };
   }
-  if (s.world.tutorialWreckClaimed) {
+  const hasBenchProgress =
+    s.world.tutorialWreckClaimed ||
+    s.workbenchBlueprint >= WORKBENCH.researchBlueprintCost ||
+    s.workbench.researched ||
+    s.workbench.deployed;
+  if (hasBenchProgress) {
+    // 欠薪时优先引导手动清偿，绝不引导研究/维修花光还款资金，也不替玩家自动代还。
+    if (s.wageDebt > 0) {
+      if (s.money >= s.wageDebt) {
+        return {
+          target: '[data-act="repay-all"]',
+          phase: phase4,
+          title: `先手动清偿欠薪 ${s.wageDebt} 金`,
+          body: `当前欠薪 ${s.wageDebt} 金、余额 ${s.money} 金。先清偿欠薪再重新核对研究与维修缺口（不会自动代还）。`,
+        };
+      }
+      if (isFirstAmmoTaskClaimable(s)) {
+        return {
+          target: '[data-act="open-tasks"]',
+          phase: phase4,
+          title: `领取首批奖励 +${ECONOMY.firstAmmoTaskReward} 金`,
+          body: `当前欠薪 ${s.wageDebt} 金、余额 ${s.money} 金。先手动领取首批弹药奖励，再到顶部欠薪栏手动还款。`,
+        };
+      }
+      return null;
+    }
+    const needDismantle =
+      s.workbench.researched &&
+      s.workbench.deployed &&
+      s.gunParts < WORKBENCH.repairGunPartsCost &&
+      s.damagedWeapons > 0;
+    const needGold = !s.workbench.researched
+      ? WORKBENCH.researchMoneyCost
+      : s.workbench.deployed && !needDismantle
+        ? WORKBENCH.repairMoneyCost
+        : 0;
+    const needParts = s.workbench.researched && !s.workbench.deployed && s.deviceParts < WORKBENCH.deployDevicePartsCost;
+    const hasSellableAmmo =
+      s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch ||
+      s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
+    // 已研究且已部署但尚未首探拿到 AK-47 时，必须直接沿区域图指路近海漂浮残骸，避免在工坊和区域图之间来回绕圈。
+    if (s.workbench.researched && s.workbench.deployed && !s.damagedTutorialAk47 && !s.world.tutorialWreckClaimed && !s.workbench.firstRifleRepaired) {
+      if (!s.workers) {
+        if (s.money < ECONOMY.recruitFee) {
+          return fundingCueForGap(
+            phase3,
+            `招募还差 ${ECONOMY.recruitFee - s.money} 金`,
+            `招募船员（${ECONOMY.recruitFee} 金）并前往近海漂浮残骸`,
+            hasSellableAmmo,
+          );
+        }
+        return { target: '[data-act="recruit"]', phase: phase3, title: '招募一名船员', body: `整备台已就绪，但还未取回待修 AK-47。先招募船员（${ECONOMY.recruitFee} 金）再去近海漂浮残骸搜寻。` };
+      }
+      if (!s.pistols) return { target: '[data-tab="market"]', phase: phase3, title: '补充手枪', body: '去黑市买一把手枪，再到区域图前往近海漂浮残骸取回武器。' };
+      const stockCue = stockUpCue();
+      if (stockCue) return stockCue;
+      if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '前往近海残骸取武器', body: '整备台已就绪，但还未取回待修 AK-47。打开区域图前往近海漂浮残骸搜寻。' };
+      if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能取回待修 AK-47。点选地图上的残骸查看出征入口。' };
+      return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」取回武器', body: '检查配装后确认出征，把待修 AK-47 带回整备台。' };
+    }
+    if (s.money < needGold) {
+      if (isFirstAmmoTaskClaimable(s)) {
+        return {
+          target: '[data-act="open-tasks"]',
+          phase: phase4,
+          title: `领取首批奖励 +${ECONOMY.firstAmmoTaskReward} 金`,
+          body: `还差 ${needGold - s.money} 金。先点上方「任务」手动领取首批弹药奖励，再回整备台继续。`,
+        };
+      }
+      return fundingCueForGap(phase4, `还差 ${needGold - s.money} 金`, '回整备台继续', hasSellableAmmo);
+    }
+    if (needParts) {
+      if (ui.tab === 'market') return null;
+      const route = toRoom('workbench', phase4);
+      if (route) return route;
+      return { target: '.bench-order', phase: phase4, title: '缺少设备零件', body: '可以到黑市购买设备零件，再回到这里部署。' };
+    }
     const route = toRoom('workbench', phase4);
     if (route) return route;
-    const needGold = !s.workbench.researched ? WORKBENCH.researchMoneyCost : s.workbench.deployed ? WORKBENCH.repairMoneyCost : 0;
-    if (s.money < needGold) return { target: '.bench-order', phase:phase4, title:`还差 ${needGold-s.money} 金`, body:'等产线卖弹，或返回生产间补充原料。' };
-    if (s.workbench.researched && !s.workbench.deployed && s.deviceParts < WORKBENCH.deployDevicePartsCost)
-      return { target: '.bench-order', phase:phase4, title:'缺少设备零件', body:'可以到黑市购买设备零件，再回到这里部署。' };
     if (!s.workbench.researched) return { target: '[data-act="wb-research"]', phase: phase4, title: '研究整备台', body: `用图纸和 ${WORKBENCH.researchMoneyCost} 金解锁设备。研究后还需要部署。` };
     if (!s.workbench.deployed) return { target: '[data-act="wb-deploy"]', phase: phase4, title: '部署整备台', body: `消耗 ${WORKBENCH.deployDevicePartsCost} 个设备零件，解锁拆解和维修。` };
     if (s.gunParts < WORKBENCH.repairGunPartsCost && s.damagedWeapons > 0) return { target: '[data-act="wb-dismantle-scrap"]', phase: phase4, title: '拆解待拆武器', body: '留下 AK-47。拆掉另一把损坏的武器，取出修枪用的零件。' };
+    if (!s.damagedTutorialAk47) return null;
     return { target: '[data-act="wb-repair-ak47"]', phase: phase4, title: '修好第一把步枪', body: `花 ${WORKBENCH.repairMoneyCost} 金和 ${WORKBENCH.repairGunPartsCost} 个枪械零件修复 AK-47，之后就能给小队配装。` };
   }
 
-  const presses = Object.entries(s.workshop.layout).filter(([, c]) => c.type === 'press');
   const intro = isTipSeen(s, 'tour_started') ? !isTipSeen(s, 'step1_first_batch') : !isTipSeen(s, 'step1_first_batch') && s.workers === 0 && !presses.some(([, c]) => c.autoBuyMaterials);
   if (intro) {
     const route = toRoom('line', phase1);
@@ -141,26 +350,11 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     return { target: ui.selected && s.workshop.layout[ui.selected]?.type === 'press' ? '[data-k="ws-cell-popover"]' : press,
       phase: phase1, title: '观察首批加工', body: `每批用 ${RECIPES.pistol1.materialsPerBatch} 份原料，做出 ${RECIPES.pistol1.roundsPerBatch} 发手枪弹。第一批完工还会发放一次性任务奖励。`, action: 'first', ready: false };
   }
+  // 欠薪期间优先引导筹钱与手动还款，停止推送「留弹」或「自动买料」引导。
+  if (s.wageDebt > 0) return null;
   // 新手可能在第一批完工前就开启了直售。先留足配套所需弹药，避免引导玩家反复开启直售。
-  const pistolPresses = presses.filter(([, c]) => (c.recipe ?? 'pistol1') === 'pistol1');
-  const stockPress = pistolPresses.find(([, c]) => !c.autoSellAmmo) ?? pistolPresses[0];
-  if (short && stockPress) {
-    const route = toRoom('line', phase2);
-    const [id, cell] = stockPress;
-    const need = `出海要带 ${rounds} 发手枪弹，仓库有 ${s.ammo.pistol1} 发。`;
-    if (route) return { ...route, body: need + '去生产间留出弹药。' };
-    const target = `[data-ws-cell="${id}"]`;
-    if (cell.autoSellAmmo) return ui.selected === id
-      ? { target: `[data-press-auto-sell="${id}"]`, phase: phase2, title: '取消勾选「自动卖弹」', body: need + '保留自动买料，新做的子弹就会进仓库。' }
-      : { target, phase: phase2, title: '点击加工台，先留弹', body: need + '这台正在卖掉新产的子弹。' };
-    if (!cell.autoBuyMaterials && !cell.inProgress && !cell.inputBuffer && s.materials < RECIPES.pistol1.materialsPerBatch) {
-      return ui.selected === id
-        ? { target: `[data-press-auto-buy="${id}"]`, phase: phase2, title: '只勾选「缺料自动买料」',
-            body: need + `缺料时每份花 ${ECONOMY.materialPrice} 金。先别开启自动卖弹。` }
-        : { target, phase: phase2, title: '点击加工台，补充原料', body: need + '原料不足，先设置自动买料。' };
-    }
-    return { target, phase: phase2, title: '等手枪弹入库', body: need + '备足后再开自动卖弹，库存不会被卖掉。' };
-  }
+  const stockCue = stockUpCue();
+  if (stockCue) return stockCue;
   if (!presses.some(([, c]) => c.autoBuyMaterials && c.autoSellAmmo) && !isTipSeen(s, 'step2_cashflow_recruit') && (s.flags.mainlineStepReached ?? 0) < 3) {
     const route = toRoom('line', phase2);
     if (route) return route;
@@ -184,8 +378,21 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
       }
     }
   }
-  if (!s.workers) return { target: '[data-act="recruit"]', phase: phase2, title: '招募一名船员', body: `招募花 ${ECONOMY.recruitFee} 金，每分钟还要付 ${ECONOMY.wagePerWorkerPerMinute} 金工资。先让他待命，准备出海。` };
+  if (!s.workers) {
+    if (s.money < ECONOMY.recruitFee) {
+      const hasSellableAmmo =
+        s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch ||
+        s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
+      return fundingCueForGap(phase2, `招募还差 ${ECONOMY.recruitFee - s.money} 金`, `招募船员（${ECONOMY.recruitFee} 金）`, hasSellableAmmo);
+    }
+    return { target: '[data-act="recruit"]', phase: phase2, title: '招募一名船员', body: `招募花 ${ECONOMY.recruitFee} 金，每分钟还要付 ${ECONOMY.wagePerWorkerPerMinute} 金工资。先让他待命，准备出海。` };
+  }
   if (!s.pistols) return { target: '[data-tab="market"]', phase:phase3, title:'补充手枪', body:'去黑市买一把手枪，再到区域图出发。' };
+  if (!s.workbench.researched && s.workbenchBlueprint < WORKBENCH.researchBlueprintCost && !s.world.tutorialWreckClaimed && !isTipSeen(s, 'tour_bench_gap_seen')) {
+    const route = toRoom('workbench', phase3);
+    if (route) return { ...route, title: '先去整备台查看缺口', body: `研究整备台需要 ${WORKBENCH.researchBlueprintCost} 张图纸与 ${WORKBENCH.researchMoneyCost} 金。先看清缺口，再去出海搜寻。` };
+    return { target: '[data-act="go-wreck"]', phase: phase3, title: '缺整备台图纸 · 前往残骸', body: `当前图纸 ${s.workbenchBlueprint}/${WORKBENCH.researchBlueprintCost}，金币 ${s.money}/${WORKBENCH.researchMoneyCost}。点按钮前往近海漂浮残骸搜寻图纸。` };
+  }
   if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '打开区域图', body: '去附近的残骸搜寻图纸。第一次出海不用战斗。' };
   if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能找到整备台图纸。点选地图上的残骸，查看出征入口。' };
   return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」检查配装', body: '先查看小队和弹药。下一步确认后才会派出船员。' };
@@ -209,20 +416,35 @@ export function placeGuide(root: HTMLElement, cue: Cue | null): void {
   if (!cue || !card) { lastTarget = ''; return; }
   const shade = root.querySelector<HTMLElement>('.tour-shade')!;
   const hide = () => { card.hidden = true; shade.hidden = true; };
-  const target = root.querySelector<HTMLElement>(cue.target);
+  let target = root.querySelector<HTMLElement>(cue.target);
   if (!target) { hide(); return; }
   // D1: 若存在打开的模态窗（如任务抽屉、确认窗等），且引导目标不在模态窗内，则隐藏引导以免遮挡操作
   const openModal = root.querySelector<HTMLElement>('.modal');
   if (openModal && !openModal.contains(target)) { hide(); return; }
-  const panel = target.closest<HTMLElement>('.sortie, .bench-order, .v17-popover, [data-panel="dispatch-card"]');
-  // D2: 若打开了机台配置浮层（.v17-popover），且引导目标不在该浮层内，则退让隐藏避免压住配方/人力/自动买卖
+  let panel = target.closest<HTMLElement>('.sortie, .bench-order, .v17-popover, [data-panel="dispatch-card"]');
+  // D2: 若打开了机台配置浮层（.v17-popover），且引导目标不在该浮层内，则高亮关闭按钮引导玩家先关闭浮层继续
   const openPop = root.querySelector<HTMLElement>('.v17-popover');
-  if (openPop && !panel?.matches('.v17-popover')) { hide(); return; }
+  if (openPop && !panel?.matches('.v17-popover')) {
+    const closeBtn = openPop.querySelector<HTMLElement>('[data-ws-pop-close="1"]');
+    if (!closeBtn) { hide(); return; }
+    target = closeBtn;
+    panel = openPop;
+  }
   target.classList.add('tour-target');
   const focus = panel ?? target;
   const bottom = innerHeight - 52;
+  let clipTop = 8;
+  let clipBottom = bottom;
+  for (let anc = focus.parentElement; anc && anc !== document.body; anc = anc.parentElement) {
+    const oy = getComputedStyle(anc).overflowY;
+    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+      const ar = anc.getBoundingClientRect();
+      clipTop = Math.max(clipTop, ar.top + 4);
+      clipBottom = Math.min(clipBottom, ar.bottom - 4);
+    }
+  }
   let rect = focus.getBoundingClientRect();
-  if (cue.target !== lastTarget && (rect.bottom > bottom || rect.top < 8)) {
+  if (cue.target !== lastTarget && (rect.bottom > clipBottom || rect.top < clipTop)) {
     focus.scrollIntoView({ block: 'center', behavior: 'instant' });
     rect = focus.getBoundingClientRect();
   }
