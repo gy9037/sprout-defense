@@ -105,7 +105,7 @@ test('guidedTour: owned blueprint does not point back to map; fundraising on mar
   s.ammo.pistol1 = 24;
 
   const cueOnDeck = guideCue(s, { tab: 'workshop', room: 'deck', selected: null, tile: '', dispatch: null });
-  assert.equal(cueOnDeck?.target, '[data-deck-hot="workbench"]');
+  assert.equal(cueOnDeck?.target, '[data-tab="market"]');
 
   const cueOnBench = guideCue(s, { tab: 'workshop', room: 'workbench', selected: null, tile: '', dispatch: null });
   assert.equal(cueOnBench?.target, '[data-tab="market"]');
@@ -114,7 +114,7 @@ test('guidedTour: owned blueprint does not point back to map; fundraising on mar
   assert.equal(cueOnMarket, null);
 
   const cueOnLine = guideCue(s, { tab: 'workshop', room: 'line', selected: null, tile: '', dispatch: null });
-  assert.equal(cueOnLine, null);
+  assert.equal(cueOnLine?.target, '[data-tab="market"]');
 });
 
 test('guidedTour: suppresses disabled recruit cue when in wage debt', () => {

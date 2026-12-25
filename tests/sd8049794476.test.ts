@@ -187,7 +187,7 @@ test('SD-8049794476-3: 首航 0人1金36发在甲板/整备台/残骸页均指�
   assert.ok(ECONOMY.recruitFee > 0);
 });
 
-test('SD-8049794476-4: 离线账单移除折叠栏外重复的 off-rp-summary，明细内唯一保留', () => {
+test('SD-8049794476-4: 离线账单折叠时隐藏 off-rp-summary 来源行，展开后唯一保留', () => {
   const mainSrc = fs.readFileSync('src/main.ts', 'utf8');
   const billIdx = mainSrc.indexOf('function billDetails(r: Report)');
   assert.ok(billIdx > 0);
@@ -197,7 +197,8 @@ test('SD-8049794476-4: 离线账单移除折叠栏外重复的 off-rp-summary，
   const beforeDetails = billSlice.slice(0, detailsPos);
   const insideDetails = billSlice.slice(detailsPos);
 
-  assert.match(beforeDetails, /data-k="off-rp-summary"/);
+  assert.doesNotMatch(beforeDetails, /data-k="off-rp-summary"/, '折叠态明细外不得显示资源点来源行');
+  assert.equal((insideDetails.match(/data-k="off-rp-summary"/g) ?? []).length, 1, '展开明细内须唯一保留一次资源点原料产出');
   assert.doesNotMatch(insideDetails, /资源点原料入库/, '折叠明细内不得重复显示同一笔资源点原料入库');
   assert.match(beforeDetails, /filteredEvents = r\.events\.filter\(\(e\) => !e\.includes\('周期产出'\)\)/);
 });

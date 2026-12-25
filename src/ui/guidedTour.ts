@@ -3,7 +3,7 @@ import { isFirstAmmoTaskClaimable } from '../core/actions.ts';
 import { evaluateProductionReadiness, evaluateSellableParts } from '../core/debtGuide.ts';
 import { isTipSeen } from '../core/onboarding.ts';
 import { idleWorkers, productionWorkers, type GameState } from '../core/state.ts';
-import { createDefaultWorkshopGrid, diagnoseWorkshopGrid, remainingQuota, WORKSHOP_TILE_META, gridCapForLevel } from '../core/workshopGrid.ts';
+import { createDefaultWorkshopGrid, diagnoseWorkshopGrid, getWorkshopStaffSnapshot, remainingQuota, WORKSHOP_TILE_META, gridCapForLevel } from '../core/workshopGrid.ts';
 
 interface Location {
   tab: string;
@@ -102,15 +102,18 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
       return { target: '[data-tab="market"]', phase, title, body: `可先去黑市卖弹筹钱，再${goalText}。` };
     }
     const prod = evaluateProductionReadiness(s);
-    if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress)) {
+    const canRestaffNow = getWorkshopStaffSnapshot(s).idlePersons > 0;
+    if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress) && canRestaffNow) {
       const route = toRoom('line', phase);
       const body = prod.hasInProgressOrBuffer
         ? `已投料在制批次因机台无人在岗而停工。先回生产间复员/补工，再${goalText}。`
         : `装料台无人在岗，产线无法开工。先回生产间补工，再${goalText}。`;
       if (route) return { ...route, title, body };
-      return prod.targetCellId
-        ? { target: `[data-ws-cell="${prod.targetCellId}"]`, phase, title, body }
-        : null;
+      if (!prod.targetCellId) return null;
+      if (ui.selected === prod.targetCellId) {
+        return { target: '[data-ws-staff-delta="1"]', phase, title, body: `点击「＋」为该机台补充 1 名待命船员，再${goalText}。` };
+      }
+      return { target: `[data-ws-cell="${prod.targetCellId}"]`, phase, title, body };
     }
     if (prod.canProduce) {
       const route = toRoom('line', phase);
@@ -249,9 +252,7 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
           body: `还差 ${needGold - s.money} 金。先点上方「任务」手动领取首批弹药奖励，再回整备台继续。`,
         };
       }
-      if (ui.tab === 'market' || (ui.tab === 'workshop' && ui.room === 'line')) return null;
-      const route = toRoom('workbench', phase4);
-      if (route) return route;
+      if (ui.tab === 'market') return null;
       return fundingCueForGap(phase4, `还差 ${needGold - s.money} 金`, '回整备台继续', hasSellableAmmo);
     }
     if (needParts) {

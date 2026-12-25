@@ -1,5 +1,6 @@
 import { ECONOMY, RECIPES, TUTORIAL_WRECK_LOOT as loot, WORKBENCH as wb } from '../core/config.ts';
 import { type GameState } from '../core/state.ts';
+import { getWorkshopStaffSnapshot } from '../core/workshopGrid.ts';
 import * as act from '../core/actions.ts';
 import { renderIcon, renderV18LootIcon, type IconSlot } from '../assets/icons.ts';
 import { lootRevealRule } from '../core/lootReveal.ts';
@@ -83,7 +84,7 @@ export function benchOrder(s: GameState) {
       const prod = evaluateProductionReadiness(s);
       const partsAssess = evaluateSellableParts(s);
       const targetAttr = prod.targetCellId ? ` data-target-cell="${prod.targetCellId}"` : '';
-      if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress)) {
+      if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress) && getWorkshopStaffSnapshot(s).idlePersons > 0) {
         gapActions.push(`<button class="btn-primary" data-act="go-production"${targetAttr}>去生产间复员/补工</button>`);
         gapHint = prod.hasInProgressOrBuffer
           ? '已投料在制批次因机台无人在岗而停工，恢复人手后可继续产出（不重复扣料）。'

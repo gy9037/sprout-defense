@@ -1632,6 +1632,9 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
   color: var(--muted);
   font-weight: 600;
 }
+.off-more:not([open]) > :not(summary) {
+  display: none !important;
+}
 .off-more ul {
   margin: 6px 0 0;
   padding-left: 16px;

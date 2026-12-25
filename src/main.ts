@@ -2490,16 +2490,16 @@ function billDetails(r: Report): string {
         : ''
     }
 
-    ${
-      r.resourceMaterialsGained > 0
-        ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin:6px 0;font-size:12.5px">
-            <span>资源点原料产出</span>
-            <b class="ok">原料 +${fmtNum(r.resourceMaterialsGained)} 份</b>
-          </div>`
-        : ''
-    }
     <details class="off-more">
       <summary>明细（交易、产销与结算记录）</summary>
+      ${
+        r.resourceMaterialsGained > 0
+          ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin:6px 0;font-size:12.5px">
+              <span>资源点原料产出</span>
+              <b class="ok">原料 +${fmtNum(r.resourceMaterialsGained)} 份</b>
+            </div>`
+          : ''
+      }
       ${
         ammoRows.length > 0
           ? `<div class="off-sec" style="margin-top:6px">
