@@ -696,7 +696,7 @@ function render(): void {
   const showFind = found && !s.expedition && !dispatchModalTileId && !previewBay && !receipt;
   const slip = mode === 'play' && !offlineReport && !battleSettlement && !confirmingReset && !s.activeBattle ? (claim ? 'wreck' : showFind ? 'find' : receipt) : null;
   cue = mode === 'play' && !slip && !previewBay && !offlineReport && !battleSettlement && !opsDrawerOpen && !confirmingReset
-    ? guideCue(s, { tab, room: workshopSub, picker: wsQuickBuildCell, selected: wsSelected, tile: selectedTileId, dispatch: dispatchModalTileId, crewChosen: seats.length>0, gun:seats[selectedSeat]?.weapon,
+    ? guideCue(s, { tab, room: workshopSub, picker: wsQuickBuildCell, selected: wsSelected, tile: selectedTileId, dispatch: dispatchModalTileId, crewChosen: seats.length>0, gun:seats[selectedSeat]?.weapon, marketFilter,
         canDispatch: dispatchModalTileId
           ? act.previewExpedition(s, dispatchModalTileId, dispatchSquad(s, dispatchModalTileId)).canDispatch
           : undefined })

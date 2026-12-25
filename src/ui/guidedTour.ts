@@ -1,5 +1,6 @@
 import { ECONOMY, MAP_TILE_IDS, RECIPES, WEAPONS, WORKBENCH } from '../core/config.ts';
 import { isFirstAmmoTaskClaimable } from '../core/actions.ts';
+import { getAmmoSellTierInfo } from '../core/market.ts';
 import { evaluateProductionReadiness, evaluateSellableParts } from '../core/debtGuide.ts';
 import { isTipSeen } from '../core/onboarding.ts';
 import { idleWorkers, productionWorkers, type GameState } from '../core/state.ts';
@@ -15,6 +16,7 @@ interface Location {
   crewChosen?: boolean;
   gun?: string;
   picker?: string | null;
+  marketFilter?: 'all' | 'ammo_mat' | 'weapon_part' | 'bp';
 }
 
 interface Cue {
@@ -100,16 +102,27 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     if (hasSellableAmmo) {
       const canSellRifle = s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
       const canSellPistol = s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch;
-      const sellRecipe = canSellRifle && (!canSellPistol || RECIPES.rifle1.sellBatchPrice >= RECIPES.pistol1.sellBatchPrice)
+      const pTier = getAmmoSellTierInfo(s, 'pistol1');
+      const rTier = getAmmoSellTierInfo(s, 'rifle1');
+      const sellRecipe = canSellRifle && (!canSellPistol || rTier.unitPrice >= pTier.unitPrice)
         ? 'rifle1'
         : 'pistol1';
       const recipe = RECIPES[sellRecipe];
+      const tierPrice = sellRecipe === 'rifle1' ? rTier.unitPrice : pTier.unitPrice;
       if (ui.tab === 'market') {
+        if (ui.marketFilter && ui.marketFilter !== 'all' && ui.marketFilter !== 'ammo_mat') {
+          return {
+            target: '[data-mk-filter="ammo_mat"]',
+            phase,
+            title: '切到「弹药与原料」卖弹筹钱',
+            body: `当前黑市分类未显示弹药。点击「弹药与原料」查看可售${recipe.name}（当前收购价 +${tierPrice} 金/批），筹够后再${goalText}。`,
+          };
+        }
         return {
           target: `[data-act="sell-ammo"][data-recipe="${sellRecipe}"]:not([data-batches]):not([data-keep])`,
           phase,
           title: `卖 1 批${recipe.name}筹钱`,
-          body: `点击「卖 1 批」出售 ${recipe.roundsPerBatch} 发${recipe.name}（+${recipe.sellBatchPrice} 金），筹够后再${goalText}。`,
+          body: `点击「卖 1 批」出售 ${recipe.roundsPerBatch} 发${recipe.name}（+${tierPrice} 金），筹够后再${goalText}。`,
         };
       }
       if (ui.tab === 'workshop' && ui.room === 'line' && ui.selected) {
