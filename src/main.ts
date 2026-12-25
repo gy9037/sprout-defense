@@ -2442,7 +2442,6 @@ function fmtOfflineDuration(ms: number): string {
 }
 
 function billDetails(r: Report): string {
-  const netGold = r.endMoney - r.startMoney;
   const alerts: string[] = [];
   if (r.debtAdded > 0) alerts.push(`新增欠薪 ${fmtNum(r.debtAdded)} 金`);
   if (r.dismissedIdle + r.dismissedProduction > 0) {
@@ -2479,12 +2478,7 @@ function billDetails(r: Report): string {
 
   const filteredEvents = r.events.filter((e) => !e.includes('周期产出')).slice(-8);
 
-  return `    <div class="off-balance-line" data-k="off-net-gold">
-      <span>余额变动：${fmtNum(r.startMoney)} → ${fmtNum(r.endMoney)} 金</span>
-      <b class="${netGold > 0 ? 'ok' : netGold < 0 ? 'warn' : ''}">${fmtSigned(netGold)} 金</b>
-    </div>
-
-    ${
+  return `    ${
       alerts.length > 0
         ? `<div class="off-alerts" data-k="off-alerts">${alerts.map((a) => `<div>⚠ ${esc(a)}</div>`).join('')}</div>`
         : ''
@@ -2546,14 +2540,16 @@ function offlineView(r: Report): string {
   const frozen = r.offlineFrozenForLoss;
   const income = frozen ? 0 : r.autoSoldIncome + r.contractIncome + r.resourceMoneyGained + r.taskRewardIncome;
   const expense = frozen ? 0 : r.autoSpentMoney + r.wagesPaid;
+  const netGold = frozen ? 0 : income - expense;
+  const ammoTotal = frozen ? 0 : (r.ammoProduced.pistol1 ?? 0) + (r.ammoProduced.rifle1 ?? 0);
   return `<div class="modal"><div data-k="offline-bill" class="off-modal" role="dialog" aria-labelledby="bill-title">
     <div class="bill-heading"><h3 id="bill-title">离线账单</h3><span data-k="off-duration">${esc(durationText)}</span></div>
     <div class="off-two-cards" data-k="off-two-cards">
-      <div class="off-card income" data-k="off-income-card">
-        <div class="off-card-head"><span>金币收入</span><b class="ok" data-k="off-income">${income ? '+' : ''}${fmtNum(income)} 金</b></div>
+      <div class="off-card ${netGold > 0 ? 'income' : netGold < 0 ? 'expense' : ''}" data-k="off-net-card">
+        <div class="off-card-head"><span>金币收支</span><b class="${netGold > 0 ? 'ok' : netGold < 0 ? 'bad' : 'muted'}" data-k="off-net-gold">${fmtSigned(netGold)} 金</b></div>
       </div>
-      <div class="off-card expense" data-k="off-expense-card">
-        <div class="off-card-head"><span>金币支出</span><b class="${expense ? 'bad' : 'muted'}" data-k="off-expense">${expense ? '−' : ''}${fmtNum(expense)} 金</b></div>
+      <div class="off-card ammo" data-k="off-ammo-card">
+        <div class="off-card-head"><span>弹药产量</span><b class="${ammoTotal > 0 ? 'ok' : 'muted'}" data-k="off-ammo-total">${fmtNum(ammoTotal)} 发</b></div>
       </div>
     </div>
     ${frozen ? '<p class="warn" data-k="offline-frozen-msg">预计亏损或余额不足，已暂停本次离线结算。没有扣款。</p>' : ''}

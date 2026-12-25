@@ -240,5 +240,10 @@ test('SD-8036192279-4: 离线首屏明细折叠栏包含交易与产销明细且
   assert.ok(block.indexOf('分弹种产销明细') > detailsIdx, '分弹种产销明细须在折叠栏内');
   assert.ok(block.indexOf('金币收支明细') > detailsIdx, '金币收支明细须在折叠栏内');
   assert.ok(block.indexOf('off-alerts') < detailsIdx, '必要警示（欠薪/冻结）须保留在折叠栏外首屏');
-  assert.ok(block.indexOf('off-net-gold') < detailsIdx, '余额变动须保留在折叠栏外首屏');
+  assert.equal(block.indexOf('余额变动'), -1, '#21 已删去单独的余额变动整行');
+  assert.equal(block.indexOf('off-balance-line'), -1, '#21 不再渲染 off-balance-line');
+  const viewEnd = src.indexOf('// ---------- 事件 ----------', end);
+  const viewBlock = src.slice(end, viewEnd > end ? viewEnd : end + 1500);
+  assert.ok(viewBlock.includes('金币收支') && viewBlock.includes('data-k="off-net-gold"'), '#21 左卡须为金币收支');
+  assert.ok(viewBlock.includes('弹药产量') && viewBlock.includes('data-k="off-ammo-total"'), '#21 右卡须为弹药产量');
 });

@@ -3868,6 +3868,10 @@ body > h1 {
   border-color: rgba(239, 125, 100, 0.58);
 }
 
+.off-card.ammo {
+  border-color: rgba(140, 185, 205, 0.5);
+}
+
 .off-card-head {
   display: flex;
   justify-content: space-between;
