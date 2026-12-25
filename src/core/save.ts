@@ -165,6 +165,10 @@ export function deserialize(raw: string): GameState {
       ...(typeof data.flags?.mainlineStepReached === 'number' && Number.isFinite(data.flags.mainlineStepReached)
         ? { mainlineStepReached: Math.max(0, Math.floor(data.flags.mainlineStepReached)) }
         : {}),
+      ...(typeof data.flags?.taskSeenSig === 'string' ? { taskSeenSig: data.flags.taskSeenSig } : {}),
+      ...(data.flags?.taskBoxOpenedOnce ? { taskBoxOpenedOnce: true } : {}),
+      ...(data.flags?.postExpandTaskSeen ? { postExpandTaskSeen: true } : {}),
+      ...(data.flags?.taskFirstSaleDone ? { taskFirstSaleDone: true } : {}),
     },
     rifles: data.rifles ?? 0,
     workbenchBlueprint: data.workbenchBlueprint ?? 0,
