@@ -362,6 +362,8 @@ export interface SplitterOutletDiag {
   chainReachable: boolean;
   /** 本批正在供料（当前确有在途/待交付批次经该出口送往目标） */
   feedingNow: boolean;
+  /** 该出口当前是否仍可接收新批次（扣除在途预留后仍有缓冲空位且可运转） */
+  canAccept?: boolean;
   status: SplitterOutletStatus;
   /** 可达目标 ID 列表（多级分支时列出下游加工台） */
   reachablePressIds: string[];
@@ -385,6 +387,8 @@ export interface SplitterDiagnosis {
   feedingCount: number;
   /** 至少有一路可用时为 true（单支路可用不应将整个分流器判为停机） */
   hasUsableBranch: boolean;
+  /** 实际指向该分流器的上游来料方向列表 */
+  incomingFeederDirs: Dir[];
   /** 实际指向该分流器的上游来料方向数（>=2 表示多路汇流） */
   incomingFeederCount: number;
   /** 是否存在多路汇流 */
@@ -530,8 +534,39 @@ export function diagnoseSplitterCell(
   const connectedLoaderSet = new Set(gridDiag.connectedLoaderIds);
   const staffSnap = gameState ? getWorkshopStaffSnapshot(gameState) : null;
 
-  // 统计所有实际指向本分流器的上游来料（含后方标准入口与侧/前方汇流）
+  // 辅助：沿反向来料链判定某个指向本分流器的相邻格是否真正接有上游设备（原料架/装料台/加工台）
+  const hasUpstreamMachine = (startId: string): 'source' | 'machine' | null => {
+    const q: string[] = [startId];
+    const seen = new Set<string>([id, startId]);
+    let foundMachine = false;
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      const c = ws.layout[cur];
+      if (!c) continue;
+      if (c.type === 'source') return 'source';
+      if (c.type === 'loader' || c.type === 'press') {
+        foundMachine = true;
+      }
+      if (cur !== startId && c.type !== 'belt' && c.type !== 'splitter') continue;
+      for (let dIdx = 0; dIdx < 4; dIdx++) {
+        const fd = dIdx as Dir;
+        const nbId = nextCellId(cur, fd);
+        if (!inBounds(ws, nbId) || seen.has(nbId)) continue;
+        const nb = ws.layout[nbId];
+        if (!nb || nb.type === 'bin') continue;
+        const intoCur = ((fd + 2) % 4) as Dir;
+        if (outgoingDirs(ws, nbId).includes(intoCur)) {
+          seen.add(nbId);
+          q.push(nbId);
+        }
+      }
+    }
+    return foundMachine ? 'machine' : null;
+  };
+
+  // 统计所有实际指向本分流器的上游来料方向（含后方标准入口与侧/前方汇流；同时记录是否接通原料架）
   const feederDirs: Dir[] = [];
+  let hasUpstreamSource = false;
   for (let dIdx = 0; dIdx < 4; dIdx++) {
     const fd = dIdx as Dir;
     const nbId = nextCellId(id, fd);
@@ -541,6 +576,7 @@ export function diagnoseSplitterCell(
     const intoSplitter = ((fd + 2) % 4) as Dir;
     if (outgoingDirs(ws, nbId).includes(intoSplitter)) {
       feederDirs.push(fd);
+      if (hasUpstreamMachine(nbId) === 'source') hasUpstreamSource = true;
     }
   }
   const incomingFeederCount = feederDirs.length;
@@ -688,16 +724,29 @@ export function diagnoseSplitterCell(
 
     if (trace.kind === 'loader') {
       const okLoaders = trace.ids.filter((lid) => connectedLoaderSet.has(lid));
+      const rawFeedingNow =
+        hasUpstreamSource &&
+        okLoaders.some((lid) => {
+          const lc = ws.layout[lid];
+          return Boolean(lc?.inProgress || lc?.pendingDeliveryRecipe);
+        });
+      const loaderFeedingNow = feedingNow || rawFeedingNow;
       outlets.push({
         dir: d,
         targetId: nxt,
         targetType: target.type,
         adjacent: true,
         chainReachable: okLoaders.length > 0,
-        feedingNow,
-        status: okLoaders.length === 0 ? 'no_bin' : feedingNow ? 'feeding' : 'ok',
+        feedingNow: loaderFeedingNow,
+        canAccept: okLoaders.length > 0,
+        status: okLoaders.length === 0 ? 'no_bin' : loaderFeedingNow ? 'feeding' : 'ok',
         reachablePressIds: [],
-        reason: okLoaders.length > 0 ? `${dirName}侧可达装料台` : `${dirName}侧装料台下游未接通收货箱`,
+        reason:
+          okLoaders.length === 0
+            ? `${dirName}侧装料台下游未接通收货箱`
+            : loaderFeedingNow
+              ? `${dirName}侧本批正在供料`
+              : `${dirName}侧可达装料台`,
         fixHint: okLoaders.length > 0 ? '' : '补齐装料台→加工台→收货箱连线',
       });
       continue;
@@ -732,9 +781,13 @@ export function diagnoseSplitterCell(
         const rec = ws.layout[pid]?.recipe ?? 'pistol1';
         return !activeRecipes.has(rec);
       });
-    const fullAll = fullyConnected.every(
-      (pid) => Math.max(0, Math.floor(ws.layout[pid]?.inputBuffer ?? 0)) >= PRESS_BUFFER_CAP,
-    );
+    const fullAll = fullyConnected.every((pid) => {
+      const load =
+        gameState && staffSnap
+          ? effectivePressReservedLoad(gameState, pid, staffSnap)
+          : Math.max(0, Math.floor(ws.layout[pid]?.inputBuffer ?? 0));
+      return load >= PRESS_BUFFER_CAP;
+    });
 
     if (unstaffedAll) {
       outlets.push({
@@ -744,6 +797,7 @@ export function diagnoseSplitterCell(
         adjacent: true,
         chainReachable: true,
         feedingNow: false,
+        canAccept: false,
         status: 'unstaffed',
         reachablePressIds: fullyConnected,
         reason: `${dirName}侧加工台无人值守`,
@@ -757,6 +811,7 @@ export function diagnoseSplitterCell(
         adjacent: true,
         chainReachable: true,
         feedingNow: false,
+        canAccept: false,
         status: 'full',
         reachablePressIds: fullyConnected,
         reason: `${dirName}侧加工台缓冲已满`,
@@ -770,6 +825,7 @@ export function diagnoseSplitterCell(
         adjacent: true,
         chainReachable: true,
         feedingNow: false,
+        canAccept: false,
         status: 'recipe_mismatch',
         reachablePressIds: fullyConnected,
         reason: `${dirName}侧配方与当前在途批不符`,
@@ -783,10 +839,15 @@ export function diagnoseSplitterCell(
         adjacent: true,
         chainReachable: true,
         feedingNow,
+        canAccept: !fullAll,
         status: feedingNow ? 'feeding' : 'ok',
         reachablePressIds: fullyConnected,
-        reason: feedingNow ? `${dirName}侧本批正在供料` : `${dirName}侧全链可达`,
-        fixHint: '',
+        reason: feedingNow
+          ? fullAll
+            ? `${dirName}侧本批正在供料（缓冲已满，可接 0）`
+            : `${dirName}侧本批正在供料`
+          : `${dirName}侧全链可达`,
+        fixHint: fullAll ? '等待加工台消耗或增加该台船员加速' : '',
       });
     }
   }
@@ -796,7 +857,7 @@ export function diagnoseSplitterCell(
   const reachableCount = reachableOutlets.length;
   const feedingCount = outlets.filter((o) => o.feedingNow).length;
   const acceptingCount = reachableOutlets.filter(
-    (o) => o.status === 'ok' || o.status === 'feeding',
+    (o) => (o.status === 'ok' || o.status === 'feeding') && o.canAccept !== false,
   ).length;
   const hasUsableBranch = reachableCount > 0;
   const problemOutlets = outlets.filter(
@@ -816,7 +877,7 @@ export function diagnoseSplitterCell(
   const allReachableFull =
     reachableCount > 0 && reachableOutlets.every((o) => o.status === 'full');
 
-  let summary = `邻接 ${connectedCount}/3 · 全链可达 ${reachableCount}/3 · 本批供料 ${feedingCount}/3`;
+  let summary = `邻接 ${connectedCount}/3 · 全链可达 ${reachableCount}/3 · 本批供料 ${feedingCount}/3 · 可接 ${acceptingCount}/3`;
   if (!hasUsableBranch) {
     if (!inletConnected && incomingFeederCount === 0) {
       summary += ` · 入口未接上游供料，且无完整可达支路`;
@@ -872,6 +933,7 @@ export function diagnoseSplitterCell(
     connectedCount,
     reachableCount,
     feedingCount,
+    incomingFeederDirs: feederDirs,
     incomingFeederCount,
     hasMergeWarning,
     acceptingCount,
@@ -1210,6 +1272,8 @@ export interface WorkshopStaffSnapshot {
   hiredUsedInWorkshop: number;
   /** 获得核心技师兼顾基础 1 岗的装料台格 ID（技师不在工坊或代加工时为 null） */
   coreBonusLoaderId: string | null;
+  /** 加工台 0 人、仅由核心技师独岗值守的装料台格 ID（其余情况为 null） */
+  coreSoloLoaderId: string | null;
   /** 各连通机台实际显示在岗人数总和（含兼顾覆盖岗位） */
   coveredSlots: number;
   /** 兼顾去重岗位数（coveredSlots - totalStaffAssigned） */
@@ -1326,7 +1390,16 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   }
 
   // 若没有任何加工台在岗而装料台占用了核心技师，则核心技师为主岗（计 1 人，不视作免费兼岗重叠）
+  // 同时严格受 reservedIdle 约束：若加上核心技师主岗超过可派上限，先让渡该台额外雇佣工以保证净增待命
+  let coreSoloLoaderId: string | null = null;
   if (coreLoaderBonusUsed && runningPressIds.length === 0) {
+    const maxAssignable = Math.max(0, availablePersons - reservedIdle);
+    coreSoloLoaderId = coreBonusLoaderId;
+    if (coreSoloLoaderId && totalStaffAssigned + 1 > maxAssignable && (loaderStaff[coreSoloLoaderId] ?? 0) > 1) {
+      const trim = Math.min((loaderStaff[coreSoloLoaderId] ?? 0) - 1, totalStaffAssigned + 1 - maxAssignable);
+      loaderStaff[coreSoloLoaderId] = (loaderStaff[coreSoloLoaderId] ?? 0) - trim;
+      totalStaffAssigned = Math.max(0, totalStaffAssigned - trim);
+    }
     totalStaffAssigned = Math.min(availablePersons, totalStaffAssigned + 1);
     coreBonusLoaderId = null;
   }
@@ -1363,6 +1436,7 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     coreInWorkshop,
     hiredUsedInWorkshop,
     coreBonusLoaderId,
+    coreSoloLoaderId,
     coveredSlots,
     overlapSlots,
     coreStatusLabel,
@@ -4532,16 +4606,26 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
       ? (snap.loaderStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1))))
       : (snap.pressStaff[id] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(cell.staff ?? 1))));
 
-  // 检查是否属于核心技师免费兼顾的首台装料台 0→1（不消耗额外人力池）
-  const isFirstConnectedLoader =
+  // 检查是否可免费恢复核心技师兼顾：
+  // 1) 装料台 0→1 且当前无其他装料台占用免费兼顾（且加工台在岗，或该台为首台连通装料台）
+  // 2) 加工台 0→1 且当前核心技师独岗守着装料台（加工台 0 人）——恢复加工台后核心技师主岗切回加工台并免费兼顾装料台
+  const canRestoreLoaderBonus =
     cell.type === 'loader' &&
     s.captain.kind !== 'contract' &&
-    snap.diagnosis.connectedLoaderIds[0] === id;
+    !snap.coreBonusLoaderId &&
+    snap.diagnosis.connectedLoaderIds.includes(id) &&
+    (snap.runningPressIds.length > 0 || snap.diagnosis.connectedLoaderIds[0] === id);
+  const canRestorePressDual =
+    cell.type === 'press' &&
+    s.captain.kind !== 'contract' &&
+    snap.coreSoloLoaderId !== null &&
+    snap.runningPressIds.length === 0 &&
+    snap.diagnosis.connectedPressIds.includes(id);
 
   let releaseReserved = 0;
   if (desired > curEffective) {
     let needExtra = desired - curEffective;
-    if (isFirstConnectedLoader && curEffective === 0 && desired >= 1) {
+    if ((canRestoreLoaderBonus || canRestorePressDual) && curEffective === 0 && desired >= 1) {
       needExtra -= 1;
     }
     if (needExtra > 0 && snap.idlePersons < needExtra) {

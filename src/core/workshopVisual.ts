@@ -754,19 +754,26 @@ export function findConnectedPathFromSource(
         .map(([id]) => id)
         .sort();
   if (sources.length === 0) return null;
-  const q: Array<{ id: string; path: string[] }> = sources.map((id) => ({ id, path: [id] }));
-  const seen = new Set<string>(sources);
+  const q: Array<{ id: string; path: string[]; passedConveyor: boolean }> = sources.map((id) => ({
+    id,
+    path: [id],
+    passedConveyor: false,
+  }));
+  const seen = new Set<string>(sources.map((id) => `${id}|0`));
   while (q.length > 0) {
     const cur = q.shift()!;
     for (const d of outgoingDirs(ws, cur.id)) {
       const nxt = nextCellId(cur.id, d);
-      if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
+      if (!inBounds(ws, nxt) || cur.path.includes(nxt)) continue;
       const cell = ws.layout[nxt];
       if (!cell) continue;
-      if (nxt === loaderId) return [...cur.path, nxt];
+      if (nxt === loaderId && cur.passedConveyor) return [...cur.path, nxt];
       if (cell.type === 'belt' || cell.type === 'splitter') {
-        seen.add(nxt);
-        q.push({ id: nxt, path: [...cur.path, nxt] });
+        const key = `${nxt}|1`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          q.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
+        }
       }
     }
   }

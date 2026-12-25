@@ -328,12 +328,20 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
   const right = ((dir + 1) % 4) as Dir;
   const left = ((dir + 3) % 4) as Dir;
   const outletMap = new Map(diagInfo?.outlets.map((o) => [o.dir, o]) ?? []);
+  const feederDirSet = new Set<Dir>(diagInfo?.incomingFeederDirs ?? []);
   const cellTag = (d: Dir): { cls: string; txt: string } => {
+    if (feederDirSet.has(d)) {
+      const arrow = DIR_ARROWS[((d + 2) % 4) as Dir];
+      if (diagInfo?.hasMergeWarning) return { cls: 'rev', txt: `汇入 ${arrow}` };
+      return { cls: 'in', txt: `来料✓ ${arrow}` };
+    }
     if (d === inlet) return { cls: 'in', txt: `${diagInfo?.inletConnected ? '来料✓' : '来料'} ${DIR_ARROWS[dir]}` };
     const o = outletMap.get(d);
     if (o) {
       if (o.status === 'reversed') return { cls: 'rev', txt: '反向!' };
+      if (o.feedingNow && o.canAccept === false) return { cls: 'rev', txt: `供料·满 ${DIR_ARROWS[d]}` };
       if (o.feedingNow) return { cls: 'out on', txt: `供料 ${DIR_ARROWS[d]}` };
+      if (o.status === 'full') return { cls: 'rev', txt: `已满 ${DIR_ARROWS[d]}` };
       if (o.chainReachable) return { cls: 'out on', txt: `可达 ${DIR_ARROWS[d]}` };
       if (o.adjacent) return { cls: 'rev', txt: `未通 ${DIR_ARROWS[d]}` };
     }
@@ -351,7 +359,9 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
     ? diagInfo.outlets
         .map((o) => {
           const badge = o.feedingNow
-            ? '供料中'
+            ? o.canAccept === false
+              ? '供料·满'
+              : '供料中'
             : o.status === 'ok'
               ? '可达'
               : o.status === 'reversed'
@@ -383,7 +393,7 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
     ? `<div class="ws-split-live ${summaryCls}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
     : '<div class="muted" style="font-size:11.5px">自动按真实下游加工台空位与优先级轮询分配，过料灯随批次亮起</div>';
   return `<div class="ws-split-guide" data-k="splitter-guide">
-    <div style="font-size:12px"><b>自动分流器（1:3）</b>：邻接 ${diagInfo?.connectedCount ?? 0}/3 · 全链可达 ${diagInfo?.reachableCount ?? 0}/3 · 本批供料 ${diagInfo?.feedingCount ?? 0}/3</div>
+    <div style="font-size:12px"><b>自动分流器（1:3）</b>：邻接 ${diagInfo?.connectedCount ?? 0}/3 · 全链可达 ${diagInfo?.reachableCount ?? 0}/3 · 本批供料 ${diagInfo?.feedingCount ?? 0}/3 · <span data-k="splitter-accepting">可接 ${diagInfo?.acceptingCount ?? 0}/3</span></div>
     <div class="ws-split-diagram" aria-label="分流器方向示意图">
       <span></span><span class="sd-cell ${top.cls}">${top.txt}</span><span></span>
       <span class="sd-cell ${leftC.cls}">${leftC.txt}</span>
@@ -617,7 +627,7 @@ export function v17ProductionView(
             <span class="row" style="margin:0;gap:5px">
               <button data-ws-staff-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
               <b data-k="pop-press-staff">${effStaff}/${PRESS_MAX_STAFF} · ${effStaff > 0 ? `${mult.toFixed(1)}×` : '停'}</b>
-              <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
+              <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || (snap.idlePersons <= 0 && !(effStaff === 0 && s.captain.kind !== 'contract' && snap.coreSoloLoaderId !== null && snap.runningPressIds.length === 0 && snap.diagnosis.connectedPressIds.includes(opts.wsSelected))) ? 'disabled' : ''}>＋</button>
             </span>
           </div>
         </div>
@@ -632,18 +642,29 @@ export function v17ProductionView(
         const effStaff = snap.loaderStaff[opts.wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
         const mult = pressSpeedMultiplier(effStaff);
         const isCoreBonus = snap.coreBonusLoaderId === opts.wsSelected && effStaff > 0;
+        const isCoreSolo = snap.coreSoloLoaderId === opts.wsSelected && effStaff > 0;
+        const canFreeRestoreLoader =
+          effStaff === 0 &&
+          s.captain.kind !== 'contract' &&
+          !snap.coreBonusLoaderId &&
+          snap.diagnosis.connectedLoaderIds.includes(opts.wsSelected) &&
+          (snap.runningPressIds.length > 0 || snap.diagnosis.connectedLoaderIds[0] === opts.wsSelected);
         const overlapNote = isCoreBonus
           ? effStaff === 1
             ? '技师兼顾（不重复扣薪/占用雇工）'
             : `${effStaff - 1} 人专岗＋技师兼顾`
-          : '';
+          : isCoreSolo
+            ? effStaff === 1
+              ? '核心技师独岗（免薪，加工台 0 人待命）'
+              : `${effStaff - 1} 人专岗＋核心技师独岗`
+            : '';
         body += `<div class="ws-pop-sec">
           <div class="v17-pop-kv">
             <span>在岗船员（待命 ${snap.idlePersons}）</span>
             <span class="row" style="margin:0;gap:5px">
               <button data-ws-staff-delta="-1" ${effStaff <= 0 ? 'disabled' : ''}>−</button>
               <b data-k="pop-loader-staff">${effStaff}/${PRESS_MAX_STAFF} · ${effStaff > 0 ? `${mult.toFixed(1)}×` : '停'}</b>
-              <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
+              <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || (snap.idlePersons <= 0 && !canFreeRestoreLoader) ? 'disabled' : ''}>＋</button>
             </span>
           </div>
           ${overlapNote ? `<div class="ws-staff-overlap" data-k="pop-loader-overlap">${esc(overlapNote)}</div>` : ''}
@@ -1177,8 +1198,8 @@ export function v17OpsFooterView(
           <p class="muted" style="font-size:11.5px;margin-top:4px">工坊预计按稳定生产折算。下方也列出工资，实际只扣一次，两个数不能相加。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
           <p><span>代工和据点金币收入减工资</span><b data-k="net-detail">${fmtNet(f.netPerMinute)} 金/分${s.workers > 0 ? ` · ${nextWageSec}s 后发薪` : ''}</b></p>
-          <p data-k="drawer-staff-summary"><span>人力总览（雇工 / 核心技师 / 待命 / 出征）</span><span>雇工 <b>${s.workers}</b> · 核心技师 <b>${esc(snap.coreStatusLabel)}</b> · 待命 <b>${idle}</b> · 出征 <b data-k="deployed">${s.deployed}</b>${snap.overlapSlots > 0 ? ` · <b class="ok" data-k="drawer-staff-overlap">实际 ${snap.totalStaffAssigned} 人 · 覆盖 ${snap.coveredSlots} 岗</b>` : ''}</span></p>
-          <p class="muted" style="font-size:11.5px;margin-top:2px">制造在岗 <b data-k="prod">${prod}</b> 名雇工${snap.overlapSlots > 0 ? `（含核心技师免薪兼顾装料台 ${snap.overlapSlots} 岗，不重复计薪或增造可派遣人数）` : '（核心技师永久免薪）'}</p>
+          <p data-k="drawer-staff-summary"><span>人力总览（雇工 / 核心技师 / 待命 / 出征）</span><span>雇工 <b>${s.workers}</b> · 核心技师 <b>${esc(snap.coreStatusLabel)}</b>${snap.coreSoloLoaderId ? ` <b class="ok" data-k="drawer-core-solo">（独岗装料 ${cellCode(snap.coreSoloLoaderId)} · 加工台 0 人）</b>` : ''} · 待命 <b>${idle}</b> · 出征 <b data-k="deployed">${s.deployed}</b>${snap.overlapSlots > 0 ? ` · <b class="ok" data-k="drawer-staff-overlap">实际 ${snap.totalStaffAssigned} 人 · 覆盖 ${snap.coveredSlots} 岗</b>` : ''}</span></p>
+          <p class="muted" style="font-size:11.5px;margin-top:2px">制造在岗 <b data-k="prod">${prod}</b> 名雇工${snap.overlapSlots > 0 ? `（含核心技师免薪兼顾装料台 ${snap.overlapSlots} 岗，不重复计薪或增造可派遣人数）` : snap.coreSoloLoaderId ? `（核心技师独岗装料 ${cellCode(snap.coreSoloLoaderId)}，永久免薪）` : '（核心技师永久免薪）'}</p>
           <div class="row" style="margin-top:10px">
             <label class="top-contract-toggle ${isContract ? 'on' : ''}" data-k="top-contract-wrap">
               <input type="checkbox" data-top-contract="1" ${isContract ? 'checked' : ''}>
