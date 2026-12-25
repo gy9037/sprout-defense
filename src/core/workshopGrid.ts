@@ -385,7 +385,13 @@ export interface SplitterDiagnosis {
   feedingCount: number;
   /** 至少有一路可用时为 true（单支路可用不应将整个分流器判为停机） */
   hasUsableBranch: boolean;
-  /** 是否存在支路告警（反向/断头/未接/缺人/配方不符/满载） */
+  /** 实际指向该分流器的上游来料方向数（>=2 表示多路汇流） */
+  incomingFeederCount: number;
+  /** 是否存在多路汇流 */
+  hasMergeWarning: boolean;
+  /** 至少有一路当前可接收来料（全链可达且未无人/未满载/配方匹配） */
+  acceptingCount: number;
+  /** 是否存在支路告警（反向/断头/未接/缺人/配方不符/满载/无入口/汇流） */
   hasBranchWarning: boolean;
   summary: string;
 }
@@ -524,15 +530,54 @@ export function diagnoseSplitterCell(
   const connectedLoaderSet = new Set(gridDiag.connectedLoaderIds);
   const staffSnap = gameState ? getWorkshopStaffSnapshot(gameState) : null;
 
+  // 统计所有实际指向本分流器的上游来料（含后方标准入口与侧/前方汇流）
+  const feederDirs: Dir[] = [];
+  for (let dIdx = 0; dIdx < 4; dIdx++) {
+    const fd = dIdx as Dir;
+    const nbId = nextCellId(id, fd);
+    if (!inBounds(ws, nbId)) continue;
+    const nb = ws.layout[nbId];
+    if (!nb || nb.type === 'bin') continue;
+    const intoSplitter = ((fd + 2) % 4) as Dir;
+    if (outgoingDirs(ws, nbId).includes(intoSplitter)) {
+      feederDirs.push(fd);
+    }
+  }
+  const incomingFeederCount = feederDirs.length;
+  const hasMergeWarning = incomingFeederCount >= 2;
+
+  // 辅助：判断某上游装料台是否确实沿输送带经由本分流器到达指定目标加工台
+  const loaderReachesSplitter = (loaderId: string): boolean => {
+    if (loaderId === id) return false;
+    const q: string[] = [loaderId];
+    const seen = new Set<string>([loaderId]);
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      for (const od of outgoingDirs(ws, cur)) {
+        const nxt = nextCellId(cur, od);
+        if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
+        if (nxt === id) return true;
+        const nc = ws.layout[nxt];
+        if (!nc) continue;
+        if (nc.type === 'belt' || nc.type === 'splitter') {
+          seen.add(nxt);
+          q.push(nxt);
+        }
+      }
+    }
+    return false;
+  };
+
   // 收集当前正在通过此分流器的真实在途/待交付批次目标
   const activeFeedTargets: Array<{ targetId: string; recipe: RecipeId }> = [];
-  for (const [cid, c] of Object.entries(ws.layout)) {
-    if (c.type !== 'loader') continue;
-    if ((c.inProgress || c.pendingDeliveryRecipe) && c.targetPressId) {
-      const rec: RecipeId = c.inProgressRecipe ?? c.pendingDeliveryRecipe ?? 'pistol1';
-      // 只有该装料台能经由本分流器到达该目标时才计入
-      if (cid !== id) {
-        activeFeedTargets.push({ targetId: c.targetPressId, recipe: rec });
+  if (incomingFeederCount > 0) {
+    for (const [cid, c] of Object.entries(ws.layout)) {
+      if (c.type !== 'loader') continue;
+      if ((c.inProgress || c.pendingDeliveryRecipe) && c.targetPressId) {
+        const rec: RecipeId = c.inProgressRecipe ?? c.pendingDeliveryRecipe ?? 'pistol1';
+        if (loaderReachesSplitter(cid)) {
+          activeFeedTargets.push({ targetId: c.targetPressId, recipe: rec });
+        }
       }
     }
   }
@@ -747,8 +792,12 @@ export function diagnoseSplitterCell(
   }
 
   const connectedCount = connectedOutlets.length;
-  const reachableCount = outlets.filter((o) => o.chainReachable).length;
+  const reachableOutlets = outlets.filter((o) => o.chainReachable);
+  const reachableCount = reachableOutlets.length;
   const feedingCount = outlets.filter((o) => o.feedingNow).length;
+  const acceptingCount = reachableOutlets.filter(
+    (o) => o.status === 'ok' || o.status === 'feeding',
+  ).length;
   const hasUsableBranch = reachableCount > 0;
   const problemOutlets = outlets.filter(
     (o) =>
@@ -757,23 +806,58 @@ export function diagnoseSplitterCell(
       o.status === 'no_bin' ||
       o.status === 'source' ||
       o.status === 'unstaffed' ||
-      o.status === 'recipe_mismatch',
+      o.status === 'recipe_mismatch' ||
+      o.status === 'full',
   );
-  const hasBranchWarning = problemOutlets.length > 0;
+  const hasInletWarning = !inletConnected;
+  const hasBranchWarning = problemOutlets.length > 0 || hasInletWarning || hasMergeWarning;
+  const allReachableUnstaffed =
+    reachableCount > 0 && reachableOutlets.every((o) => o.status === 'unstaffed');
+  const allReachableFull =
+    reachableCount > 0 && reachableOutlets.every((o) => o.status === 'full');
 
   let summary = `邻接 ${connectedCount}/3 · 全链可达 ${reachableCount}/3 · 本批供料 ${feedingCount}/3`;
   if (!hasUsableBranch) {
-    if (reversedOutlets.length > 0) {
+    if (!inletConnected && incomingFeederCount === 0) {
+      summary += ` · 入口未接上游供料，且无完整可达支路`;
+    } else if (hasMergeWarning) {
+      summary += ` · 检测到汇流（${incomingFeederCount} 路来料），且无完整可达支路`;
+    } else if (reversedOutlets.length > 0) {
       summary += ` · 出口被反向输送带顶回，请右键转向`;
     } else if (connectedCount === 0) {
       summary = '尚未接通下游出口：在直行或左右两侧铺输送带接至加工台';
     } else {
       summary += ` · 无完整可达支路（${problemOutlets[0]?.reason ?? '请检查下游连线'}）`;
     }
-  } else if (hasBranchWarning) {
+  } else if (hasMergeWarning) {
+    summary += ` · 检测到汇流（${incomingFeederCount} 路来料指向本分流器，建议保留单一标准入口）`;
+    if (allReachableUnstaffed) {
+      summary += `；全部 ${reachableCount} 路下游无人停机`;
+    } else if (allReachableFull) {
+      summary += `；全部 ${reachableCount} 路下游缓冲已满`;
+    } else if (problemOutlets.length > 0) {
+      summary += `；${problemOutlets[0]!.reason}`;
+    }
+  } else if (!inletConnected) {
+    summary +=
+      incomingFeederCount > 0
+        ? ` · 标准入口（${DIR_NAMES[inletDir]}）未接上游，检测到侧向来料汇入，请调整分流器朝向`
+        : ` · 入口未接上游供料，请连接原料架或装料台至${DIR_NAMES[inletDir]}侧`;
+    if (allReachableUnstaffed) {
+      summary += `；全部 ${reachableCount} 路下游无人停机`;
+    } else if (allReachableFull) {
+      summary += `；全部 ${reachableCount} 路下游缓冲已满`;
+    }
+  } else if (allReachableUnstaffed) {
+    summary += ` · 全部 ${reachableCount} 路下游加工台无人值守（已停机）`;
+  } else if (allReachableFull) {
+    summary += ` · 全部 ${reachableCount} 路下游加工台缓冲已满`;
+  } else if (acceptingCount === 0) {
+    summary += ` · 当前无可用接收支路（${problemOutlets[0]?.reason ?? '请检查下游状态'}）`;
+  } else if (problemOutlets.length > 0) {
     summary += ` · 可用支路正常；${problemOutlets[0]!.reason}（${problemOutlets[0]!.fixHint}）`;
-  } else if (reachableCount >= 2) {
-    summary += `（1:${reachableCount} 均衡分流）`;
+  } else if (acceptingCount >= 2) {
+    summary += `（1:${acceptingCount} 均衡分流）`;
   }
 
   return {
@@ -788,6 +872,9 @@ export function diagnoseSplitterCell(
     connectedCount,
     reachableCount,
     feedingCount,
+    incomingFeederCount,
+    hasMergeWarning,
+    acceptingCount,
     hasUsableBranch,
     hasBranchWarning,
     summary,
@@ -1238,6 +1325,12 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     allocLoader(id);
   }
 
+  // 若没有任何加工台在岗而装料台占用了核心技师，则核心技师为主岗（计 1 人，不视作免费兼岗重叠）
+  if (coreLoaderBonusUsed && runningPressIds.length === 0) {
+    totalStaffAssigned = Math.min(availablePersons, totalStaffAssigned + 1);
+    coreBonusLoaderId = null;
+  }
+
   const coreInWorkshop = coreFreeAvailable && (totalStaffAssigned > 0 || coreLoaderBonusUsed);
   const hiredUsedInWorkshop = Math.max(0, totalStaffAssigned - (coreFreeAvailable && totalStaffAssigned > 0 ? 1 : 0));
   const idlePersons = Math.max(0, availablePersons - totalStaffAssigned);
@@ -1544,7 +1637,7 @@ function tryDeliverFromLoader(
     const allSymmetric = orderedIds.length > 1 && orderedIds.every((cid) => {
       const c0 = s.workshop.layout[orderedIds[0]!]!;
       const cc = s.workshop.layout[cid]!;
-      return (cc.recipe ?? 'pistol1') === (c0.recipe ?? 'pistol1') && (snap.pressStaff[cid] ?? 0) === (snap.pressStaff[orderedIds[0]!] ?? 0) && Boolean(cc.autoBuyMaterials) === Boolean(c0.autoBuyMaterials) && Boolean(cc.autoSellAmmo) === Boolean(c0.autoSellAmmo);
+      return (cc.recipe ?? 'pistol1') === (c0.recipe ?? 'pistol1') && (snap.pressStaff[cid] ?? 0) === (snap.pressStaff[orderedIds[0]!] ?? 0) && Boolean(cc.autoBuyMaterials) === Boolean(c0.autoBuyMaterials);
     });
     const rrRank = new Map<string, number>();
     if (allSymmetric && lastId && orderedIds.includes(lastId)) {
@@ -1660,7 +1753,7 @@ function tryStartLoaderBatch(
   const allSymmetric = orderedIds.length > 1 && orderedIds.every((cid) => {
     const c0 = s.workshop.layout[orderedIds[0]!]!;
     const cc = s.workshop.layout[cid]!;
-    return (cc.recipe ?? 'pistol1') === (c0.recipe ?? 'pistol1') && (snap.pressStaff[cid] ?? 0) === (snap.pressStaff[orderedIds[0]!] ?? 0) && Boolean(cc.autoBuyMaterials) === Boolean(c0.autoBuyMaterials) && Boolean(cc.autoSellAmmo) === Boolean(c0.autoSellAmmo);
+    return (cc.recipe ?? 'pistol1') === (c0.recipe ?? 'pistol1') && (snap.pressStaff[cid] ?? 0) === (snap.pressStaff[orderedIds[0]!] ?? 0) && Boolean(cc.autoBuyMaterials) === Boolean(c0.autoBuyMaterials);
   });
   const rrRank = new Map<string, number>();
   if (allSymmetric && cell.lastAssignedPressId && orderedIds.includes(cell.lastAssignedPressId)) {

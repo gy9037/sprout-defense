@@ -739,15 +739,20 @@ export function extractSplitterPassesOnPath(
   return out;
 }
 
-/** 沿真实布局查找任意原料架通往指定装料台的最短有效输送路径（仅在真实扣料启批时驱动原料箱） */
+/** 沿真实布局查找任意原料架（或指定原料架）通往指定装料台的最短有效输送路径（仅在真实扣料启批时驱动原料箱） */
 export function findConnectedPathFromSource(
   ws: WorkshopGridState,
   loaderId: string,
+  preferredSourceId?: string,
 ): string[] | null {
-  const sources = Object.entries(ws.layout)
-    .filter(([, c]) => c.type === 'source')
-    .map(([id]) => id)
-    .sort();
+  const sources = preferredSourceId
+    ? ws.layout[preferredSourceId]?.type === 'source'
+      ? [preferredSourceId]
+      : []
+    : Object.entries(ws.layout)
+        .filter(([, c]) => c.type === 'source')
+        .map(([id]) => id)
+        .sort();
   if (sources.length === 0) return null;
   const q: Array<{ id: string; path: string[] }> = sources.map((id) => ({ id, path: [id] }));
   const seen = new Set<string>(sources);
@@ -947,7 +952,11 @@ export class WorkshopCargoTracker {
     }
     this.lastWsRef = ws;
     if (ev.kind === 'pickup' && ev.toId) {
-      const path = findConnectedPathFromSource(ws, ev.toId);
+      const preferredSource =
+        ev.fromId && ev.fromId !== 'source' && ws.layout[ev.fromId]?.type === 'source'
+          ? ev.fromId
+          : undefined;
+      const path = findConnectedPathFromSource(ws, ev.toId, preferredSource);
       if (!path) return;
       const fromId = path[0]!;
       const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
@@ -1051,13 +1060,19 @@ export class WorkshopCargoTracker {
 
     const stepMs = Math.max(0, dtMs);
     if (this.rawParcels.length > 0) {
+      const runningLoaderSet = new Set(snap.runningLoaderIds);
+      const connectedLoaderSet = new Set(snap.diagnosis.connectedLoaderIds);
       const nextRaw: ActiveCargoParcel[] = [];
       for (const p of this.rawParcels) {
-        if (!ws.layout[p.toId] || ws.layout[p.toId]?.type !== 'loader') continue;
-        const liveRawPath = findConnectedPathFromSource(ws, p.toId);
+        const loaderCell = ws.layout[p.toId];
+        if (!loaderCell || loaderCell.type !== 'loader') continue;
+        // 撤岗或下游断带时立即停止并丢弃原料箱，绝不继续沿失效链路滑行
+        if (!runningLoaderSet.has(p.toId) || !connectedLoaderSet.has(p.toId)) continue;
+        if (!loaderCell.inProgress && !loaderCell.pendingDeliveryRecipe) continue;
+        // 严格绑定原出发原料架，避免双料架布局下原带断开时跳移至另一料架路径
+        const liveRawPath = findConnectedPathFromSource(ws, p.toId, p.fromId);
         if (!liveRawPath) continue;
         p.path = liveRawPath;
-        p.fromId = liveRawPath[0]!;
         const dur = Math.max(1, p.durationMs ?? 850);
         const gameElapsed =
           typeof p.createdClockMs === 'number' ? s.clockMs - p.createdClockMs : -1;
@@ -1194,6 +1209,22 @@ export function evaluateWorkshopAlerts(s: GameState): {
             kind: 'disconnected',
             label: '断路',
             severity: 'coral',
+            detail: sd.summary,
+          });
+        } else if (sd.hasMergeWarning) {
+          setAlert({
+            cellId: id,
+            kind: 'disconnected',
+            label: '汇流',
+            severity: 'amber',
+            detail: sd.summary,
+          });
+        } else if (!sd.inletConnected) {
+          setAlert({
+            cellId: id,
+            kind: 'disconnected',
+            label: '无入口',
+            severity: 'amber',
             detail: sd.summary,
           });
         } else if (sd.hasBranchWarning) {

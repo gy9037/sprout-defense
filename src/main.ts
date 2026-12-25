@@ -1131,7 +1131,7 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
   const leftC = cellTag(2);
   const rightC = cellTag(0);
   const liveLine = diagInfo
-    ? `<div class="ws-split-live ${diagInfo.reversedOutlets.length > 0 ? 'warn' : diagInfo.connectedCount >= 2 ? 'ok' : 'muted'}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
+    ? `<div class="ws-split-live ${!diagInfo.hasUsableBranch || diagInfo.hasBranchWarning || !diagInfo.inletConnected ? 'warn' : diagInfo.acceptingCount >= 2 ? 'ok' : 'muted'}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
     : '<div class="muted" style="font-size:11.5px">示例：装料台 → 分流器 → 上/右各接 1 台加工台即可 1:2 均衡分流</div>';
   return `<div class="ws-split-guide" data-k="splitter-guide">
     <div style="font-size:12px"><b>分流器接法</b>：把 1 路来料分给最多 3 条下游线路（1:3）</div>

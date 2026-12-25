@@ -374,13 +374,11 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
     : '';
   const summaryCls = !diagInfo
     ? 'muted'
-    : !diagInfo.hasUsableBranch
+    : !diagInfo.hasUsableBranch || diagInfo.hasBranchWarning || !diagInfo.inletConnected
       ? 'warn'
-      : diagInfo.hasBranchWarning
-        ? 'warn'
-        : diagInfo.reachableCount >= 2
-          ? 'ok'
-          : 'muted';
+      : diagInfo.acceptingCount >= 2
+        ? 'ok'
+        : 'muted';
   const liveLine = diagInfo
     ? `<div class="ws-split-live ${summaryCls}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
     : '<div class="muted" style="font-size:11.5px">自动按真实下游加工台空位与优先级轮询分配，过料灯随批次亮起</div>';
