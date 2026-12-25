@@ -739,6 +739,35 @@ export function extractSplitterPassesOnPath(
   return out;
 }
 
+/** 沿真实布局查找任意原料架通往指定装料台的最短有效输送路径（仅在真实扣料启批时驱动原料箱） */
+export function findConnectedPathFromSource(
+  ws: WorkshopGridState,
+  loaderId: string,
+): string[] | null {
+  const sources = Object.entries(ws.layout)
+    .filter(([, c]) => c.type === 'source')
+    .map(([id]) => id)
+    .sort();
+  if (sources.length === 0) return null;
+  const q: Array<{ id: string; path: string[] }> = sources.map((id) => ({ id, path: [id] }));
+  const seen = new Set<string>(sources);
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    for (const d of outgoingDirs(ws, cur.id)) {
+      const nxt = nextCellId(cur.id, d);
+      if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
+      const cell = ws.layout[nxt];
+      if (!cell) continue;
+      if (nxt === loaderId) return [...cur.path, nxt];
+      if (cell.type === 'belt' || cell.type === 'splitter') {
+        seen.add(nxt);
+        q.push({ id: nxt, path: [...cur.path, nxt] });
+      }
+    }
+  }
+  return null;
+}
+
 /** 沿真实布局查找加工台通往最近收货箱的有效输送路径（仅在加工台实际完工产弹时驱动成品货物） */
 export function findConnectedPathToBin(
   ws: WorkshopGridState,
@@ -872,7 +901,7 @@ export function sampleCellPathPoint(
 
 export interface ActiveCargoParcel {
   id: string;
-  kind: 'ingot' | 'rounds';
+  kind: 'raw' | 'ingot' | 'rounds';
   fromId: string;
   toId: string;
   path: string[];
@@ -893,20 +922,50 @@ export interface ActiveCargoParcel {
  * - 出料段（press -> bin）：仅在真实 produce 完工事件发生时生成，严格按游戏时钟与墙钟双时间戳过期（离开生产间/超时绝不补播），切档时自动清零。
  */
 export class WorkshopCargoTracker {
+  private rawParcels: ActiveCargoParcel[] = [];
   private feedParcels = new Map<string, ActiveCargoParcel>();
   private outputParcels: ActiveCargoParcel[] = [];
   private seq = 0;
   private lastStateRef: GameState | null = null;
+  private lastWsRef: WorkshopGridState | null = null;
 
   /** 绑定/检测状态实例切换：切档、读档、重置新档时自动清空全部在途与成品缓冲 */
   private ensureStateRef(s: GameState): void {
-    if (this.lastStateRef !== null && this.lastStateRef !== s) {
+    if (
+      (this.lastStateRef !== null && this.lastStateRef !== s) ||
+      (this.lastWsRef !== null && this.lastWsRef !== s.workshop)
+    ) {
       this.clear();
     }
     this.lastStateRef = s;
+    this.lastWsRef = s.workshop;
   }
 
   onFlowEvent(ws: WorkshopGridState, ev: WorkshopFlowEvent, nowMs?: number): void {
+    if (this.lastWsRef !== null && this.lastWsRef !== ws) {
+      this.clear();
+    }
+    this.lastWsRef = ws;
+    if (ev.kind === 'pickup' && ev.toId) {
+      const path = findConnectedPathFromSource(ws, ev.toId);
+      if (!path) return;
+      const fromId = path[0]!;
+      const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
+      this.rawParcels.push({
+        id: `raw:${++this.seq}`,
+        kind: 'raw',
+        fromId,
+        toId: ev.toId,
+        path,
+        progress: 0,
+        elapsedMs: 0,
+        durationMs: 850,
+        createdClockMs: eventClockMs,
+        createdWallMs: nowMs,
+      });
+      return;
+    }
+
     if (ev.kind === 'assign' && ev.toId) {
       const path = findConnectedCellPath(ws, ev.fromId, ev.toId);
       if (!path) {
@@ -991,6 +1050,37 @@ export class WorkshopCargoTracker {
     }
 
     const stepMs = Math.max(0, dtMs);
+    if (this.rawParcels.length > 0) {
+      const nextRaw: ActiveCargoParcel[] = [];
+      for (const p of this.rawParcels) {
+        if (!ws.layout[p.toId] || ws.layout[p.toId]?.type !== 'loader') continue;
+        const liveRawPath = findConnectedPathFromSource(ws, p.toId);
+        if (!liveRawPath) continue;
+        p.path = liveRawPath;
+        p.fromId = liveRawPath[0]!;
+        const dur = Math.max(1, p.durationMs ?? 850);
+        const gameElapsed =
+          typeof p.createdClockMs === 'number' ? s.clockMs - p.createdClockMs : -1;
+        if (typeof p.createdClockMs === 'number' && gameElapsed < 0) continue;
+        const wallElapsed =
+          nowMs !== undefined && typeof p.createdWallMs === 'number'
+            ? Math.max(0, nowMs - p.createdWallMs)
+            : 0;
+        const stepElapsed = (p.elapsedMs ?? 0) + stepMs;
+        const elapsed = Math.max(
+          stepElapsed,
+          typeof p.createdClockMs === 'number' ? gameElapsed : 0,
+          wallElapsed,
+        );
+        const progress = elapsed / dur;
+        if (progress < 1) {
+          p.elapsedMs = elapsed;
+          p.progress = progress;
+          nextRaw.push(p);
+        }
+      }
+      this.rawParcels = nextRaw;
+    }
     if (this.outputParcels.length > 0) {
       const nextOut: ActiveCargoParcel[] = [];
       for (const p of this.outputParcels) {
@@ -1029,10 +1119,11 @@ export class WorkshopCargoTracker {
   }
 
   getParcels(): ActiveCargoParcel[] {
-    return [...this.feedParcels.values(), ...this.outputParcels];
+    return [...this.rawParcels, ...this.feedParcels.values(), ...this.outputParcels];
   }
 
   clear(): void {
+    this.rawParcels = [];
     this.feedParcels.clear();
     this.outputParcels = [];
   }
@@ -1040,6 +1131,7 @@ export class WorkshopCargoTracker {
   reset(nextState: GameState | null = null): void {
     this.clear();
     this.lastStateRef = nextState;
+    this.lastWsRef = nextState ? nextState.workshop : null;
   }
 }
 
@@ -1092,17 +1184,27 @@ export function evaluateWorkshopAlerts(s: GameState): {
   for (const [id, cell] of Object.entries(ws.layout)) {
     if (cell.type === 'belt') continue;
 
-    // 分流器反向顶回或未接通
+    // 分流器三层诊断：至少有一路可用时仅标琥珀色「支路待补」，绝不误报整机断路停机
     if (cell.type === 'splitter') {
-      const sd = diagnoseSplitterCell(ws, id);
-      if (sd && (sd.reversedOutlets.length > 0 || sd.connectedCount === 0)) {
-        setAlert({
-          cellId: id,
-          kind: 'disconnected',
-          label: '断路',
-          severity: 'coral',
-          detail: sd.summary,
-        });
+      const sd = diagnoseSplitterCell(ws, id, s);
+      if (sd) {
+        if (!sd.hasUsableBranch) {
+          setAlert({
+            cellId: id,
+            kind: 'disconnected',
+            label: '断路',
+            severity: 'coral',
+            detail: sd.summary,
+          });
+        } else if (sd.hasBranchWarning) {
+          setAlert({
+            cellId: id,
+            kind: 'disconnected',
+            label: '支路异常',
+            severity: 'amber',
+            detail: sd.summary,
+          });
+        }
       }
       continue;
     }

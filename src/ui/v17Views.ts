@@ -19,9 +19,11 @@ import {
   DIR_NAMES,
   PRESS_MAX_STAFF,
   WORKSHOP_TILE_META,
+  cellCode,
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
   evaluateWorkshopForecast,
+  getPressAutomationSummary,
   getWorkshopStaffSnapshot,
   gridCapForLevel,
   loaderTargetMs,
@@ -325,24 +327,65 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
   const straight = dir;
   const right = ((dir + 1) % 4) as Dir;
   const left = ((dir + 3) % 4) as Dir;
-  const connSet = new Set(diagInfo?.connectedOutlets.map((o) => o.dir) ?? []);
-  const revSet = new Set(diagInfo?.reversedOutlets.map((o) => o.dir) ?? []);
+  const outletMap = new Map(diagInfo?.outlets.map((o) => [o.dir, o]) ?? []);
   const cellTag = (d: Dir): { cls: string; txt: string } => {
-    if (d === inlet) return { cls: 'in', txt: `来料 ${DIR_ARROWS[dir]}` };
-    if (revSet.has(d)) return { cls: 'rev', txt: '顶回!' };
-    if (connSet.has(d)) return { cls: 'out on', txt: `已接 ${DIR_ARROWS[d]}` };
-    if (d === straight || d === right || d === left) return { cls: 'out', txt: `出口 ${DIR_ARROWS[d]}` };
+    if (d === inlet) return { cls: 'in', txt: `${diagInfo?.inletConnected ? '来料✓' : '来料'} ${DIR_ARROWS[dir]}` };
+    const o = outletMap.get(d);
+    if (o) {
+      if (o.status === 'reversed') return { cls: 'rev', txt: '反向!' };
+      if (o.feedingNow) return { cls: 'out on', txt: `供料 ${DIR_ARROWS[d]}` };
+      if (o.chainReachable) return { cls: 'out on', txt: `可达 ${DIR_ARROWS[d]}` };
+      if (o.adjacent) return { cls: 'rev', txt: `未通 ${DIR_ARROWS[d]}` };
+    }
+    if (d === straight || d === right || d === left) return { cls: 'out', txt: `空口 ${DIR_ARROWS[d]}` };
     return { cls: '', txt: '' };
   };
   const top = cellTag(3);
   const bottom = cellTag(1);
   const leftC = cellTag(2);
   const rightC = cellTag(0);
+  const inletLine = diagInfo
+    ? `<div class="ws-split-row" data-k="splitter-inlet"><b>入口（${DIR_NAMES[inlet]}）</b>：${diagInfo.inletConnected && diagInfo.inletTargetId ? `已接 ${WORKSHOP_TILE_META[diagInfo.inletTargetType!].name} (${cellCode(diagInfo.inletTargetId)})` : '未接上游供料'}</div>`
+    : '';
+  const outletRows = diagInfo
+    ? diagInfo.outlets
+        .map((o) => {
+          const badge = o.feedingNow
+            ? '供料中'
+            : o.status === 'ok'
+              ? '可达'
+              : o.status === 'reversed'
+                ? '反向'
+                : o.status === 'dead_end'
+                  ? '断头'
+                  : o.status === 'no_bin'
+                    ? '未通仓'
+                    : o.status === 'unstaffed'
+                      ? '无人'
+                      : o.status === 'recipe_mismatch'
+                        ? '配方不符'
+                        : o.status === 'full'
+                          ? '缓冲满'
+                          : '未接';
+          const cls = o.feedingNow || o.status === 'ok' ? 'ok' : o.status === 'missing' || o.status === 'out_of_bounds' ? 'muted' : 'warn';
+          return `<div class="ws-split-row ${cls}" data-k="splitter-outlet-${o.dir}"><b>${DIR_NAMES[o.dir]} ${DIR_ARROWS[o.dir]}</b> [${badge}] ${esc(o.reason)}${o.fixHint ? ` · <span class="ws-split-fix">${esc(o.fixHint)}</span>` : ''}</div>`;
+        })
+        .join('')
+    : '';
+  const summaryCls = !diagInfo
+    ? 'muted'
+    : !diagInfo.hasUsableBranch
+      ? 'warn'
+      : diagInfo.hasBranchWarning
+        ? 'warn'
+        : diagInfo.reachableCount >= 2
+          ? 'ok'
+          : 'muted';
   const liveLine = diagInfo
-    ? `<div class="ws-split-live ${diagInfo.reversedOutlets.length > 0 ? 'warn' : diagInfo.connectedCount >= 2 ? 'ok' : 'muted'}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
-    : '<div class="muted" style="font-size:11.5px">自动按真实下游加工台空位与优先级分配，过料灯随批次亮起</div>';
+    ? `<div class="ws-split-live ${summaryCls}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
+    : '<div class="muted" style="font-size:11.5px">自动按真实下游加工台空位与优先级轮询分配，过料灯随批次亮起</div>';
   return `<div class="ws-split-guide" data-k="splitter-guide">
-    <div style="font-size:12px"><b>自动分流器（1:3）</b>：无手动锁口，自动跳过不可接料分支</div>
+    <div style="font-size:12px"><b>自动分流器（1:3）</b>：邻接 ${diagInfo?.connectedCount ?? 0}/3 · 全链可达 ${diagInfo?.reachableCount ?? 0}/3 · 本批供料 ${diagInfo?.feedingCount ?? 0}/3</div>
     <div class="ws-split-diagram" aria-label="分流器方向示意图">
       <span></span><span class="sd-cell ${top.cls}">${top.txt}</span><span></span>
       <span class="sd-cell ${leftC.cls}">${leftC.txt}</span>
@@ -350,6 +393,8 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
       <span class="sd-cell ${rightC.cls}">${rightC.txt}</span>
       <span></span><span class="sd-cell ${bottom.cls}">${bottom.txt}</span><span></span>
     </div>
+    ${inletLine}
+    <div class="ws-split-outlets" data-k="splitter-outlets">${outletRows}</div>
     ${liveLine}
   </div>`;
 }
@@ -588,6 +633,12 @@ export function v17ProductionView(
       } else if (existing.type === 'loader') {
         const effStaff = snap.loaderStaff[opts.wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
         const mult = pressSpeedMultiplier(effStaff);
+        const isCoreBonus = snap.coreBonusLoaderId === opts.wsSelected && effStaff > 0;
+        const overlapNote = isCoreBonus
+          ? effStaff === 1
+            ? '技师兼顾（不重复扣薪/占用雇工）'
+            : `${effStaff - 1} 人专岗＋技师兼顾`
+          : '';
         body += `<div class="ws-pop-sec">
           <div class="v17-pop-kv">
             <span>在岗船员（待命 ${snap.idlePersons}）</span>
@@ -597,10 +648,11 @@ export function v17ProductionView(
               <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
             </span>
           </div>
+          ${overlapNote ? `<div class="ws-staff-overlap" data-k="pop-loader-overlap">${esc(overlapNote)}</div>` : ''}
           <div class="muted" style="font-size:11.5px">${effStaff ? `每 ${(loaderTargetMs(effStaff) / 1000).toFixed(2)} 秒送出一批原料` : '未安排船员'}</div>
         </div>`;
       } else if (existing.type === 'splitter') {
-        body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, opts.wsSelected))}</div>`;
+        body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, opts.wsSelected, s))}</div>`;
       } else if (existing.type === 'source') {
         body += `<div class="ws-pop-sec">
           <div class="v17-pop-kv"><span>${renderIcon('materials', '子弹原料', 14)} 当前原料仓存</span><b>${s.materials} 份</b></div>
@@ -633,7 +685,7 @@ export function v17ProductionView(
     }
   }
 
-  const deployedPressCount = Object.values(ws.layout).filter((c) => c.type === 'press').length;
+  const autoSum = getPressAutomationSummary(ws);
   const expandBtn =
     ws.cols < 12 || ws.rows < 5
       ? `<button class="v17-tool-btn${canExpand ? ' nextpick' : ''}${opts.pulseCls('ws-expand-door')}" data-ws-act="expand" title="${canExpand ? `扩建至 ${capNow.cols}×${capNow.rows}` : `需晋升机械师 ${LEVEL_ROMAN[nextLv]} 级后可扩至 ${nextCap.cols}×${nextCap.rows}`}">${canExpand ? `预览扩舱 · ${capNow.cols}×${capNow.rows}` : `扩舱条件 · ${nextCap.cols}×${nextCap.rows}`}</button>`
@@ -724,7 +776,15 @@ export function v17ProductionView(
       <span class="v17-dim-pill" data-k="ws-dims">${ws.cols} × ${ws.rows} · ${capNow.label}</span>
       <button class="v17-build-btn${isBuildOverlay ? ' chosen' : ''}" data-ws-act="toggle-build">${isBuildOverlay ? '完成建造' : '建造 / 布线'}</button>
       <button class="v17-tool-btn" data-ws-act="undo" ${ws.history.length === 0 ? 'disabled' : ''}>撤销布局</button>
-      <button class="v17-tool-btn${opts.pulseCls('enable-all-auto')}" data-ws-act="enable-all-auto" ${deployedPressCount === 0 ? 'disabled' : ''}>一键全开自动买卖</button>
+      <span class="ws-auto-master ws-auto-master--${autoSum.state}" data-k="ws-auto-master" data-state="${autoSum.state}" title="${autoSum.state === 'empty' ? '请先在工坊放置加工台，再统一开关自动买料与自动卖弹' : `覆盖 ${autoSum.pressCount} 台加工台（买料 ${autoSum.buyOnCount}/${autoSum.pressCount} · 卖弹 ${autoSum.sellOnCount}/${autoSum.pressCount}）`}">
+        <label class="ws-auto-master-chk">
+          <input type="checkbox" data-ws-auto-master="1" ${autoSum.state === 'on' ? 'checked' : ''} ${autoSum.state === 'empty' ? 'disabled' : ''} aria-checked="${autoSum.state === 'mixed' ? 'mixed' : autoSum.state === 'on' ? 'true' : 'false'}">
+          <span>自动买卖</span>
+          <b data-k="ws-auto-master-label">${esc(autoSum.label)}</b>
+        </label>
+        <button class="v17-tool-btn ws-auto-master-btn${opts.pulseCls('enable-all-auto')}" data-ws-act="enable-all-auto" ${autoSum.state === 'empty' || autoSum.state === 'on' ? 'disabled' : ''}>全开</button>
+        <button class="v17-tool-btn ws-auto-master-btn" data-ws-act="disable-all-auto" ${autoSum.state === 'empty' || autoSum.state === 'off' ? 'disabled' : ''}>全关</button>
+      </span>
       ${expandBtn}
       <span class="v17-alert-count ${alerts.count > 0 ? 'has-alert' : 'all-ok'}" data-k="ws-alert-count">
         ${installing ? '安装中' : alerts.count > 0 ? `异常 ${alerts.count} 处` : '产线正常'}
@@ -1096,6 +1156,7 @@ export function v17OpsFooterView(
   const rTier = act.getAmmoSellTierInfo(s, 'rifle1');
 
   const supply = supplyMessage(s, wf);
+  const snap = getWorkshopStaffSnapshot(s);
   const drawerHtml = opts.opsDrawerOpen
     ? `<div class="v17-ops-drawer" data-k="ops-drawer">
         <section>
@@ -1118,7 +1179,8 @@ export function v17OpsFooterView(
           <p class="muted" style="font-size:11.5px;margin-top:4px">工坊预计按稳定生产折算。下方也列出工资，实际只扣一次，两个数不能相加。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
           <p><span>代工和据点金币收入减工资</span><b data-k="net-detail">${fmtNet(f.netPerMinute)} 金/分${s.workers > 0 ? ` · ${nextWageSec}s 后发薪` : ''}</b></p>
-          <p><span>雇佣工分布（核心技师永久免薪）</span><span>待命 <b>${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span></p>
+          <p data-k="drawer-staff-summary"><span>人力总览（雇工 / 核心技师 / 待命 / 出征）</span><span>雇工 <b>${s.workers}</b> · 核心技师 <b>${esc(snap.coreStatusLabel)}</b> · 待命 <b>${idle}</b> · 出征 <b data-k="deployed">${s.deployed}</b>${snap.overlapSlots > 0 ? ` · <b class="ok" data-k="drawer-staff-overlap">实际 ${snap.totalStaffAssigned} 人 · 覆盖 ${snap.coveredSlots} 岗</b>` : ''}</span></p>
+          <p class="muted" style="font-size:11.5px;margin-top:2px">制造在岗 <b data-k="prod">${prod}</b> 名雇工${snap.overlapSlots > 0 ? `（含核心技师免薪兼顾装料台 ${snap.overlapSlots} 岗，不重复计薪或增造可派遣人数）` : '（核心技师永久免薪）'}</p>
           <div class="row" style="margin-top:10px">
             <label class="top-contract-toggle ${isContract ? 'on' : ''}" data-k="top-contract-wrap">
               <input type="checkbox" data-top-contract="1" ${isContract ? 'checked' : ''}>
