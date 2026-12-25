@@ -31,7 +31,7 @@ export const SEMI_BUFFER_CAP_PER_PRESS = PRESS_BUFFER_CAP;
 
 /** RC9 v17：纯视觉过料事件（不写入 GameState/存档，仅由真实分配/改派/到达/产出事件触发） */
 export interface WorkshopFlowEvent {
-  kind: 'assign' | 'deliver' | 'produce';
+  kind: 'pickup' | 'assign' | 'deliver' | 'produce';
   fromId: string;
   toId?: string;
   recipe: RecipeId;
@@ -106,6 +106,8 @@ export interface WorkshopCell {
   targetPressId?: string;
   /** 仅 loader 只读诊断使用：在途目标因撤人/停工被清空前的最后一次实际派料目标格 ID（不影响派料/扣料/结算/存档版本） */
   lastTargetPressId?: string;
+  /** 仅 loader 公平轮询使用：上一次实际派料的下游加工台格 ID（同空闲同负载时轮转避免饿死） */
+  lastAssignedPressId?: string;
   /** 仅 loader 使用：已装完但因下游全满而挂起待交货的半成品配方（不吞料、不超塞） */
   pendingDeliveryRecipe?: RecipeId | null;
   /** 仅 loader / press 使用：目标派驻人数（0~3；0=停机待命，1=1.0×，2=1.6×，3=2.2×） */
@@ -337,46 +339,459 @@ export function outgoingDirs(ws: WorkshopGridState, id: string): Dir[] {
   });
 }
 
+export type SplitterOutletStatus =
+  | 'ok'
+  | 'feeding'
+  | 'missing'
+  | 'out_of_bounds'
+  | 'source'
+  | 'reversed'
+  | 'dead_end'
+  | 'no_bin'
+  | 'unstaffed'
+  | 'recipe_mismatch'
+  | 'full';
+
+export interface SplitterOutletDiag {
+  dir: Dir;
+  targetId: string | null;
+  targetType: WorkshopTileType | null;
+  /** 物理邻接（已接非反向非空非原料架） */
+  adjacent: boolean;
+  /** 全链可达（沿该出口可达至少一台完整接通收货箱的加工台/装料台或收货箱） */
+  chainReachable: boolean;
+  /** 本批正在供料（当前确有在途/待交付批次经该出口送往目标） */
+  feedingNow: boolean;
+  status: SplitterOutletStatus;
+  /** 可达目标 ID 列表（多级分支时列出下游加工台） */
+  reachablePressIds: string[];
+  reason: string;
+  fixHint: string;
+}
+
 export interface SplitterDiagnosis {
   inletDir: Dir;
+  inletConnected: boolean;
+  inletTargetId: string | null;
+  inletTargetType: WorkshopTileType | null;
   outletDirs: Dir[];
+  outlets: SplitterOutletDiag[];
   connectedOutlets: Array<{ dir: Dir; targetId: string; targetType: WorkshopTileType }>;
   reversedOutlets: Array<{ dir: Dir; targetId: string }>;
   connectedCount: number;
+  /** 全链可达出口数 */
+  reachableCount: number;
+  /** 本批正在供料出口数 */
+  feedingCount: number;
+  /** 至少有一路可用时为 true（单支路可用不应将整个分流器判为停机） */
+  hasUsableBranch: boolean;
+  /** 是否存在支路告警（反向/断头/未接/缺人/配方不符/满载） */
+  hasBranchWarning: boolean;
   summary: string;
 }
 
-/** RC7 #22：分流器实时接法诊断（识别已接通出口数 0/1/2/3 与反向输送带告警） */
-export function diagnoseSplitterCell(ws: WorkshopGridState, id: string): SplitterDiagnosis | null {
+function traceOutletReachable(
+  ws: WorkshopGridState,
+  splitterId: string,
+  outDir: Dir,
+): {
+  kind: 'press' | 'loader' | 'bin' | 'none';
+  ids: string[];
+  endAt: string | null;
+  reason: string;
+} {
+  const startId = nextCellId(splitterId, outDir);
+  if (!inBounds(ws, startId)) return { kind: 'none', ids: [], endAt: null, reason: '出口朝向舱壁' };
+  const startCell = ws.layout[startId];
+  if (!startCell) return { kind: 'none', ids: [], endAt: startId, reason: '出口前方为空格' };
+  if (startCell.type === 'press') return { kind: 'press', ids: [startId], endAt: null, reason: '' };
+  if (startCell.type === 'loader') return { kind: 'loader', ids: [startId], endAt: null, reason: '' };
+  if (startCell.type === 'bin') return { kind: 'bin', ids: [startId], endAt: null, reason: '' };
+  if (startCell.type === 'source') return { kind: 'none', ids: [], endAt: startId, reason: '出口不能顶向原料架' };
+  if (startCell.type === 'belt' && startCell.dir === ((outDir + 2) % 4)) {
+    return { kind: 'none', ids: [], endAt: startId, reason: '被反向输送带顶回' };
+  }
+
+  const q: string[] = [startId];
+  const seen = new Set<string>([splitterId, startId]);
+  const presses: string[] = [];
+  const loaders: string[] = [];
+  const bins: string[] = [];
+  let lastDeadEnd: string | null = null;
+  let lastReason = '末端未接设备';
+
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    const outs = outgoingDirs(ws, cur);
+    if (outs.length === 0) {
+      lastDeadEnd = cur;
+      lastReason = '输送带末端未接设备';
+      continue;
+    }
+    for (const d of outs) {
+      const nxt = nextCellId(cur, d);
+      if (!inBounds(ws, nxt)) {
+        lastDeadEnd = cur;
+        lastReason = '末端朝向舱壁';
+        continue;
+      }
+      if (seen.has(nxt)) continue;
+      const target = ws.layout[nxt];
+      if (!target) {
+        lastDeadEnd = nxt;
+        lastReason = `格 ${cellCode(nxt)} 未铺设输送带或设备`;
+        continue;
+      }
+      if (target.type === 'press') {
+        seen.add(nxt);
+        presses.push(nxt);
+      } else if (target.type === 'loader') {
+        seen.add(nxt);
+        loaders.push(nxt);
+      } else if (target.type === 'bin') {
+        seen.add(nxt);
+        bins.push(nxt);
+      } else if (target.type === 'belt' || target.type === 'splitter') {
+        if (target.type === 'belt' && target.dir === ((d + 2) % 4)) {
+          lastDeadEnd = nxt;
+          lastReason = `格 ${cellCode(nxt)} 输送带反向`;
+          continue;
+        }
+        seen.add(nxt);
+        q.push(nxt);
+      }
+    }
+  }
+  if (presses.length > 0) return { kind: 'press', ids: sortCellIds(presses), endAt: null, reason: '' };
+  if (bins.length > 0) return { kind: 'bin', ids: sortCellIds(bins), endAt: null, reason: '' };
+  if (loaders.length > 0) return { kind: 'loader', ids: sortCellIds(loaders), endAt: null, reason: '' };
+  return { kind: 'none', ids: [], endAt: lastDeadEnd, reason: lastReason };
+}
+
+function splitterOutletPassesToTarget(
+  ws: WorkshopGridState,
+  splitterId: string,
+  outDir: Dir,
+  targetId: string,
+): boolean {
+  const first = nextCellId(splitterId, outDir);
+  if (!inBounds(ws, first)) return false;
+  const firstCell = ws.layout[first];
+  if (!firstCell || firstCell.type === 'source') return false;
+  if (firstCell.type === 'belt' && firstCell.dir === ((outDir + 2) % 4)) return false;
+  if (first === targetId) return true;
+  if (firstCell.type !== 'belt' && firstCell.type !== 'splitter') return false;
+  const q: string[] = [first];
+  const seen = new Set<string>([splitterId, first]);
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    for (const d of outgoingDirs(ws, cur)) {
+      const nxt = nextCellId(cur, d);
+      if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
+      if (nxt === targetId) return true;
+      const cell = ws.layout[nxt];
+      if (!cell) continue;
+      if (cell.type === 'belt' || cell.type === 'splitter') {
+        seen.add(nxt);
+        q.push(nxt);
+      }
+    }
+  }
+  return false;
+}
+
+/** #22：分流器三层实时诊断（邻接 / 全链可达 / 本批正在供料），单支路可用时不误报整机停机 */
+export function diagnoseSplitterCell(
+  ws: WorkshopGridState,
+  id: string,
+  gameState?: GameState,
+): SplitterDiagnosis | null {
   const cell = ws.layout[id];
   if (!cell || cell.type !== 'splitter') return null;
   const inletDir = ((cell.dir + 2) % 4) as Dir;
+  const inletId = nextCellId(id, inletDir);
+  const inletCell = inBounds(ws, inletId) ? ws.layout[inletId] : undefined;
+  const inletConnected = Boolean(
+    inletCell && inletCell.type !== 'bin' && outgoingDirs(ws, inletId).includes(cell.dir),
+  );
   const outletDirs: Dir[] = [cell.dir, ((cell.dir + 1) % 4) as Dir, ((cell.dir + 3) % 4) as Dir];
   const connectedOutlets: Array<{ dir: Dir; targetId: string; targetType: WorkshopTileType }> = [];
   const reversedOutlets: Array<{ dir: Dir; targetId: string }> = [];
+  const outlets: SplitterOutletDiag[] = [];
+
+  const gridDiag = diagnoseWorkshopGrid(ws);
+  const connectedPressSet = new Set(gridDiag.connectedPressIds);
+  const connectedLoaderSet = new Set(gridDiag.connectedLoaderIds);
+  const staffSnap = gameState ? getWorkshopStaffSnapshot(gameState) : null;
+
+  // 收集当前正在通过此分流器的真实在途/待交付批次目标
+  const activeFeedTargets: Array<{ targetId: string; recipe: RecipeId }> = [];
+  for (const [cid, c] of Object.entries(ws.layout)) {
+    if (c.type !== 'loader') continue;
+    if ((c.inProgress || c.pendingDeliveryRecipe) && c.targetPressId) {
+      const rec: RecipeId = c.inProgressRecipe ?? c.pendingDeliveryRecipe ?? 'pistol1';
+      // 只有该装料台能经由本分流器到达该目标时才计入
+      if (cid !== id) {
+        activeFeedTargets.push({ targetId: c.targetPressId, recipe: rec });
+      }
+    }
+  }
+
   for (const d of outletDirs) {
+    const dirName = DIR_NAMES[d]!;
     const nxt = nextCellId(id, d);
-    if (!inBounds(ws, nxt)) continue;
-    const target = ws.layout[nxt];
-    if (!target || target.type === 'source') continue;
-    if (target.type === 'belt' && target.dir === ((d + 2) % 4)) {
-      reversedOutlets.push({ dir: d, targetId: nxt });
+    if (!inBounds(ws, nxt)) {
+      outlets.push({
+        dir: d,
+        targetId: null,
+        targetType: null,
+        adjacent: false,
+        chainReachable: false,
+        feedingNow: false,
+        status: 'out_of_bounds',
+        reachablePressIds: [],
+        reason: `${dirName}侧朝向舱壁`,
+        fixHint: '右键旋转分流器或仅使用其余出口',
+      });
       continue;
     }
+    const target = ws.layout[nxt];
+    if (!target) {
+      outlets.push({
+        dir: d,
+        targetId: null,
+        targetType: null,
+        adjacent: false,
+        chainReachable: false,
+        feedingNow: false,
+        status: 'missing',
+        reachablePressIds: [],
+        reason: `${dirName}侧未接输送带`,
+        fixHint: `在${dirName}侧 (${cellCode(nxt)}) 铺设输送带接向下游`,
+      });
+      continue;
+    }
+    if (target.type === 'source') {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: false,
+        chainReachable: false,
+        feedingNow: false,
+        status: 'source',
+        reachablePressIds: [],
+        reason: `${dirName}侧顶向原料架`,
+        fixHint: '请移开原料架或旋转分流器方向',
+      });
+      continue;
+    }
+    if (target.type === 'belt' && target.dir === ((d + 2) % 4)) {
+      reversedOutlets.push({ dir: d, targetId: nxt });
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: false,
+        chainReachable: false,
+        feedingNow: false,
+        status: 'reversed',
+        reachablePressIds: [],
+        reason: `${dirName}侧被反向输送带顶回`,
+        fixHint: `右键 (${cellCode(nxt)}) 输送带转向${dirName}`,
+      });
+      continue;
+    }
+
     connectedOutlets.push({ dir: d, targetId: nxt, targetType: target.type });
+    const trace = traceOutletReachable(ws, id, d);
+    const feedingNow = activeFeedTargets.some((ft) =>
+      splitterOutletPassesToTarget(ws, id, d, ft.targetId),
+    );
+
+    if (trace.kind === 'none') {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: false,
+        feedingNow: false,
+        status: 'dead_end',
+        reachablePressIds: [],
+        reason: `${dirName}侧${trace.reason}`,
+        fixHint: trace.endAt ? `从 (${cellCode(trace.endAt)}) 续铺输送带接至加工台` : `在${dirName}侧补接加工台与收货箱`,
+      });
+      continue;
+    }
+
+    if (trace.kind === 'bin') {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: true,
+        feedingNow,
+        status: feedingNow ? 'feeding' : 'ok',
+        reachablePressIds: [],
+        reason: `${dirName}侧直通收货箱`,
+        fixHint: '',
+      });
+      continue;
+    }
+
+    if (trace.kind === 'loader') {
+      const okLoaders = trace.ids.filter((lid) => connectedLoaderSet.has(lid));
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: okLoaders.length > 0,
+        feedingNow,
+        status: okLoaders.length === 0 ? 'no_bin' : feedingNow ? 'feeding' : 'ok',
+        reachablePressIds: [],
+        reason: okLoaders.length > 0 ? `${dirName}侧可达装料台` : `${dirName}侧装料台下游未接通收货箱`,
+        fixHint: okLoaders.length > 0 ? '' : '补齐装料台→加工台→收货箱连线',
+      });
+      continue;
+    }
+
+    // trace.kind === 'press'
+    const fullyConnected = trace.ids.filter((pid) => connectedPressSet.has(pid));
+    if (fullyConnected.length === 0) {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: false,
+        feedingNow: false,
+        status: 'no_bin',
+        reachablePressIds: trace.ids,
+        reason: `${dirName}侧加工台未接通收货箱`,
+        fixHint: '从加工台出口补铺输送带接至收货箱',
+      });
+      continue;
+    }
+
+    // 检查是否因无人/配方不符/缓冲满载导致当前不可接收
+    const unstaffedAll = staffSnap
+      ? fullyConnected.every((pid) => (staffSnap.pressStaff[pid] ?? 0) <= 0)
+      : false;
+    const activeRecipes = new Set(activeFeedTargets.map((ft) => ft.recipe));
+    const recipeMismatchAll =
+      activeRecipes.size > 0 &&
+      fullyConnected.every((pid) => {
+        const rec = ws.layout[pid]?.recipe ?? 'pistol1';
+        return !activeRecipes.has(rec);
+      });
+    const fullAll = fullyConnected.every(
+      (pid) => Math.max(0, Math.floor(ws.layout[pid]?.inputBuffer ?? 0)) >= PRESS_BUFFER_CAP,
+    );
+
+    if (unstaffedAll) {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: true,
+        feedingNow: false,
+        status: 'unstaffed',
+        reachablePressIds: fullyConnected,
+        reason: `${dirName}侧加工台无人值守`,
+        fixHint: `点击加工台 (${fullyConnected.map(cellCode).join('、')}) 分配船员`,
+      });
+    } else if (fullAll && !feedingNow) {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: true,
+        feedingNow: false,
+        status: 'full',
+        reachablePressIds: fullyConnected,
+        reason: `${dirName}侧加工台缓冲已满`,
+        fixHint: '等待加工台消耗或增加该台船员加速',
+      });
+    } else if (recipeMismatchAll && !feedingNow) {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: true,
+        feedingNow: false,
+        status: 'recipe_mismatch',
+        reachablePressIds: fullyConnected,
+        reason: `${dirName}侧配方与当前在途批不符`,
+        fixHint: '核对各支路加工台配方或等待本批换料',
+      });
+    } else {
+      outlets.push({
+        dir: d,
+        targetId: nxt,
+        targetType: target.type,
+        adjacent: true,
+        chainReachable: true,
+        feedingNow,
+        status: feedingNow ? 'feeding' : 'ok',
+        reachablePressIds: fullyConnected,
+        reason: feedingNow ? `${dirName}侧本批正在供料` : `${dirName}侧全链可达`,
+        fixHint: '',
+      });
+    }
   }
+
   const connectedCount = connectedOutlets.length;
-  let summary = `已接通 ${connectedCount}/3 路出口`;
-  if (reversedOutlets.length > 0) {
-    summary += ` · 检测到 ${reversedOutlets.length} 路出口被反向输送带顶回，请右键该输送带转向`;
-  } else if (connectedCount === 0) {
-    summary = '尚未接通下游出口：在直行或左右两侧铺输送带即可分流';
-  } else if (connectedCount === 1) {
-    summary = '已接通 1/3 路出口（直通模式，再接 1 路即可 1:2 均衡分流）';
-  } else {
-    summary = `已接通 ${connectedCount}/3 路出口（1:${connectedCount} 均衡分流中）`;
+  const reachableCount = outlets.filter((o) => o.chainReachable).length;
+  const feedingCount = outlets.filter((o) => o.feedingNow).length;
+  const hasUsableBranch = reachableCount > 0;
+  const problemOutlets = outlets.filter(
+    (o) =>
+      o.status === 'reversed' ||
+      o.status === 'dead_end' ||
+      o.status === 'no_bin' ||
+      o.status === 'source' ||
+      o.status === 'unstaffed' ||
+      o.status === 'recipe_mismatch',
+  );
+  const hasBranchWarning = problemOutlets.length > 0;
+
+  let summary = `邻接 ${connectedCount}/3 · 全链可达 ${reachableCount}/3 · 本批供料 ${feedingCount}/3`;
+  if (!hasUsableBranch) {
+    if (reversedOutlets.length > 0) {
+      summary += ` · 出口被反向输送带顶回，请右键转向`;
+    } else if (connectedCount === 0) {
+      summary = '尚未接通下游出口：在直行或左右两侧铺输送带接至加工台';
+    } else {
+      summary += ` · 无完整可达支路（${problemOutlets[0]?.reason ?? '请检查下游连线'}）`;
+    }
+  } else if (hasBranchWarning) {
+    summary += ` · 可用支路正常；${problemOutlets[0]!.reason}（${problemOutlets[0]!.fixHint}）`;
+  } else if (reachableCount >= 2) {
+    summary += `（1:${reachableCount} 均衡分流）`;
   }
-  return { inletDir, outletDirs, connectedOutlets, reversedOutlets, connectedCount, summary };
+
+  return {
+    inletDir,
+    inletConnected,
+    inletTargetId: inBounds(ws, inletId) && inletCell ? inletId : null,
+    inletTargetType: inBounds(ws, inletId) && inletCell ? inletCell.type : null,
+    outletDirs,
+    outlets,
+    connectedOutlets,
+    reversedOutlets,
+    connectedCount,
+    reachableCount,
+    feedingCount,
+    hasUsableBranch,
+    hasBranchWarning,
+    summary,
+  };
 }
 
 export type BalanceStatus = 'balanced' | 'jammed' | 'starved' | 'idle';
@@ -706,6 +1121,14 @@ export interface WorkshopStaffSnapshot {
   coreInWorkshop: boolean;
   /** 占用的雇佣工人数（总消耗人力扣除免费核心技师） */
   hiredUsedInWorkshop: number;
+  /** 获得核心技师兼顾基础 1 岗的装料台格 ID（技师不在工坊或代加工时为 null） */
+  coreBonusLoaderId: string | null;
+  /** 各连通机台实际显示在岗人数总和（含兼顾覆盖岗位） */
+  coveredSlots: number;
+  /** 兼顾去重岗位数（coveredSlots - totalStaffAssigned） */
+  overlapSlots: number;
+  /** 核心技师当前工坊状态短文案 */
+  coreStatusLabel: string;
 }
 
 export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
@@ -732,6 +1155,7 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   let remaining = Math.max(0, availablePersons - reservedIdle);
   let totalStaffAssigned = 0;
   let coreLoaderBonusUsed = false;
+  let coreBonusLoaderId: string | null = null;
 
   const allocPress = (id: string) => {
     const cell = s.workshop.layout[id];
@@ -763,6 +1187,7 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     let alloc = 0;
     if (coreFreeAvailable && !coreLoaderBonusUsed) {
       coreLoaderBonusUsed = true;
+      coreBonusLoaderId = id;
       alloc = 1;
       const extraDesired = desired - 1;
       if (extraDesired > 0) {
@@ -816,6 +1241,18 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   const coreInWorkshop = coreFreeAvailable && (totalStaffAssigned > 0 || coreLoaderBonusUsed);
   const hiredUsedInWorkshop = Math.max(0, totalStaffAssigned - (coreFreeAvailable && totalStaffAssigned > 0 ? 1 : 0));
   const idlePersons = Math.max(0, availablePersons - totalStaffAssigned);
+  const coveredSlots =
+    Object.values(loaderStaff).reduce((sum, n) => sum + n, 0) +
+    Object.values(pressStaff).reduce((sum, n) => sum + n, 0);
+  const overlapSlots = Math.max(0, coveredSlots - totalStaffAssigned);
+  const coreStatusLabel =
+    s.captain.kind === 'contract'
+      ? '代加工中'
+      : coreBonusLoaderId
+        ? '工坊兼顾'
+        : coreInWorkshop
+          ? '工坊在岗'
+          : '待命';
 
   return {
     diagnosis,
@@ -832,6 +1269,10 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
     pausedPressIds,
     coreInWorkshop,
     hiredUsedInWorkshop,
+    coreBonusLoaderId,
+    coveredSlots,
+    overlapSlots,
+    coreStatusLabel,
   };
 }
 
@@ -1097,6 +1538,23 @@ function tryDeliverFromLoader(
   let chosenId: string | undefined =
     preferredPressId && candidates.includes(preferredPressId) ? preferredPressId : undefined;
   if (!chosenId) {
+    const loaderCell = s.workshop.layout[lid];
+    const lastId = loaderCell?.lastAssignedPressId;
+    const orderedIds = [...candidates].sort((a, b) => a.localeCompare(b));
+    const allSymmetric = orderedIds.length > 1 && orderedIds.every((cid) => {
+      const c0 = s.workshop.layout[orderedIds[0]!]!;
+      const cc = s.workshop.layout[cid]!;
+      return (cc.recipe ?? 'pistol1') === (c0.recipe ?? 'pistol1') && (snap.pressStaff[cid] ?? 0) === (snap.pressStaff[orderedIds[0]!] ?? 0) && Boolean(cc.autoBuyMaterials) === Boolean(c0.autoBuyMaterials) && Boolean(cc.autoSellAmmo) === Boolean(c0.autoSellAmmo);
+    });
+    const rrRank = new Map<string, number>();
+    if (allSymmetric && lastId && orderedIds.includes(lastId)) {
+      const start = (orderedIds.indexOf(lastId) + 1) % orderedIds.length;
+      for (let i = 0; i < orderedIds.length; i++) {
+        rrRank.set(orderedIds[(start + i) % orderedIds.length]!, i);
+      }
+    } else {
+      orderedIds.forEach((cid, i) => rrRank.set(cid, i));
+    }
     candidates.sort((a, b) => {
       const pa = s.workshop.layout[a]!;
       const pb = s.workshop.layout[b]!;
@@ -1106,7 +1564,7 @@ function tryDeliverFromLoader(
       const bufA = Math.max(0, Math.floor(pa.inputBuffer ?? 0));
       const bufB = Math.max(0, Math.floor(pb.inputBuffer ?? 0));
       if (bufA !== bufB) return bufA - bufB;
-      return a.localeCompare(b);
+      return (rrRank.get(a) ?? 0) - (rrRank.get(b) ?? 0);
     });
     chosenId = candidates[0];
   }
@@ -1198,6 +1656,21 @@ function tryStartLoaderBatch(
   });
   if (reachablePresses.length === 0) return false;
 
+  const orderedIds = [...reachablePresses].sort((a, b) => a.localeCompare(b));
+  const allSymmetric = orderedIds.length > 1 && orderedIds.every((cid) => {
+    const c0 = s.workshop.layout[orderedIds[0]!]!;
+    const cc = s.workshop.layout[cid]!;
+    return (cc.recipe ?? 'pistol1') === (c0.recipe ?? 'pistol1') && (snap.pressStaff[cid] ?? 0) === (snap.pressStaff[orderedIds[0]!] ?? 0) && Boolean(cc.autoBuyMaterials) === Boolean(c0.autoBuyMaterials) && Boolean(cc.autoSellAmmo) === Boolean(c0.autoSellAmmo);
+  });
+  const rrRank = new Map<string, number>();
+  if (allSymmetric && cell.lastAssignedPressId && orderedIds.includes(cell.lastAssignedPressId)) {
+    const start = (orderedIds.indexOf(cell.lastAssignedPressId) + 1) % orderedIds.length;
+    for (let i = 0; i < orderedIds.length; i++) {
+      rrRank.set(orderedIds[(start + i) % orderedIds.length]!, i);
+    }
+  } else {
+    orderedIds.forEach((cid, i) => rrRank.set(cid, i));
+  }
   reachablePresses.sort((a, b) => {
     const pa = s.workshop.layout[a]!;
     const pb = s.workshop.layout[b]!;
@@ -1207,7 +1680,7 @@ function tryStartLoaderBatch(
     const idleB = !pb.inProgress && loadB === 0 ? 0 : 1;
     if (idleA !== idleB) return idleA - idleB;
     if (loadA !== loadB) return loadA - loadB;
-    return a.localeCompare(b);
+    return (rrRank.get(a) ?? 0) - (rrRank.get(b) ?? 0);
   });
 
   for (const pid of reachablePresses) {
@@ -1220,7 +1693,16 @@ function tryStartLoaderBatch(
     cell.inProgressRecipe = rec;
     cell.targetPressId = pid;
     cell.lastTargetPressId = undefined;
+    cell.lastAssignedPressId = pid;
     cell.pendingDeliveryRecipe = null;
+    emitWorkshopFlowEvent({
+      kind: 'pickup',
+      fromId: 'source',
+      toId: lid,
+      recipe: rec,
+      clockMs: s.clockMs,
+      atClockMs: s.clockMs,
+    });
     emitWorkshopFlowEvent({
       kind: 'assign',
       fromId: lid,
@@ -3850,6 +4332,52 @@ export function expandWorkshopGrid(s: GameState): WorkshopOpResult {
   ws.rows = cap.rows;
   ws.active = true;
   return { ok: true, message: `扩展舱门已开启：当前仓位 ${ws.cols}×${ws.rows}，原布局与库存完整保留` };
+}
+
+export interface PressAutomationSummary {
+  pressCount: number;
+  totalSwitches: number;
+  buyOnCount: number;
+  sellOnCount: number;
+  onCount: number;
+  state: 'empty' | 'off' | 'mixed' | 'on';
+  label: string;
+}
+
+/** #22：汇总全部已放置加工台的「自动买料 / 自动卖弹」有状态总控状态 */
+export function getPressAutomationSummary(ws: WorkshopGridState): PressAutomationSummary {
+  const presses = Object.values(ws.layout).filter((c) => c.type === 'press');
+  const pressCount = presses.length;
+  const totalSwitches = pressCount * 2;
+  if (pressCount === 0) {
+    return {
+      pressCount: 0,
+      totalSwitches: 0,
+      buyOnCount: 0,
+      sellOnCount: 0,
+      onCount: 0,
+      state: 'empty',
+      label: '无加工台，暂不可设',
+    };
+  }
+  const buyOnCount = presses.filter((c) => Boolean(c.autoBuyMaterials)).length;
+  const sellOnCount = presses.filter((c) => Boolean(c.autoSellAmmo)).length;
+  const onCount = buyOnCount + sellOnCount;
+  if (onCount === 0) {
+    return { pressCount, totalSwitches, buyOnCount, sellOnCount, onCount, state: 'off', label: '全部开启' };
+  }
+  if (onCount === totalSwitches) {
+    return { pressCount, totalSwitches, buyOnCount, sellOnCount, onCount, state: 'on', label: '全部关闭' };
+  }
+  return {
+    pressCount,
+    totalSwitches,
+    buyOnCount,
+    sellOnCount,
+    onCount,
+    state: 'mixed',
+    label: `已开 ${onCount}/${totalSwitches}`,
+  };
 }
 
 /** RC7 #22：按加工台独立配置自动买料、自动卖弹与保留发数 */

@@ -43,6 +43,7 @@ import {
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
   evaluateWorkshopForecast,
+  getPressAutomationSummary,
   getWorkshopStaffSnapshot,
   gridCapForLevel,
   loaderTargetMs,
@@ -779,6 +780,12 @@ function render(): void {
   if (tab === 'workshop' && workshopSub === 'deck') {
     syncDeckHotspots(app);
   } else if (isInProductionBay()) {
+    if (state) {
+      const autoMasterEl = app.querySelector<HTMLInputElement>('[data-ws-auto-master]');
+      if (autoMasterEl) {
+        autoMasterEl.indeterminate = getPressAutomationSummary(state.workshop).state === 'mixed';
+      }
+    }
     wsCanvas.renderNow();
     clampWorkshopPopover(app);
   }
@@ -2606,6 +2613,22 @@ app.addEventListener('change', (e) => {
   } else if (t.dataset.pressAutoBuy && state) {
     const pid = t.dataset.pressAutoBuy;
     run((s) => act.setPressAutomation(s, pid, { autoBuyMaterials: (t as HTMLInputElement).checked }));
+  } else if (t.dataset.wsAutoMaster && state) {
+    const sum = getPressAutomationSummary(state.workshop);
+    const turnOn = sum.state !== 'on';
+    run((s) => {
+      let count = 0;
+      for (const [cid, cell] of Object.entries(s.workshop.layout)) {
+        if (cell.type !== 'press') continue;
+        act.setPressAutomation(s, cid, { autoBuyMaterials: turnOn, autoSellAmmo: turnOn });
+        count++;
+      }
+      if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };
+      wsNotice = turnOn
+        ? `已为 ${count} 台加工台开启自动买料与自动卖弹`
+        : `已关闭全部 ${count} 台加工台的自动买料与自动卖弹（在制批次照常完工）`;
+      return { ok: true };
+    });
   } else if (t.dataset.pressAutoSell && state) {
     const pid = t.dataset.pressAutoSell;
     run((s) => act.setPressAutomation(s, pid, { autoSellAmmo: (t as HTMLInputElement).checked }));
@@ -3047,18 +3070,21 @@ function onClick(b: HTMLButtonElement): void {
       });
       return;
     }
-    if (a === 'enable-all-auto') {
+    if (a === 'enable-all-auto' || a === 'disable-all-auto') {
+      const turnOn = a === 'enable-all-auto';
       run((s) => {
         let count = 0;
         for (const [cid, cell] of Object.entries(s.workshop.layout)) {
           if (cell.type !== 'press') continue;
-          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true });
+          act.setPressAutomation(s, cid, { autoBuyMaterials: turnOn, autoSellAmmo: turnOn });
           count++;
         }
         if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };
-        wsNotice = `已为 ${count} 台加工台一键开启自动买料与自动卖弹`;
+        wsNotice = turnOn
+          ? `已为 ${count} 台加工台开启自动买料与自动卖弹`
+          : `已关闭全部 ${count} 台加工台的自动买料与自动卖弹（在制批次照常完工）`;
         return { ok: true };
-      }, '已一键开启全部加工台的自动买料与自动卖弹');
+      }, turnOn ? '已开启全部加工台的自动买料与自动卖弹' : '已关闭全部加工台的自动买料与自动卖弹');
       return;
     }
   }
