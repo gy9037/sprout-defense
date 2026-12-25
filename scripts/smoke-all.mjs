@@ -99,7 +99,7 @@ try {
   // ---------- 1. 5 栏导航 + A2 工坊甲板（4 热区/标签开关持久化）+ 研发室三分支 + 全宽生产间交互 ----------
   await check('RC9-01-五栏甲板研发与全宽生产间交互', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /0\.1\.0-rc9/);
+    assert.match(await text(), /V0\.1\.1/);
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
@@ -725,6 +725,9 @@ try {
       }
       if (await page.$('[data-act="receipt-close"]')) {
         await click('[data-act="receipt-close"]');
+      }
+      if (await page.$('[data-act="close-tasks"]')) {
+        await click('[data-act="close-tasks"]');
       }
       await delay(150);
       await checkLayout(`${cols}x${rows}`, cols, rows);
