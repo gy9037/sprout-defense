@@ -9,6 +9,7 @@ import iconPistolAmmoImg from './icon-pistol-ammo.png';
 import iconRifleAmmoImg from './icon-rifle-ammo.png';
 import iconWorkbenchImg from './icon-workbench.png';
 import iconAk47Img from './icon-ak47.png';
+import iconMaterialsImg from './icon-materials.png';
 
 export type IconSlot =
   | 'coin'
@@ -58,7 +59,7 @@ export const ICON_ASSETS: Record<IconSlot, string | null> = {
   pistol_ammo: iconPistolAmmoImg,
   rifle_ammo: iconRifleAmmoImg,
   damaged_weapon: null,
-  materials: null,
+  materials: iconMaterialsImg,
   device_part: null,
   gun_part: null,
   blueprint: null,
@@ -90,7 +91,7 @@ const FALLBACK_SVG: Record<IconSlot, string> = {
   damaged_weapon:
     '<path fill="#d6b896" d="M1 7h11l-3 4 2 1-4 1-2 6H1l2-8H1zm13 1h9v4h-5v2h-6l2-3-2-1z"/><path stroke="#ff815d" stroke-width="2" fill="none" d="m14 3-4 7 4 2-5 8"/>',
   materials:
-    '<rect x="4" y="6" width="16" height="12" rx="2" fill="none" stroke="#f6c16a" stroke-width="1.8"/><path d="M4 10h16M9 10v8M15 10v8" stroke="#f6c16a" stroke-width="1.5"/>',
+    '<rect x="3" y="9" width="18" height="12" rx="2" fill="#4f3e26" stroke="#e8a948" stroke-width="1.6"/><path d="M3 13h18" stroke="#e8a948" stroke-width="1.4"/><polygon points="6,9 9,4 15,4 18,9" fill="#c88a36" stroke="#ffd88d" stroke-width="1.2"/><circle cx="9" cy="17" r="1.7" fill="#ffd88d"/><circle cx="15" cy="17" r="1.7" fill="#7bd3a8"/>',
   device_part:
     '<circle cx="12" cy="12" r="4" fill="none" stroke="#90bea4" stroke-width="1.8"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" stroke="#90bea4" stroke-width="1.8" stroke-linecap="round"/>',
   gun_part:
