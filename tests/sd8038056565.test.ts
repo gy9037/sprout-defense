@@ -82,13 +82,13 @@ test('SD-8038056565-1a: 清偿后空仓（无钱无料无弹无可领奖励）�
   const loaderCell = Object.values(sWip.workshop.layout).find((c) => c.type === 'loader')!;
   loaderCell.inProgress = true;
   assert.equal(evaluateProductionReadiness(sWip).canProduce, true);
-  assert.equal(guideCue(sWip, wbUi)?.target, '[data-act="go-production"]');
+  assert.equal(guideCue(sWip, wbUi)?.target, '[data-act="go-deck"]');
 
   const sMat = emptyWarehousePostRepayState();
   repayDebt(sMat, 4);
   sMat.materials = 4;
   assert.equal(evaluateProductionReadiness(sMat).canProduce, true);
-  assert.equal(guideCue(sMat, wbUi)?.target, '[data-act="go-production"]');
+  assert.equal(guideCue(sMat, wbUi)?.target, '[data-act="go-deck"]');
 });
 
 test('SD-8038056565-1b: 无待修AK且仅1个枪械零件时，可售数量与黑市实卖对齐（2金），区分可卖/建议保留/禁止出售且不自动出售', () => {
@@ -203,7 +203,7 @@ test('SD-8038056565-3: 缺弹（0发/6发）关闭配装窗后不回指open-disp
   const brokeCue = guideCue(s, { tab: 'workshop', room: 'deck', selected: null, tile: '', dispatch: null });
   assert.ok(brokeCue);
   assert.notEqual(brokeCue.target, '[data-act="recruit"]', '0人1金时不得高亮禁用的招募按钮');
-  assert.equal(brokeCue.target, '[data-act="go-market"]', '有可售弹药时应先引导卖弹筹钱');
+  assert.equal(brokeCue.target, '[data-tab="market"]', '有可售弹药时应先引导卖弹筹钱');
 });
 
 test('SD-8038056565-4: 离线账单收起态不提前展开灯塔周期明细，展开后 +1 金来源仅出现一次', () => {

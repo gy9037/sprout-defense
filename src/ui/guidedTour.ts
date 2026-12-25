@@ -98,31 +98,35 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   };
   const fundingCueForGap = (phase: string, title: string, goalText: string, hasSellableAmmo: boolean): Cue | null => {
     if (hasSellableAmmo) {
-      return { target: '[data-act="go-market"]', phase, title, body: `可先去黑市卖弹筹钱，再${goalText}。` };
+      if (ui.tab === 'market') return null;
+      return { target: '[data-tab="market"]', phase, title, body: `可先去黑市卖弹筹钱，再${goalText}。` };
     }
     const prod = evaluateProductionReadiness(s);
     if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress)) {
-      return {
-        target: '[data-act="go-production"]',
-        phase,
-        title,
-        body: `已投料在制批次因机台无人在岗而停工。先回生产间复员/补工，再${goalText}。`,
-      };
+      const route = toRoom('line', phase);
+      const body = prod.hasInProgressOrBuffer
+        ? `已投料在制批次因机台无人在岗而停工。先回生产间复员/补工，再${goalText}。`
+        : `装料台无人在岗，产线无法开工。先回生产间补工，再${goalText}。`;
+      if (route) return { ...route, title, body };
+      return prod.targetCellId
+        ? { target: `[data-ws-cell="${prod.targetCellId}"]`, phase, title, body }
+        : null;
     }
     if (prod.canProduce) {
-      return {
-        target: '[data-act="go-production"]',
-        phase,
-        title,
-        body: prod.hasInProgressOrBuffer && s.materials < prod.minMatCost
-          ? `已投入原料的在制批次正在加工，等待完工成批后筹钱，再${goalText}。`
-          : `先回生产间产弹筹钱，凑够后再${goalText}。`,
-      };
+      const route = toRoom('line', phase);
+      const body = prod.hasInProgressOrBuffer && s.materials < prod.minMatCost
+        ? `已投入原料的在制批次正在加工，等待完工成批后筹钱，再${goalText}。`
+        : `先回生产间产弹筹钱，凑够后再${goalText}。`;
+      if (route) return { ...route, title, body };
+      return prod.targetCellId
+        ? { target: `[data-ws-cell="${prod.targetCellId}"]`, phase, title, body }
+        : null;
     }
     const partsAssess = evaluateSellableParts(s);
     if (partsAssess.hasAnySellable) {
+      if (ui.tab === 'market') return null;
       return {
-        target: '[data-act="go-market"]',
+        target: '[data-tab="market"]',
         phase,
         title,
         body: `${partsAssess.hints.join('；')}。手动出售后再${goalText}（不会自动出售）。`,
@@ -130,12 +134,12 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     }
     if (s.captain.kind !== 'contract') {
       const payPerMin = ECONOMY.contractPay * (60000 / ECONOMY.contractMs);
-      return {
-        target: '[data-act="contract-on"]',
-        phase,
-        title: `${title} · 可开启代加工`,
-        body: `当前无钱无料可开工。手动开启代加工每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金（+${payPerMin}金/分），但核心技师将暂离工坊（无其他在岗人员时产线停工）；到账后再${goalText}。`,
-      };
+      const body = `当前无钱无料可开工。手动开启代加工每 ${ECONOMY.contractMs / 1000} 秒入账 ${ECONOMY.contractPay} 金（+${payPerMin}金/分），但核心技师将暂离工坊（无其他在岗人员时产线停工）；到账后再${goalText}。`;
+      if (s.wageDebt > 0 || (ui.tab === 'workshop' && ui.room === 'workbench')) {
+        return { target: '[data-act="contract-on"]', phase, title: `${title} · 可开启代加工`, body };
+      }
+      const route = toRoom('workbench', phase);
+      if (route) return { ...route, title: `${title} · 可开启代加工`, body };
     }
     return null;
   };
@@ -202,7 +206,16 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
       }
       return null;
     }
-    const needGold = !s.workbench.researched ? WORKBENCH.researchMoneyCost : s.workbench.deployed ? WORKBENCH.repairMoneyCost : 0;
+    const needDismantle =
+      s.workbench.researched &&
+      s.workbench.deployed &&
+      s.gunParts < WORKBENCH.repairGunPartsCost &&
+      s.damagedWeapons > 0;
+    const needGold = !s.workbench.researched
+      ? WORKBENCH.researchMoneyCost
+      : s.workbench.deployed && !needDismantle
+        ? WORKBENCH.repairMoneyCost
+        : 0;
     const needParts = s.workbench.researched && !s.workbench.deployed && s.deviceParts < WORKBENCH.deployDevicePartsCost;
     const hasSellableAmmo =
       s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch ||

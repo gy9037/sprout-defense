@@ -2519,7 +2519,13 @@ function billDetails(r: Report): string {
         }).join('') || '<tr><td>本次没有金币收支</td></tr>'}</table>
       </div>
       <table style="margin-top:6px">
-        <tr><td>资源点原料入库</td><td class="num" data-k="off-rp-mat">+${fmtNum(r.resourceMaterialsGained)} 份（总原料 −${fmtNum(r.materialsUsed)}／+${fmtNum(r.materialsGained)}）</td></tr>
+        ${
+          r.resourceMaterialsGained > 0
+            ? r.materialsUsed > 0 || r.materialsGained !== r.resourceMaterialsGained
+              ? `<tr><td>总原料消耗／入库</td><td class="num" data-k="off-rp-mat">−${fmtNum(r.materialsUsed)}／+${fmtNum(r.materialsGained)} 份</td></tr>`
+              : ''
+            : `<tr><td>总原料消耗／入库</td><td class="num" data-k="off-rp-mat">−${fmtNum(r.materialsUsed)}／+${fmtNum(r.materialsGained)} 份</td></tr>`
+        }
         <tr><td>工资应付／实付</td><td class="num" data-k="off-wages">${fmtNum(r.wagesDue)}／${fmtNum(r.wagesPaid)} 金</td></tr>
         <tr><td>新增欠薪</td><td class="num ${r.debtAdded ? 'warn' : ''}" data-k="off-debt">${fmtNum(r.debtAdded)} 金</td></tr>
         <tr><td>遣散人数</td><td class="num">待命 ${r.dismissedIdle} 人 · 制造 ${r.dismissedProduction} 人</td></tr>

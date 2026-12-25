@@ -232,7 +232,7 @@ export function v17HeaderView(
       const dg = evaluateDebtRecovery(s);
       const actionBtns = dg.actions
         .filter((a) => a.id !== 'repay-all')
-        .map((a) => `<button data-act="${a.id}" class="${a.primary ? 'btn-primary' : 'btn-subtle'}" title="${esc(a.hint)}">${esc(a.label)}</button>`)
+        .map((a) => `<button data-act="${a.id}"${a.targetCellId ? ` data-target-cell="${esc(a.targetCellId)}"` : ''} class="${a.primary ? 'btn-primary' : 'btn-subtle'}" title="${esc(a.hint)}">${esc(a.label)}</button>`)
         .join('');
       return `<div class="debt-bar" data-k="debt-bar">
         <div class="debt-summary">

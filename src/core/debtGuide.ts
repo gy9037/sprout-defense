@@ -155,12 +155,36 @@ export function evaluateProductionReadiness(s: GameState): ProductionReadiness {
   const loaders = Object.entries(s.workshop.layout).filter(
     ([id, c]) => c.type === 'loader' && diag.connectedLoaderIds.includes(id),
   );
-  const minMatCost = presses.reduce((min, [, c]) => {
-    const r = RECIPES[c.recipe ?? 'pistol1'];
-    return Math.min(min, r.materialsPerBatch);
-  }, Infinity);
+  const staffedPresses = presses.filter(([id]) => (staffSnap.pressStaff[id] ?? 0) > 0);
+  const loaderIdsByPress = new Map<string, string[]>();
+  for (const [lid] of loaders) {
+    for (const pid of diag.loaderToPresses[lid] ?? []) {
+      const list = loaderIdsByPress.get(pid);
+      if (list) list.push(lid);
+      else loaderIdsByPress.set(pid, [lid]);
+    }
+  }
 
-  const hasRunningConnectedPress = presses.some(([id]) => (staffSnap.pressStaff[id] ?? 0) > 0);
+  // 同线可执行：同一条连通产线同时具备在岗装料台 + 在岗加工台
+  const runnableLines: Array<{ lid: string; pid: string; matCost: number }> = [];
+  for (const [lid] of loaders) {
+    if ((staffSnap.loaderStaff[lid] ?? 0) <= 0) continue;
+    for (const pid of diag.loaderToPresses[lid] ?? []) {
+      const pc = s.workshop.layout[pid];
+      if (!pc || pc.type !== 'press' || !diag.connectedPressIds.includes(pid)) continue;
+      if ((staffSnap.pressStaff[pid] ?? 0) <= 0) continue;
+      const matCost = RECIPES[pc.recipe ?? 'pistol1'].materialsPerBatch;
+      runnableLines.push({ lid, pid, matCost });
+    }
+  }
+
+  const minMatCost = (
+    runnableLines.length > 0
+      ? runnableLines.map((l) => l.matCost)
+      : staffedPresses.map(([, c]) => RECIPES[c.recipe ?? 'pistol1'].materialsPerBatch)
+  ).reduce((min, v) => Math.min(min, v), Infinity);
+
+  const hasRunningConnectedPress = staffedPresses.length > 0;
   const stalledLoaderIds = loaders
     .filter(
       ([id, c]) =>
@@ -175,6 +199,24 @@ export function evaluateProductionReadiness(s: GameState): ProductionReadiness {
         (staffSnap.pressStaff[id] ?? 0) === 0,
     )
     .map(([id]) => id);
+
+  // 边界 A：加工台有人在岗但无在制/余料，且其可达装料台全部无人时，定位缺人的装料台
+  if (stalledLoaderIds.length === 0 && runnableLines.length === 0) {
+    for (const [pid, pc] of staffedPresses) {
+      if (pc.inProgress || (pc.inputBuffer ?? 0) > 0) continue;
+      const matCost = RECIPES[pc.recipe ?? 'pistol1'].materialsPerBatch;
+      const canAfford =
+        s.materials >= matCost || s.money >= Math.max(0, matCost - s.materials) * ECONOMY.materialPrice;
+      if (!canAfford) continue;
+      const feedingLoaders = loaderIdsByPress.get(pid) ?? [];
+      if (feedingLoaders.length === 0) continue;
+      const anyStaffedLoader = feedingLoaders.some((lid) => (staffSnap.loaderStaff[lid] ?? 0) > 0);
+      if (!anyStaffedLoader) {
+        const lid = feedingLoaders[0]!;
+        if (!stalledLoaderIds.includes(lid)) stalledLoaderIds.push(lid);
+      }
+    }
+  }
 
   const unstaffedTargetPressIds: string[] = [];
   for (const [lid, c] of loaders) {
@@ -204,17 +246,34 @@ export function evaluateProductionReadiness(s: GameState): ProductionReadiness {
   const hasInProgressOrBuffer =
     presses.some(([, c]) => Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) ||
     hasActiveLoaderBatch;
-  const missingMat = Number.isFinite(minMatCost) ? Math.max(0, minMatCost - s.materials) : Infinity;
-  const canSupplyMat =
-    hasInProgressOrBuffer ||
-    (Number.isFinite(minMatCost) && s.materials >= minMatCost) ||
-    (Number.isFinite(missingMat) && s.money >= missingMat * ECONOMY.materialPrice);
+  const hasActiveRunnableInProgress =
+    presses.some(([id, c]) => (Boolean(c.inProgress) || (c.inputBuffer ?? 0) > 0) && (staffSnap.pressStaff[id] ?? 0) > 0) ||
+    loaders.some(([lid, c]) => {
+      if (!c.inProgress && !c.pendingDeliveryRecipe) return false;
+      if ((staffSnap.loaderStaff[lid] ?? 0) <= 0) return false;
+      const batchRecipe: RecipeId = c.pendingDeliveryRecipe ?? c.inProgressRecipe ?? 'pistol1';
+      return (diag.loaderToPresses[lid] ?? []).some((pid) => {
+        const pc = s.workshop.layout[pid];
+        return pc && pc.type === 'press' && (pc.recipe ?? 'pistol1') === batchRecipe && (staffSnap.pressStaff[pid] ?? 0) > 0;
+      });
+    });
+
+  const canStartNewBatch = runnableLines.some((l) => {
+    const missing = Math.max(0, l.matCost - s.materials);
+    return s.materials >= l.matCost || s.money >= missing * ECONOMY.materialPrice;
+  });
+  const canSupplyMat = hasInProgressOrBuffer || canStartNewBatch;
 
   const needRestaffLoader = stalledLoaderIds.length > 0;
   const needRestaffPress = stalledPressIds.length > 0 || unstaffedTargetPressIds.length > 0;
-  const canProduce = hasConnectedPress && hasRunningConnectedPress && canSupplyMat;
+  const canProduce = hasConnectedPress && (hasActiveRunnableInProgress || canStartNewBatch);
   const targetCellId =
-    stalledLoaderIds[0] ?? unstaffedTargetPressIds[0] ?? stalledPressIds[0] ?? presses[0]?.[0];
+    stalledLoaderIds[0] ??
+    unstaffedTargetPressIds[0] ??
+    stalledPressIds[0] ??
+    runnableLines[0]?.pid ??
+    staffedPresses[0]?.[0] ??
+    presses[0]?.[0];
 
   return {
     hasConnectedPress,
@@ -341,7 +400,9 @@ export function evaluateDebtRecovery(s: GameState): DebtRecoveryPlan {
     actions.push({
       id: 'go-production',
       label: `去生产间复员/${targetDesc}补工`,
-      hint: `已投料的在制批次因${targetDesc}无人在岗而停工。请前往生产间为${targetDesc}恢复人手（复员/补工），同批可继续产出（不重复扣料）。`,
+      hint: prod.hasInProgressOrBuffer
+        ? `已投料的在制批次因${targetDesc}无人在岗而停工。请前往生产间为${targetDesc}恢复人手（复员/补工），同批可继续产出（不重复扣料）。`
+        : `${targetDesc}无人在岗，产线无法开工。请前往生产间为${targetDesc}补工（复员）后再产弹筹钱。`,
       primary: actions.length === 0,
       ...(prod.targetCellId ? { targetCellId: prod.targetCellId } : {}),
     });

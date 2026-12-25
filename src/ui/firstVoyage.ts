@@ -85,7 +85,9 @@ export function benchOrder(s: GameState) {
       const targetAttr = prod.targetCellId ? ` data-target-cell="${prod.targetCellId}"` : '';
       if (prod.hasConnectedPress && (prod.needRestaffLoader || prod.needRestaffPress)) {
         gapActions.push(`<button class="btn-primary" data-act="go-production"${targetAttr}>去生产间复员/补工</button>`);
-        gapHint = '已投料在制批次因机台无人在岗而停工，恢复人手后可继续产出（不重复扣料）。';
+        gapHint = prod.hasInProgressOrBuffer
+          ? '已投料在制批次因机台无人在岗而停工，恢复人手后可继续产出（不重复扣料）。'
+          : '装料台无人在岗，产线无法开工，请前往生产间为缺人机台补工。';
       } else if (prod.canProduce) {
         gapActions.push(`<button class="btn-subtle" data-act="go-production"${targetAttr}>${prod.hasInProgressOrBuffer && s.materials < prod.minMatCost ? '查看在制批次' : '去生产间产弹筹钱'}</button>`);
       } else {

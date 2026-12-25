@@ -70,7 +70,7 @@ test('SD-8036192279-1a: 欠薪时余额恰好够还(4金/4欠/1图纸)先引导�
   s.money = 0;
   const afterClearShort = guideCue(s, baseUi({ tab: 'workshop', room: 'workbench' }));
   assert.ok(afterClearShort);
-  assert.equal(afterClearShort.target, '[data-act="go-production"]');
+  assert.equal(afterClearShort.target, '[data-act="go-deck"]');
 
   s.money = 4;
   const afterClearReady = guideCue(s, baseUi({ tab: 'workshop', room: 'workbench' }));
