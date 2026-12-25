@@ -98,7 +98,28 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   };
   const fundingCueForGap = (phase: string, title: string, goalText: string, hasSellableAmmo: boolean): Cue | null => {
     if (hasSellableAmmo) {
-      if (ui.tab === 'market') return null;
+      const canSellRifle = s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
+      const canSellPistol = s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch;
+      const sellRecipe = canSellRifle && (!canSellPistol || RECIPES.rifle1.sellBatchPrice >= RECIPES.pistol1.sellBatchPrice)
+        ? 'rifle1'
+        : 'pistol1';
+      const recipe = RECIPES[sellRecipe];
+      if (ui.tab === 'market') {
+        return {
+          target: `[data-act="sell-ammo"][data-recipe="${sellRecipe}"]:not([data-batches]):not([data-keep])`,
+          phase,
+          title: `卖 1 批${recipe.name}筹钱`,
+          body: `点击「卖 1 批」出售 ${recipe.roundsPerBatch} 发${recipe.name}（+${recipe.sellBatchPrice} 金），筹够后再${goalText}。`,
+        };
+      }
+      if (ui.tab === 'workshop' && ui.room === 'line' && ui.selected) {
+        return {
+          target: '[data-ws-pop-close="1"]',
+          phase,
+          title: '关闭机台详情去黑市',
+          body: `${recipe.name}已够 1 批。先关闭机台详情，再去黑市卖弹筹钱并${goalText}。`,
+        };
+      }
       return { target: '[data-tab="market"]', phase, title, body: `可先去黑市卖弹筹钱，再${goalText}。` };
     }
     const prod = evaluateProductionReadiness(s);
@@ -117,6 +138,26 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     }
     if (prod.canProduce) {
       const route = toRoom('line', phase);
+      const pressId = prod.targetCellId;
+      const pressCell = pressId ? s.workshop.layout[pressId] : undefined;
+      const needAutoBuy =
+        Boolean(pressId && pressCell?.type === 'press') &&
+        !prod.hasInProgressOrBuffer &&
+        !pressCell!.autoBuyMaterials &&
+        s.materials < RECIPES[pressCell!.recipe ?? 'pistol1'].materialsPerBatch &&
+        s.money >=
+          (RECIPES[pressCell!.recipe ?? 'pistol1'].materialsPerBatch - s.materials) *
+            ECONOMY.materialPrice;
+      if (needAutoBuy && pressId && pressCell) {
+        const recipe = RECIPES[pressCell.recipe ?? 'pistol1'];
+        const missing = recipe.materialsPerBatch - s.materials;
+        const cost = missing * ECONOMY.materialPrice;
+        const body = `当前原料 ${s.materials}/${recipe.materialsPerBatch}，现有 ${s.money} 金足够补购 ${missing} 份（${cost} 金）。勾选「缺料自动买料」开工产弹，完工卖弹后再${goalText}。`;
+        if (route) return { ...route, title, body };
+        return ui.selected === pressId
+          ? { target: `[data-press-auto-buy="${pressId}"]`, phase, title: '勾选「缺料自动买料」', body }
+          : { target: `[data-ws-cell="${pressId}"]`, phase, title: '点选加工台，开启买料', body };
+      }
       const body = prod.hasInProgressOrBuffer && s.materials < prod.minMatCost
         ? `已投入原料的在制批次正在加工，等待完工成批后筹钱，再${goalText}。`
         : `先回生产间产弹筹钱，凑够后再${goalText}。`;
@@ -252,7 +293,6 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
           body: `还差 ${needGold - s.money} 金。先点上方「任务」手动领取首批弹药奖励，再回整备台继续。`,
         };
       }
-      if (ui.tab === 'market') return null;
       return fundingCueForGap(phase4, `还差 ${needGold - s.money} 金`, '回整备台继续', hasSellableAmmo);
     }
     if (needParts) {
@@ -363,15 +403,20 @@ export function placeGuide(root: HTMLElement, cue: Cue | null): void {
   if (!cue || !card) { lastTarget = ''; return; }
   const shade = root.querySelector<HTMLElement>('.tour-shade')!;
   const hide = () => { card.hidden = true; shade.hidden = true; };
-  const target = root.querySelector<HTMLElement>(cue.target);
+  let target = root.querySelector<HTMLElement>(cue.target);
   if (!target) { hide(); return; }
   // D1: 若存在打开的模态窗（如任务抽屉、确认窗等），且引导目标不在模态窗内，则隐藏引导以免遮挡操作
   const openModal = root.querySelector<HTMLElement>('.modal');
   if (openModal && !openModal.contains(target)) { hide(); return; }
-  const panel = target.closest<HTMLElement>('.sortie, .bench-order, .v17-popover, [data-panel="dispatch-card"]');
-  // D2: 若打开了机台配置浮层（.v17-popover），且引导目标不在该浮层内，则退让隐藏避免压住配方/人力/自动买卖
+  let panel = target.closest<HTMLElement>('.sortie, .bench-order, .v17-popover, [data-panel="dispatch-card"]');
+  // D2: 若打开了机台配置浮层（.v17-popover），且引导目标不在该浮层内，则高亮关闭按钮引导玩家先关闭浮层继续
   const openPop = root.querySelector<HTMLElement>('.v17-popover');
-  if (openPop && !panel?.matches('.v17-popover')) { hide(); return; }
+  if (openPop && !panel?.matches('.v17-popover')) {
+    const closeBtn = openPop.querySelector<HTMLElement>('[data-ws-pop-close="1"]');
+    if (!closeBtn) { hide(); return; }
+    target = closeBtn;
+    panel = openPop;
+  }
   target.classList.add('tour-target');
   const focus = panel ?? target;
   const bottom = innerHeight - 52;

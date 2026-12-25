@@ -111,7 +111,7 @@ test('guidedTour: owned blueprint does not point back to map; fundraising on mar
   assert.equal(cueOnBench?.target, '[data-tab="market"]');
 
   const cueOnMarket = guideCue(s, { tab: 'market', room: 'workbench', selected: null, tile: '', dispatch: null });
-  assert.equal(cueOnMarket, null);
+  assert.equal(cueOnMarket?.target, '[data-act="sell-ammo"][data-recipe="pistol1"]:not([data-batches]):not([data-keep])');
 
   const cueOnLine = guideCue(s, { tab: 'workshop', room: 'line', selected: null, tile: '', dispatch: null });
   assert.equal(cueOnLine?.target, '[data-tab="market"]');
