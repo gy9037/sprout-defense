@@ -440,12 +440,16 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
   color: var(--text);
 }
 .tier-badge {
+  display: inline-block;
   font-size: 11px;
   color: #d9a441;
   background: rgba(217, 164, 65, 0.12);
   border: 1px solid rgba(217, 164, 65, 0.35);
   border-radius: 4px;
   padding: 2px 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  word-break: keep-all;
 }
 
 /* 仓库暗钢物资槽位网格（图标在上，名称与数量同行） */
@@ -964,33 +968,97 @@ input[type=text], select { background: #111; color: var(--text); border: 1px sol
 .mk-pill.on { background: var(--accent); color: #19201e; border-color: var(--accent); font-weight: 700; }
 .mk-list { display: flex; flex-direction: column; gap: 7px; }
 .mk-row {
-  display: grid;
-  grid-template-columns: minmax(170px, 1.2fr) minmax(160px, 1fr) auto;
-  gap: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
   align-items: center;
   padding: 9px 12px;
   background: rgba(24, 34, 36, 0.82);
   border: 1px solid #4c5c57;
   border-radius: 6px;
+  box-sizing: border-box;
+  min-width: 0;
 }
-@media (max-width: 720px) {
-  .mk-row { grid-template-columns: 1fr; }
+.mk-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 250px;
+  min-width: 0;
 }
-.mk-item { display: flex; align-items: center; gap: 9px; }
+.mk-icon-slot {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(15, 22, 24, 0.55);
+  border: 1px solid rgba(99, 116, 110, 0.35);
+  box-sizing: border-box;
+}
+.mk-icon-slot .slot-icon {
+  width: 22px;
+  height: 22px;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.mk-item-info { min-width: 0; flex: 1 1 auto; }
+.mk-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  line-height: 1.35;
+}
+.mk-item-head b { white-space: nowrap; }
 .mk-cat {
+  display: inline-flex;
+  align-items: center;
   font-size: 11px;
+  line-height: 1.3;
   padding: 1px 6px;
   border-radius: 3px;
   border: 1px solid #63746e;
   background: rgba(52, 69, 65, 0.7);
   color: #dce4d8;
+  white-space: nowrap;
+  flex-shrink: 0;
+  word-break: keep-all;
 }
 .mk-cat.ammo { border-color: #d9a441; color: #f6d186; }
 .mk-cat.mat { border-color: #90bea4; color: #b7e2c8; }
 .mk-cat.weapon { border-color: #86b3d1; color: #b7d7ec; }
 .mk-cat.part { border-color: #b49bd6; color: #d6c4ee; }
 .mk-cat.bp { border-color: #e09872; color: #f4c1a5; }
-.mk-ops { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.mk-price {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.mk-ops {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex: 0 1 auto;
+  margin-left: auto;
+  max-width: 100%;
+}
+@media (max-width: 720px) {
+  .mk-item, .mk-price { flex: 1 1 100%; }
+  .mk-ops { justify-content: flex-start; margin-left: 0; width: 100%; }
+}
 
 .exp-prog-bar {
   width: 100%;

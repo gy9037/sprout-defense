@@ -1857,13 +1857,13 @@ function marketView(s: GameState): string {
           .map(
             (it) => `<div class="mk-row">
               <div class="mk-item">
-                ${it.icon}
-                <div>
-                  <div><b>${esc(it.name)}</b> <span class="mk-cat ${it.badgeCls}">${it.badge}</span></div>
+                <span class="mk-icon-slot">${it.icon}</span>
+                <div class="mk-item-info">
+                  <div class="mk-item-head"><b>${esc(it.name)}</b> <span class="mk-cat ${it.badgeCls}">${it.badge}</span></div>
                   <div class="muted" style="font-size:12px">${esc(it.stockText)}</div>
                 </div>
               </div>
-              <div class="muted" style="font-size:12.5px">${it.priceText}</div>
+              <div class="mk-price muted">${it.priceText}</div>
               <div class="mk-ops">${it.opsHtml}</div>
             </div>`,
           )
