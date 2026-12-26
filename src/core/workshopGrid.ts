@@ -510,6 +510,42 @@ function splitterOutletPassesToTarget(
   return false;
 }
 
+function findActualBatchPath(
+  ws: WorkshopGridState,
+  fromId: string,
+  toId: string,
+): string[] | null {
+  if (fromId === toId) return [fromId];
+  const q: Array<{ id: string; path: string[] }> = [{ id: fromId, path: [fromId] }];
+  const seen = new Set<string>([fromId]);
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    for (const d of outgoingDirs(ws, cur.id)) {
+      const nxt = nextCellId(cur.id, d);
+      if (!inBounds(ws, nxt) || seen.has(nxt)) continue;
+      const cell = ws.layout[nxt];
+      if (!cell) continue;
+      if (nxt === toId) return [...cur.path, nxt];
+      if (cell.type === 'belt' || cell.type === 'splitter') {
+        seen.add(nxt);
+        q.push({ id: nxt, path: [...cur.path, nxt] });
+      }
+    }
+  }
+  return null;
+}
+
+function getOutletDirAlongPath(path: string[], splitterId: string): Dir | null {
+  const idx = path.indexOf(splitterId);
+  if (idx < 0 || idx >= path.length - 1) return null;
+  const [x0, y0] = parseCellId(path[idx]!);
+  const [x1, y1] = parseCellId(path[idx + 1]!);
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const dirIdx = DIR_DELTAS.findIndex(([ox, oy]) => ox === dx && oy === dy);
+  return dirIdx >= 0 ? (dirIdx as Dir) : null;
+}
+
 /** #22：分流器三层实时诊断（邻接 / 全链可达 / 本批正在供料），单支路可用时不误报整机停机 */
 export function diagnoseSplitterCell(
   ws: WorkshopGridState,
@@ -604,15 +640,27 @@ export function diagnoseSplitterCell(
     return false;
   };
 
-  // 收集当前正在通过此分流器的真实在途/待交付批次目标
-  const activeFeedTargets: Array<{ targetId: string; recipe: RecipeId }> = [];
+  // 收集当前正在通过此分流器的真实在途/待交付批次目标（按实际最短流路仅标注唯一出口方向）
+  const activeFeedTargets: Array<{ targetId: string; recipe: RecipeId; chosenOutDir: Dir | null }> = [];
   if (incomingFeederCount > 0) {
     for (const [cid, c] of Object.entries(ws.layout)) {
       if (c.type !== 'loader') continue;
+      if (staffSnap && (staffSnap.loaderStaff[cid] ?? 0) <= 0 && !c.pendingDeliveryRecipe) continue;
       if ((c.inProgress || c.pendingDeliveryRecipe) && c.targetPressId) {
         const rec: RecipeId = c.inProgressRecipe ?? c.pendingDeliveryRecipe ?? 'pistol1';
-        if (loaderReachesSplitter(cid)) {
-          activeFeedTargets.push({ targetId: c.targetPressId, recipe: rec });
+        const batchPath = findActualBatchPath(ws, cid, c.targetPressId);
+        if (batchPath && batchPath.includes(id)) {
+          activeFeedTargets.push({
+            targetId: c.targetPressId,
+            recipe: rec,
+            chosenOutDir: getOutletDirAlongPath(batchPath, id),
+          });
+        } else if (!batchPath && loaderReachesSplitter(cid)) {
+          activeFeedTargets.push({
+            targetId: c.targetPressId,
+            recipe: rec,
+            chosenOutDir: null,
+          });
         }
       }
     }
@@ -687,7 +735,9 @@ export function diagnoseSplitterCell(
     connectedOutlets.push({ dir: d, targetId: nxt, targetType: target.type });
     const trace = traceOutletReachable(ws, id, d);
     const feedingNow = activeFeedTargets.some((ft) =>
-      splitterOutletPassesToTarget(ws, id, d, ft.targetId),
+      ft.chosenOutDir !== null
+        ? ft.chosenOutDir === d
+        : splitterOutletPassesToTarget(ws, id, d, ft.targetId),
     );
 
     if (trace.kind === 'none') {
@@ -728,7 +778,9 @@ export function diagnoseSplitterCell(
         hasUpstreamSource &&
         okLoaders.some((lid) => {
           const lc = ws.layout[lid];
-          return Boolean(lc?.inProgress || lc?.pendingDeliveryRecipe);
+          if (!lc || (!lc.inProgress && !lc.pendingDeliveryRecipe)) return false;
+          if (staffSnap && (staffSnap.loaderStaff[lid] ?? 0) <= 0 && !lc.pendingDeliveryRecipe) return false;
+          return true;
         });
       const loaderFeedingNow = feedingNow || rawFeedingNow;
       outlets.push({
@@ -1390,15 +1442,33 @@ export function getWorkshopStaffSnapshot(s: GameState): WorkshopStaffSnapshot {
   }
 
   // 若没有任何加工台在岗而装料台占用了核心技师，则核心技师为主岗（计 1 人，不视作免费兼岗重叠）
-  // 同时严格受 reservedIdle 约束：若加上核心技师主岗超过可派上限，先让渡该台额外雇佣工以保证净增待命
+  // 同时严格受 reservedIdle 约束：若加上核心技师主岗超过可派上限，先让渡该台额外雇佣工，再让渡其余装料台雇佣工以保证净增待命
   let coreSoloLoaderId: string | null = null;
   if (coreLoaderBonusUsed && runningPressIds.length === 0) {
     const maxAssignable = Math.max(0, availablePersons - reservedIdle);
     coreSoloLoaderId = coreBonusLoaderId;
-    if (coreSoloLoaderId && totalStaffAssigned + 1 > maxAssignable && (loaderStaff[coreSoloLoaderId] ?? 0) > 1) {
-      const trim = Math.min((loaderStaff[coreSoloLoaderId] ?? 0) - 1, totalStaffAssigned + 1 - maxAssignable);
+    let excess = totalStaffAssigned + 1 - maxAssignable;
+    if (excess > 0 && coreSoloLoaderId && (loaderStaff[coreSoloLoaderId] ?? 0) > 1) {
+      const trim = Math.min((loaderStaff[coreSoloLoaderId] ?? 0) - 1, excess);
       loaderStaff[coreSoloLoaderId] = (loaderStaff[coreSoloLoaderId] ?? 0) - trim;
       totalStaffAssigned = Math.max(0, totalStaffAssigned - trim);
+      excess -= trim;
+    }
+    if (excess > 0) {
+      for (let i = runningLoaderIds.length - 1; i >= 0 && excess > 0; i--) {
+        const lid = runningLoaderIds[i]!;
+        if (lid === coreSoloLoaderId) continue;
+        const cur = loaderStaff[lid] ?? 0;
+        if (cur <= 0) continue;
+        const trim = Math.min(cur, excess);
+        loaderStaff[lid] = cur - trim;
+        totalStaffAssigned = Math.max(0, totalStaffAssigned - trim);
+        excess -= trim;
+        if (loaderStaff[lid] === 0) {
+          runningLoaderIds.splice(i, 1);
+          understaffedLoaderIds.push(lid);
+        }
+      }
     }
     totalStaffAssigned = Math.min(availablePersons, totalStaffAssigned + 1);
     coreBonusLoaderId = null;
