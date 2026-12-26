@@ -9,6 +9,7 @@ import { type GameState } from './state.ts';
 import {
   DIR_DELTAS,
   PRESS_BUFFER_CAP,
+  RAW_PARCEL_DURATION_MS,
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
   getWorkshopStaffSnapshot,
@@ -975,7 +976,7 @@ export class WorkshopCargoTracker {
         path,
         progress: 0,
         elapsedMs: 0,
-        durationMs: 850,
+        durationMs: RAW_PARCEL_DURATION_MS,
         createdClockMs: eventClockMs,
         createdWallMs: nowMs,
       });
@@ -1080,7 +1081,7 @@ export class WorkshopCargoTracker {
         const liveRawPath = findConnectedPathFromSource(ws, p.toId, p.fromId);
         if (!liveRawPath) continue;
         p.path = liveRawPath;
-        const dur = Math.max(1, p.durationMs ?? 850);
+        const dur = Math.max(1, p.durationMs ?? RAW_PARCEL_DURATION_MS);
         const gameElapsed =
           typeof p.createdClockMs === 'number' ? s.clockMs - p.createdClockMs : -1;
         if (typeof p.createdClockMs === 'number' && gameElapsed < 0) continue;

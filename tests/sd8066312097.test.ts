@@ -6,6 +6,7 @@ import { pullWorkerFromProduction } from '../src/core/actions.ts';
 import {
   PRESS_BUFFER_CAP,
   diagnoseSplitterCell,
+  recordWorkshopRawTransit,
   getWorkshopStaffSnapshot,
   setMachineStaff,
   syncWorkshopStaffToBaseLine,
@@ -124,6 +125,7 @@ test('SD-8066312097 #2a: 默认线 (0,2) 换朝北分流器时，原料从 (0,3)
   s.workshop.layout['0,1']!.inProgressRecipe = 'pistol1';
   s.workshop.layout['0,1']!.targetPressId = '2,1';
   s.workshop.layout['0,1']!.progressMs = 100;
+  recordWorkshopRawTransit(s.workshop, '0,3', '0,1', s.clockMs);
 
   const diag = diagnoseSplitterCell(s.workshop, '0,2', s);
   assert.ok(diag);

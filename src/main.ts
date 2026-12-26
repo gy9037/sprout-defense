@@ -1379,7 +1379,7 @@ function productionView(s: GameState): string {
           </div>
         </div>`;
       } else if (existing.type === 'splitter') {
-        body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected))}</div>`;
+        body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected, s))}</div>`;
       }
       body += `<div class="ws-pop-sec">
         <div class="row" style="margin:0">
@@ -1406,7 +1406,7 @@ function productionView(s: GameState): string {
       <p class="muted" style="margin:4px 0 8px">${WORKSHOP_TILE_META[wsTool].detail}${wsTool === 'bin' ? '' : `（当前向${DIR_NAMES[wsDir]}，右键取消）`}</p>
       ${wsTool !== 'bin' ? '<button data-ws-act="rotate">顺时针转向 R</button>' : ''}`;
   } else if (existing?.type === 'splitter' && wsSelected) {
-    inspectHtml = splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected));
+    inspectHtml = splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected, s));
   }
   if (wsNotice) {
     inspectHtml += `<p class="muted" style="margin:4px 0 0">${esc(wsNotice)}</p>`;

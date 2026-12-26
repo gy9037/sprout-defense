@@ -7,6 +7,7 @@ import { dispatchExpedition } from '../src/core/expedition.ts';
 import { MAP_TILE_IDS } from '../src/core/config.ts';
 import {
   diagnoseSplitterCell,
+  recordWorkshopRawTransit,
   getWorkshopStaffSnapshot,
   setMachineStaff,
   syncWorkshopStaffToBaseLine,
@@ -157,6 +158,7 @@ test('SD-8084068042 #2b: 原料北口过料保持 1/3，原料箱消失或撤人
   s.workshop.layout['0,1']!.inProgressRecipe = 'pistol1';
   s.workshop.layout['0,1']!.targetPressId = '2,1';
   s.workshop.layout['0,1']!.progressMs = 100;
+  recordWorkshopRawTransit(s.workshop, '0,3', '0,1', s.clockMs);
 
   // 1) 在途过料时保持北口 1/3
   const diagActive = diagnoseSplitterCell(s.workshop, '0,2', s);

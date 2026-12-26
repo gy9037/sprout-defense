@@ -510,6 +510,89 @@ function splitterOutletPassesToTarget(
   return false;
 }
 
+export const RAW_PARCEL_DURATION_MS = 850;
+
+interface RawTransitRecord {
+  fromId: string;
+  toId: string;
+  createdClockMs: number;
+}
+
+const rawTransitsByWs = new WeakMap<WorkshopGridState, RawTransitRecord[]>();
+
+function findRawSourcePath(
+  ws: WorkshopGridState,
+  loaderId: string,
+  preferredSourceId?: string,
+): string[] | null {
+  if (preferredSourceId && ws.layout[preferredSourceId]?.type === 'source') {
+    return findActualBatchPath(ws, preferredSourceId, loaderId);
+  }
+  const sourceIds = Object.keys(ws.layout)
+    .filter((cid) => ws.layout[cid]?.type === 'source')
+    .sort();
+  let best: string[] | null = null;
+  for (const sid of sourceIds) {
+    const p = findActualBatchPath(ws, sid, loaderId);
+    if (p && (!best || p.length < best.length)) best = p;
+  }
+  return best;
+}
+
+export function recordWorkshopRawTransit(
+  ws: WorkshopGridState,
+  fromId: string,
+  toId: string,
+  createdClockMs: number,
+): void {
+  const path = findRawSourcePath(ws, toId, fromId);
+  if (!path) return;
+  const list = rawTransitsByWs.get(ws) ?? [];
+  list.push({ fromId: path[0]!, toId, createdClockMs });
+  rawTransitsByWs.set(ws, list);
+}
+
+export function dropWorkshopRawTransitsForLoader(ws: WorkshopGridState, loaderId: string): void {
+  const list = rawTransitsByWs.get(ws);
+  if (!list || list.length === 0) return;
+  const next = list.filter((tr) => tr.toId !== loaderId);
+  if (next.length > 0) {
+    rawTransitsByWs.set(ws, next);
+  } else {
+    rawTransitsByWs.delete(ws);
+  }
+}
+
+function pruneAndListWorkshopRawTransits(
+  ws: WorkshopGridState,
+  clockMs: number | undefined,
+  connectedLoaderSet: Set<string>,
+  runningLoaderSet: Set<string> | null,
+): RawTransitRecord[] {
+  const list = rawTransitsByWs.get(ws);
+  if (!list || list.length === 0) return [];
+  const alive: RawTransitRecord[] = [];
+  for (const tr of list) {
+    const lc = ws.layout[tr.toId];
+    if (!lc || lc.type !== 'loader') continue;
+    if (!connectedLoaderSet.has(tr.toId)) continue;
+    if (runningLoaderSet && !runningLoaderSet.has(tr.toId)) continue;
+    if (typeof clockMs === 'number') {
+      const elapsed = clockMs - tr.createdClockMs;
+      if (elapsed < 0 || elapsed >= RAW_PARCEL_DURATION_MS) continue;
+    }
+    const path = findRawSourcePath(ws, tr.toId, tr.fromId);
+    if (!path) continue;
+    alive.push(tr);
+  }
+  if (alive.length > 0) {
+    rawTransitsByWs.set(ws, alive);
+  } else {
+    rawTransitsByWs.delete(ws);
+  }
+  return alive;
+}
+
 function findActualBatchPath(
   ws: WorkshopGridState,
   fromId: string,
@@ -774,14 +857,16 @@ export function diagnoseSplitterCell(
 
     if (trace.kind === 'loader') {
       const okLoaders = trace.ids.filter((lid) => connectedLoaderSet.has(lid));
-      const rawFeedingNow =
-        hasUpstreamSource &&
-        okLoaders.some((lid) => {
-          const lc = ws.layout[lid];
-          if (!lc || (!lc.inProgress && !lc.pendingDeliveryRecipe)) return false;
-          if (staffSnap && (staffSnap.loaderStaff[lid] ?? 0) <= 0 && !lc.pendingDeliveryRecipe) return false;
-          return true;
-        });
+      const okLoaderSet = new Set(okLoaders);
+      const runningLoaderSet = staffSnap ? new Set(staffSnap.runningLoaderIds) : null;
+      const aliveRawTransits = hasUpstreamSource && okLoaders.length > 0
+        ? pruneAndListWorkshopRawTransits(ws, gameState?.clockMs, connectedLoaderSet, runningLoaderSet)
+        : [];
+      const rawFeedingNow = aliveRawTransits.some((tr) => {
+        if (!okLoaderSet.has(tr.toId)) return false;
+        const path = findRawSourcePath(ws, tr.toId, tr.fromId);
+        return path !== null && getOutletDirAlongPath(path, id) === d;
+      });
       const loaderFeedingNow = feedingNow || rawFeedingNow;
       outlets.push({
         dir: d,
@@ -1932,6 +2017,7 @@ function tryStartLoaderBatch(
     cell.lastTargetPressId = undefined;
     cell.lastAssignedPressId = pid;
     cell.pendingDeliveryRecipe = null;
+    recordWorkshopRawTransit(s.workshop, 'source', lid, s.clockMs);
     emitWorkshopFlowEvent({
       kind: 'pickup',
       fromId: 'source',
@@ -2096,6 +2182,12 @@ export function stepWorkshopGrid(
 ): void {
   if (!s.workshop.active || dt <= 0) return;
   const snap = precomputedSnap ?? getWorkshopStaffSnapshot(s);
+  pruneAndListWorkshopRawTransits(
+    s.workshop,
+    s.clockMs,
+    new Set(snap.diagnosis.connectedLoaderIds),
+    new Set(snap.runningLoaderIds),
+  );
 
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
@@ -4709,6 +4801,9 @@ export function setMachineStaff(s: GameState, id: string, target: number): Works
   pushWorkshopHistory(ws);
   cell.staff = desired;
   ws.active = true;
+  if (cell.type === 'loader' && desired === 0) {
+    dropWorkshopRawTransitsForLoader(ws, id);
+  }
   if (releaseReserved > 0 && ws.reservedIdleWorkers) {
     ws.reservedIdleWorkers = Math.max(0, Math.floor(ws.reservedIdleWorkers) - releaseReserved);
   }
