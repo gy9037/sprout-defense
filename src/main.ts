@@ -43,6 +43,7 @@ import {
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
   evaluateWorkshopForecast,
+  getPressAutomationSummary,
   getWorkshopStaffSnapshot,
   gridCapForLevel,
   loaderTargetMs,
@@ -779,6 +780,12 @@ function render(): void {
   if (tab === 'workshop' && workshopSub === 'deck') {
     syncDeckHotspots(app);
   } else if (isInProductionBay()) {
+    if (state) {
+      const autoMasterEl = app.querySelector<HTMLInputElement>('[data-ws-auto-master]');
+      if (autoMasterEl) {
+        autoMasterEl.indeterminate = getPressAutomationSummary(state.workshop).state === 'mixed';
+      }
+    }
     wsCanvas.renderNow();
     clampWorkshopPopover(app);
   }
@@ -1112,7 +1119,13 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
   const left = ((dir + 3) % 4) as Dir;
   const connSet = new Set(diagInfo?.connectedOutlets.map((o) => o.dir) ?? []);
   const revSet = new Set(diagInfo?.reversedOutlets.map((o) => o.dir) ?? []);
+  const feederDirSet = new Set<Dir>(diagInfo?.incomingFeederDirs ?? []);
   const cellTag = (d: Dir): { cls: string; txt: string } => {
+    if (feederDirSet.has(d)) {
+      const arrow = DIR_ARROWS[((d + 2) % 4) as Dir];
+      if (diagInfo?.hasMergeWarning) return { cls: 'rev', txt: `汇入 ${arrow}` };
+      return { cls: 'in', txt: `来料✓ ${arrow}` };
+    }
     if (d === inlet) return { cls: 'in', txt: `来料 ${DIR_ARROWS[dir]}` };
     if (revSet.has(d)) return { cls: 'rev', txt: `顶回!` };
     if (connSet.has(d)) return { cls: 'out on', txt: `已接 ${DIR_ARROWS[d]}` };
@@ -1124,10 +1137,10 @@ function splitterGuideHtml(dir: Dir, diagInfo: ReturnType<typeof diagnoseSplitte
   const leftC = cellTag(2);
   const rightC = cellTag(0);
   const liveLine = diagInfo
-    ? `<div class="ws-split-live ${diagInfo.reversedOutlets.length > 0 ? 'warn' : diagInfo.connectedCount >= 2 ? 'ok' : 'muted'}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
+    ? `<div class="ws-split-live ${!diagInfo.hasUsableBranch || diagInfo.hasBranchWarning || !diagInfo.inletConnected ? 'warn' : diagInfo.acceptingCount >= 2 ? 'ok' : 'muted'}" data-k="splitter-live-diag">${esc(diagInfo.summary)}</div>`
     : '<div class="muted" style="font-size:11.5px">示例：装料台 → 分流器 → 上/右各接 1 台加工台即可 1:2 均衡分流</div>';
   return `<div class="ws-split-guide" data-k="splitter-guide">
-    <div style="font-size:12px"><b>分流器接法</b>：把 1 路来料分给最多 3 条下游线路（1:3）</div>
+    <div style="font-size:12px"><b>分流器接法</b>：把 1 路来料分给最多 3 条下游线路（1:3） · <span data-k="splitter-accepting">可接 ${diagInfo?.acceptingCount ?? 0}/3</span></div>
     <div class="ws-split-diagram" aria-label="分流器方向示意图">
       <span></span><span class="sd-cell ${top.cls}">${top.txt}</span><span></span>
       <span class="sd-cell ${leftC.cls}">${leftC.txt}</span>
@@ -1366,7 +1379,7 @@ function productionView(s: GameState): string {
           </div>
         </div>`;
       } else if (existing.type === 'splitter') {
-        body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected))}</div>`;
+        body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected, s))}</div>`;
       }
       body += `<div class="ws-pop-sec">
         <div class="row" style="margin:0">
@@ -1393,7 +1406,7 @@ function productionView(s: GameState): string {
       <p class="muted" style="margin:4px 0 8px">${WORKSHOP_TILE_META[wsTool].detail}${wsTool === 'bin' ? '' : `（当前向${DIR_NAMES[wsDir]}，右键取消）`}</p>
       ${wsTool !== 'bin' ? '<button data-ws-act="rotate">顺时针转向 R</button>' : ''}`;
   } else if (existing?.type === 'splitter' && wsSelected) {
-    inspectHtml = splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected));
+    inspectHtml = splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected, s));
   }
   if (wsNotice) {
     inspectHtml += `<p class="muted" style="margin:4px 0 0">${esc(wsNotice)}</p>`;
@@ -1857,13 +1870,13 @@ function marketView(s: GameState): string {
           .map(
             (it) => `<div class="mk-row">
               <div class="mk-item">
-                ${it.icon}
-                <div>
-                  <div><b>${esc(it.name)}</b> <span class="mk-cat ${it.badgeCls}">${it.badge}</span></div>
+                <span class="mk-icon-slot">${it.icon}</span>
+                <div class="mk-item-info">
+                  <div class="mk-item-head"><b>${esc(it.name)}</b> <span class="mk-cat ${it.badgeCls}">${it.badge}</span></div>
                   <div class="muted" style="font-size:12px">${esc(it.stockText)}</div>
                 </div>
               </div>
-              <div class="muted" style="font-size:12.5px">${it.priceText}</div>
+              <div class="mk-price muted">${it.priceText}</div>
               <div class="mk-ops">${it.opsHtml}</div>
             </div>`,
           )
@@ -2442,7 +2455,6 @@ function fmtOfflineDuration(ms: number): string {
 }
 
 function billDetails(r: Report): string {
-  const netGold = r.endMoney - r.startMoney;
   const alerts: string[] = [];
   if (r.debtAdded > 0) alerts.push(`新增欠薪 ${fmtNum(r.debtAdded)} 金`);
   if (r.dismissedIdle + r.dismissedProduction > 0) {
@@ -2479,12 +2491,7 @@ function billDetails(r: Report): string {
 
   const filteredEvents = r.events.filter((e) => !e.includes('周期产出')).slice(-8);
 
-  return `    <div class="off-balance-line" data-k="off-net-gold">
-      <span>余额变动：${fmtNum(r.startMoney)} → ${fmtNum(r.endMoney)} 金</span>
-      <b class="${netGold > 0 ? 'ok' : netGold < 0 ? 'warn' : ''}">${fmtSigned(netGold)} 金</b>
-    </div>
-
-    ${
+  return `    ${
       alerts.length > 0
         ? `<div class="off-alerts" data-k="off-alerts">${alerts.map((a) => `<div>⚠ ${esc(a)}</div>`).join('')}</div>`
         : ''
@@ -2546,14 +2553,16 @@ function offlineView(r: Report): string {
   const frozen = r.offlineFrozenForLoss;
   const income = frozen ? 0 : r.autoSoldIncome + r.contractIncome + r.resourceMoneyGained + r.taskRewardIncome;
   const expense = frozen ? 0 : r.autoSpentMoney + r.wagesPaid;
+  const netGold = frozen ? 0 : income - expense;
+  const ammoTotal = frozen ? 0 : (r.ammoProduced.pistol1 ?? 0) + (r.ammoProduced.rifle1 ?? 0);
   return `<div class="modal"><div data-k="offline-bill" class="off-modal" role="dialog" aria-labelledby="bill-title">
     <div class="bill-heading"><h3 id="bill-title">离线账单</h3><span data-k="off-duration">${esc(durationText)}</span></div>
     <div class="off-two-cards" data-k="off-two-cards">
-      <div class="off-card income" data-k="off-income-card">
-        <div class="off-card-head"><span>金币收入</span><b class="ok" data-k="off-income">${income ? '+' : ''}${fmtNum(income)} 金</b></div>
+      <div class="off-card ${netGold > 0 ? 'income' : netGold < 0 ? 'expense' : ''}" data-k="off-net-card">
+        <div class="off-card-head"><span>金币收支</span><b class="${netGold > 0 ? 'ok' : netGold < 0 ? 'bad' : 'muted'}" data-k="off-net-gold">${fmtSigned(netGold)} 金</b></div>
       </div>
-      <div class="off-card expense" data-k="off-expense-card">
-        <div class="off-card-head"><span>金币支出</span><b class="${expense ? 'bad' : 'muted'}" data-k="off-expense">${expense ? '−' : ''}${fmtNum(expense)} 金</b></div>
+      <div class="off-card ammo" data-k="off-ammo-card">
+        <div class="off-card-head"><span>弹药产量</span><b class="${ammoTotal > 0 ? 'ok' : 'muted'}" data-k="off-ammo-total">${fmtNum(ammoTotal)} 发</b></div>
       </div>
     </div>
     ${frozen ? '<p class="warn" data-k="offline-frozen-msg">预计亏损或余额不足，已暂停本次离线结算。没有扣款。</p>' : ''}
@@ -2610,6 +2619,22 @@ app.addEventListener('change', (e) => {
   } else if (t.dataset.pressAutoBuy && state) {
     const pid = t.dataset.pressAutoBuy;
     run((s) => act.setPressAutomation(s, pid, { autoBuyMaterials: (t as HTMLInputElement).checked }));
+  } else if (t.dataset.wsAutoMaster && state) {
+    const sum = getPressAutomationSummary(state.workshop);
+    const turnOn = sum.state !== 'on';
+    run((s) => {
+      let count = 0;
+      for (const [cid, cell] of Object.entries(s.workshop.layout)) {
+        if (cell.type !== 'press') continue;
+        act.setPressAutomation(s, cid, { autoBuyMaterials: turnOn, autoSellAmmo: turnOn });
+        count++;
+      }
+      if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };
+      wsNotice = turnOn
+        ? `已为 ${count} 台加工台开启自动买料与自动卖弹`
+        : `已关闭全部 ${count} 台加工台的自动买料与自动卖弹（在制批次照常完工）`;
+      return { ok: true };
+    });
   } else if (t.dataset.pressAutoSell && state) {
     const pid = t.dataset.pressAutoSell;
     run((s) => act.setPressAutomation(s, pid, { autoSellAmmo: (t as HTMLInputElement).checked }));
@@ -3051,18 +3076,21 @@ function onClick(b: HTMLButtonElement): void {
       });
       return;
     }
-    if (a === 'enable-all-auto') {
+    if (a === 'enable-all-auto' || a === 'disable-all-auto') {
+      const turnOn = a === 'enable-all-auto';
       run((s) => {
         let count = 0;
         for (const [cid, cell] of Object.entries(s.workshop.layout)) {
           if (cell.type !== 'press') continue;
-          act.setPressAutomation(s, cid, { autoBuyMaterials: true, autoSellAmmo: true });
+          act.setPressAutomation(s, cid, { autoBuyMaterials: turnOn, autoSellAmmo: turnOn });
           count++;
         }
         if (count === 0) return { ok: false, reason: '工坊内尚未布置加工台' };
-        wsNotice = `已为 ${count} 台加工台一键开启自动买料与自动卖弹`;
+        wsNotice = turnOn
+          ? `已为 ${count} 台加工台开启自动买料与自动卖弹`
+          : `已关闭全部 ${count} 台加工台的自动买料与自动卖弹（在制批次照常完工）`;
         return { ok: true };
-      }, '已一键开启全部加工台的自动买料与自动卖弹');
+      }, turnOn ? '已开启全部加工台的自动买料与自动卖弹' : '已关闭全部加工台的自动买料与自动卖弹');
       return;
     }
   }

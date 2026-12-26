@@ -238,6 +238,7 @@ export function pullWorkerFromProduction(s: GameState): Result {
     // RC7-fix3 #23：通过工坊预留待命配额（reservedIdleWorkers）抽调 1 名雇佣工至待命，
     // 严格保证净增 1 名待命且不改动任何机台（含断线机台与暂时缺员机台）的编制；
     // 队员出征或玩家手动在工坊增员时自动释放预留，返航/结束代工后原排班自动恢复生产。
+    const prevReserved = s.workshop.reservedIdleWorkers;
     const nonDeployed = Math.max(0, s.workers - s.deployed);
     const nextReserved = Math.max(
       Math.floor(s.workshop.reservedIdleWorkers ?? 0),
@@ -246,6 +247,12 @@ export function pullWorkerFromProduction(s: GameState): Result {
     s.workshop.reservedIdleWorkers = nextReserved;
     syncWorkshopStaffToBaseLine(s);
     if (idleWorkers(s) <= beforeIdle) {
+      if (prevReserved === undefined) {
+        delete s.workshop.reservedIdleWorkers;
+      } else {
+        s.workshop.reservedIdleWorkers = prevReserved;
+      }
+      syncWorkshopStaffToBaseLine(s);
       return fail('工坊内没有可净抽调的雇佣工（免费核心技师不可出征）');
     }
     return ok;
