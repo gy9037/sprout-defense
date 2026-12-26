@@ -17,6 +17,7 @@ import {
   dirToAngle,
   extractSplitterPassesOnPath,
   findConnectedCellPath,
+  findConnectedPathFromSource,
   sampleBeltChain,
   sampleCellPathPoint,
   type ActiveCargoParcel,
@@ -83,6 +84,27 @@ function bolt(c: CanvasRenderingContext2D, x: number, y: number, r = 3): void {
   dot(c, x, y, r, '#738087');
   dot(c, x, y - 1, r * 0.7, '#9d9c8b');
   box(c, x - r * 0.7, y - 1, 1.4 * r, 1.5, '#313638');
+}
+
+function drawRawCrate(c: CanvasRenderingContext2D, x: number, y: number): void {
+  c.save();
+  c.translate(x, y);
+  // 阴影
+  box(c, -21, -13, 44, 29, '#050b0eb8', 4);
+  // 橄榄钢铆接原料箱主体（与铜锭半成品、亮黄弹药箱显著区分）
+  box(c, -22, -14, 44, 28, '#26342e', 3);
+  box(c, -20, -12, 40, 24, grad(c, -20, -12, 40, 24, '#5a7364', '#394f44', '#26352e'), 2.5);
+  // 交叉加固钢带
+  box(c, -20, -2, 40, 4, '#1b2621');
+  box(c, -2, -12, 4, 24, '#1b2621');
+  // 四角黄铜护角
+  for (const [cx, cy] of [[-20, -12], [14, -12], [-20, 6], [14, 6]] as const) {
+    box(c, cx, cy, 6, 6, '#c59d54', 1);
+  }
+  // 顶部原料菱形徽记（琥珀色原矿/废料）
+  poly(c, '#f0be6a', 0, -7, 8, 0, 0, 7, -8, 0);
+  poly(c, '#fff1cc', 0, -4, 4, 0, 0, 4, -4, 0);
+  c.restore();
 }
 
 function drawIngot(c: CanvasRenderingContext2D, x: number, y: number): void {
@@ -725,8 +747,11 @@ export class WorkshopCanvasController {
     this.ensureStateBound(s);
     const now = performance.now();
     this.cargo.onFlowEvent(s.workshop, ev, now);
-    if (!ev.toId || (ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
-    const path = findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
+    if (!ev.toId || (ev.kind !== 'pickup' && ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
+    const path =
+      ev.kind === 'pickup'
+        ? findConnectedPathFromSource(s.workshop, ev.toId)
+        : findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
     if (!path) return;
     const passes = extractSplitterPassesOnPath(s.workshop, path);
     if (passes.length === 0) return;
@@ -855,6 +880,7 @@ export class WorkshopCanvasController {
       c.translate(pt.x, pt.y);
       c.rotate(pt.angle);
       if (parcel.kind === 'rounds') drawRounds(c, 0, 0);
+      else if (parcel.kind === 'raw') drawRawCrate(c, 0, 0);
       else drawIngot(c, 0, 0);
       c.restore();
     }
