@@ -1615,20 +1615,21 @@ test('RC9-feedback49-fix7 #7（SD-7888779456 组 2）：账户预估完整计入
   assert.equal(evaluateOfflineProfitability(sBuyDep, t0).actualCashNetPerMin, 5);
   assert.equal(evaluateOfflineProfitability(sBuyDep, t0).isLoss, false);
 
-  // 2) 有代加工 + 双关买料：库存期工坊 +76 / 账户 +81；耗尽后工坊 −4 / 账户 +1（15m 在线=离线=+15，绝不误报亏损）
+  // 2) 有代加工 + 双关买料：公平轮询下两台交替获得免费灯塔供料（SD-8064496973 #1 修复直售偏斜饿死）
+  //    库存期工坊 +76 / 账户 +81；耗尽后工坊 0 / 账户 +5（绝不误报亏损，在线离线预估完全一致）
   const sNoBuyStock = build(false, 80, true);
   const fNoBuyStock = evaluateWorkshopForecast(sNoBuyStock, t0);
   assert.match(fNoBuyStock.supplyNote ?? '', /含据点\+代加工账户 \+81/);
-  assert.match(fNoBuyStock.supplyNote ?? '', /账户净 \+1/);
-  assert.equal(evaluateOfflineProfitability(sNoBuyStock, t0).actualCashNetPerMin, 1);
+  assert.match(fNoBuyStock.supplyNote ?? '', /账户净 \+5/);
+  assert.equal(evaluateOfflineProfitability(sNoBuyStock, t0).actualCashNetPerMin, 5);
   assert.equal(evaluateOfflineProfitability(sNoBuyStock, t0).isLoss, false);
 
   const sNoBuyDep = build(false, 0, true);
   const fNoBuyDep = evaluateWorkshopForecast(sNoBuyDep, t0);
-  assert.equal(fNoBuyDep.netGoldPerMin, -4);
-  assert.match(fNoBuyDep.supplyNote ?? '', /含据点\+代加工 \+5 金\/分，账户净 \+1 金\/分/);
+  assert.equal(fNoBuyDep.netGoldPerMin, 0);
+  assert.match(fNoBuyDep.supplyNote ?? '', /含据点\+代加工 \+5 金\/分，账户净 \+5 金\/分/);
   const pNoBuyDep = evaluateOfflineProfitability(sNoBuyDep, t0);
-  assert.equal(pNoBuyDep.actualCashNetPerMin, 1);
+  assert.equal(pNoBuyDep.actualCashNetPerMin, 5);
   assert.equal(pNoBuyDep.isLoss, false);
   assert.equal(evaluateOfflineLampHint(sNoBuyDep, t0).workshopIsLoss, false);
 
@@ -1636,19 +1637,19 @@ test('RC9-feedback49-fix7 #7（SD-7888779456 组 2）：账户预估完整计入
   const sOff = deserialize(serialize(sNoBuyDep))!;
   const m0 = sOn.money;
   for (let m = 1; m <= 15; m++) advance(sOn, 60_000);
-  assert.equal(sOn.money - m0, 15);
+  assert.equal(sOn.money - m0, 71);
   const offRep = syncToReal(sOff, sOff.lastRealMs + 15 * 60_000, { isOffline: true });
   assert.equal(offRep.offlineFrozenForLoss, false);
-  assert.equal(sOff.money - m0, 15);
+  assert.equal(sOff.money - m0, 71);
 
-  // 3) 无代加工对照：双开 +77/+1，双关 +77/−3
+  // 3) 无代加工对照：公平轮询下双开 +77/+1，双关耗尽后账户 +1（不再因偏斜饿死直售台误报 −3）
   const sCtrlBuy = build(true, 80, false);
   assert.equal(evaluateWorkshopForecast(sCtrlBuy, t0).contractGoldPerMin, 0);
   assert.match(evaluateWorkshopForecast(sCtrlBuy, t0).supplyNote ?? '', /含据点账户 \+77/);
   assert.equal(evaluateOfflineProfitability(sCtrlBuy, t0).actualCashNetPerMin, 1);
 
   const sCtrlNoBuy = build(false, 0, false);
-  assert.equal(evaluateOfflineProfitability(sCtrlNoBuy, t0).actualCashNetPerMin, -3);
+  assert.equal(evaluateOfflineProfitability(sCtrlNoBuy, t0).actualCashNetPerMin, 1);
 });
 
 test('RC9-feedback49-fix7 #7（SD-7888779456 组 3）：直售台旋转出料口或收回(3,1)输送带断路时提示检查出料方向及输送带，绝不误报未开自动卖弹', () => {
@@ -2155,12 +2156,13 @@ test('RC9-feedback49-fix10 #7（SD-7906821456 组 2）：双据点错时（10/15
   for (let m = 1; m <= 12; m++) advance(sWarm, 60_000);
   assert.equal(sWarm.materials, 42);
 
+  // 公平轮询下（SD-8064496973 #1 修复直售偏斜饿死），全相位双据点稳态一致收敛至工坊 +6 / 账户 +7（20m +140 金、售 200 金）
   for (const [delaySec, expectZero, expectWfNet, expectAcctNet, expect20mDelta, expect20mSold] of [
-    [0, 126, 4, 5, 100, 160],
-    [10, 56, 0, 1, 20, 80],
-    [15, 51, 0, 1, 20, 80],
-    [20, 46, 0, 1, 20, 80],
-    [30, 36, 0, 1, 20, 80],
+    [0, 126, 6, 7, 140, 200],
+    [10, 56, 6, 7, 140, 200],
+    [15, 51, 6, 7, 140, 200],
+    [20, 46, 6, 7, 140, 200],
+    [30, 36, 6, 7, 140, 200],
   ] as const) {
     const s = deserialize(serialize(sWarm))!;
     assert.equal(setPressAutomation(s, '2,0', { autoBuyMaterials: false, autoSellAmmo: false }).ok, true);
