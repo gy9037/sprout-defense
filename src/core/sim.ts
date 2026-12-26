@@ -4,7 +4,7 @@ import { stepExpedition } from './expedition.ts';
 import { emptyReport, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
+import { clearWorkshopRawTransits, getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -540,7 +540,12 @@ export function syncToReal(
   }
 
   // 在线增量推进（advance 内部同步推进 s.lastRealMs 精确处理跨午夜），结束后封顶对齐 nowRealMs 保证幂等
-  advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  if (isOffline) {
+    withSuppressedWorkshopFlowEvents(() => advance(s, Math.min(gap, OFFLINE_CAP_MS), report));
+    clearWorkshopRawTransits(s.workshop);
+  } else {
+    advance(s, Math.min(gap, OFFLINE_CAP_MS), report);
+  }
   s.lastRealMs = nowRealMs;
   collectStopReasons(s, report);
   return report;

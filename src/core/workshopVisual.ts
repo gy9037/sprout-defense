@@ -1076,7 +1076,7 @@ export class WorkshopCargoTracker {
         if (!loaderCell || loaderCell.type !== 'loader') continue;
         // 撤岗或下游断带时立即停止并丢弃原料箱，绝不继续沿失效链路滑行
         if (!runningLoaderSet.has(p.toId) || !connectedLoaderSet.has(p.toId)) continue;
-        if (!loaderCell.inProgress && !loaderCell.pendingDeliveryRecipe) continue;
+        if (!loaderCell.inProgress) continue;
         // 严格绑定原出发原料架，避免双料架布局下原带断开时跳移至另一料架路径
         const liveRawPath = findConnectedPathFromSource(ws, p.toId, p.fromId);
         if (!liveRawPath) continue;

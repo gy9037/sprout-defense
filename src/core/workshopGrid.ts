@@ -525,18 +525,38 @@ function findRawSourcePath(
   loaderId: string,
   preferredSourceId?: string,
 ): string[] | null {
-  if (preferredSourceId && ws.layout[preferredSourceId]?.type === 'source') {
-    return findActualBatchPath(ws, preferredSourceId, loaderId);
+  const sources =
+    preferredSourceId && ws.layout[preferredSourceId]?.type === 'source'
+      ? [preferredSourceId]
+      : Object.keys(ws.layout)
+          .filter((cid) => ws.layout[cid]?.type === 'source')
+          .sort();
+  if (sources.length === 0) return null;
+  // 与 findConnectedPathFromSource 保持完全一致：必须经由至少一格输送带/分流器，确保双原料架布局下选路与真实原料箱一致
+  const q: Array<{ id: string; path: string[]; passedConveyor: boolean }> = sources.map((id) => ({
+    id,
+    path: [id],
+    passedConveyor: false,
+  }));
+  const seen = new Set<string>(sources.map((id) => `${id}|0`));
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    for (const d of outgoingDirs(ws, cur.id)) {
+      const nxt = nextCellId(cur.id, d);
+      if (!inBounds(ws, nxt) || cur.path.includes(nxt)) continue;
+      const cell = ws.layout[nxt];
+      if (!cell) continue;
+      if (nxt === loaderId && cur.passedConveyor) return [...cur.path, nxt];
+      if (cell.type === 'belt' || cell.type === 'splitter') {
+        const key = `${nxt}|1`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          q.push({ id: nxt, path: [...cur.path, nxt], passedConveyor: true });
+        }
+      }
+    }
   }
-  const sourceIds = Object.keys(ws.layout)
-    .filter((cid) => ws.layout[cid]?.type === 'source')
-    .sort();
-  let best: string[] | null = null;
-  for (const sid of sourceIds) {
-    const p = findActualBatchPath(ws, sid, loaderId);
-    if (p && (!best || p.length < best.length)) best = p;
-  }
-  return best;
+  return null;
 }
 
 export function recordWorkshopRawTransit(
@@ -545,6 +565,7 @@ export function recordWorkshopRawTransit(
   toId: string,
   createdClockMs: number,
 ): void {
+  if (flowEventSuppressDepth > 0) return;
   const path = findRawSourcePath(ws, toId, fromId);
   if (!path) return;
   const list = rawTransitsByWs.get(ws) ?? [];
@@ -563,6 +584,10 @@ export function dropWorkshopRawTransitsForLoader(ws: WorkshopGridState, loaderId
   }
 }
 
+export function clearWorkshopRawTransits(ws: WorkshopGridState): void {
+  rawTransitsByWs.delete(ws);
+}
+
 function pruneAndListWorkshopRawTransits(
   ws: WorkshopGridState,
   clockMs: number | undefined,
@@ -575,6 +600,8 @@ function pruneAndListWorkshopRawTransits(
   for (const tr of list) {
     const lc = ws.layout[tr.toId];
     if (!lc || lc.type !== 'loader') continue;
+    // 退料/撤批/仅剩待交付半成品（inProgress=false）时，不存在真实在途原料箱
+    if (!lc.inProgress) continue;
     if (!connectedLoaderSet.has(tr.toId)) continue;
     if (runningLoaderSet && !runningLoaderSet.has(tr.toId)) continue;
     if (typeof clockMs === 'number') {
@@ -2017,10 +2044,12 @@ function tryStartLoaderBatch(
     cell.lastTargetPressId = undefined;
     cell.lastAssignedPressId = pid;
     cell.pendingDeliveryRecipe = null;
-    recordWorkshopRawTransit(s.workshop, 'source', lid, s.clockMs);
+    const rawSourcePath = findRawSourcePath(s.workshop, lid);
+    const rawFromId = rawSourcePath?.[0] ?? 'source';
+    recordWorkshopRawTransit(s.workshop, rawFromId, lid, s.clockMs);
     emitWorkshopFlowEvent({
       kind: 'pickup',
-      fromId: 'source',
+      fromId: rawFromId,
       toId: lid,
       recipe: rec,
       clockMs: s.clockMs,
@@ -4570,6 +4599,7 @@ export function removeWorkshopCell(s: GameState, id: string): WorkshopOpResult {
   if (!cell) return { ok: false, reason: '该格为空' };
   pushWorkshopHistory(ws);
   refundCellWipMaterials(s, cell);
+  if (cell.type === 'loader') dropWorkshopRawTransitsForLoader(ws, id);
   delete ws.layout[id];
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
@@ -4583,6 +4613,7 @@ export function undoWorkshopLayout(s: GameState): WorkshopOpResult {
   if (!prev) return { ok: false, reason: '没有可撤销的布局记录' };
   // 先退还当前布局中全部未产出的在制品/缓冲原料，再恢复纯结构历史快照（零在制品），确保物料绝对守恒
   refundAllLayoutWipMaterials(s);
+  clearWorkshopRawTransits(ws);
   ws.layout = cloneStructuralLayout(prev);
   ws.active = true;
   syncWorkshopStaffToBaseLine(s);
@@ -4625,6 +4656,7 @@ export function setPressRecipe(s: GameState, id: string, recipe: RecipeId): Work
         lCell.pendingDeliveryRecipe = null;
         lCell.targetPressId = undefined;
         lCell.lastTargetPressId = undefined;
+        dropWorkshopRawTransitsForLoader(ws, lid);
       } else if (lCell.targetPressId === id) {
         lCell.targetPressId = undefined;
       }
@@ -4638,6 +4670,7 @@ export function setPressRecipe(s: GameState, id: string, recipe: RecipeId): Work
         lCell.inProgressRecipe = undefined;
         lCell.targetPressId = undefined;
         lCell.lastTargetPressId = undefined;
+        dropWorkshopRawTransitsForLoader(ws, lid);
       } else if (lCell.targetPressId === id) {
         lCell.targetPressId = undefined;
       }
