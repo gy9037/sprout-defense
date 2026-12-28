@@ -4,7 +4,7 @@ import { cargoKeys, cargoView, cargoModal, resultSlip, type Slip } from './ui/fi
 import type { Salvage } from './core/report.ts';
 import { evaluateDebtRecovery } from './core/debtGuide.ts';
 import { lootRevealDelayMs } from './core/lootReveal.ts';
-import { evaluateTaskBoard, markTaskBoardSeen, partitionTaskItems } from './core/tasks.ts';
+import { evaluateTaskBoard, formatClaimedRewardSummary, isTaskRowActionGuarded, markTaskBoardSeen, partitionTaskItems, TASK_ACTION_GUARD_MS } from './core/tasks.ts';
 import { formatWarehouseSummary, resolveWarehouseView } from './core/warehouse.ts';
 import { seaBed } from './ui/seaBed.ts';
 import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
@@ -133,6 +133,8 @@ let toastTimer = 0;
 let goalBarCollapsed = false;
 let taskPanelOpen = false;
 let taskDoneFoldOpen = false;
+let taskClaimFeedback: { kind: 'ok' | 'err'; text: string } | null = null;
+let taskRowActionGuardUntil = 0;
 let wagePopText = '';
 let wagePopTimer = 0;
 let buyPopText = '';
@@ -901,9 +903,10 @@ function taskDrawerView(s: GameState): string {
           <span class="badge ${badgeCls}" data-k="${statusK}">${badgeText}</span>
         </div>
         <div class="muted" style="font-size:12.5px">${esc(it.desc)}</div>
+        ${it.claimedRecordText ? `<div class="task-claimed-record" data-k="${rowK}-claimed-record">${esc(it.claimedRecordText)}</div>` : ''}
       </div>
       <div class="task-row-action">
-        ${it.rewardText ? `<span class="task-reward">${esc(it.rewardText)}</span>` : ''}
+        ${it.rewardLabel ? `<span class="task-reward${it.status === 'done' ? ' is-claimed' : ''}" data-k="${rowK}-reward">${esc(it.rewardLabel)}</span>` : it.rewardNoneText ? `<span class="task-reward-none" data-k="${rowK}-reward-none">${esc(it.rewardNoneText)}</span>` : ''}
         ${btnHtml}
       </div>
     </div>`;
@@ -911,14 +914,21 @@ function taskDrawerView(s: GameState): string {
   const activeRowsHtml = activeItems.length
     ? activeItems.map(renderTaskRow).join('')
     : '<div class="task-empty muted" data-k="task-active-empty">当前待办任务均已领取 / 完成。</div>';
+  const doneClaimedSummary = formatClaimedRewardSummary(doneItems);
   const doneFoldHtml = doneItems.length
     ? `<details class="task-done-fold" data-k="task-done-fold"${taskDoneFoldOpen ? ' open' : ''}>
         <summary class="task-done-summary" data-act="toggle-task-done-fold" data-k="task-done-summary" aria-expanded="${taskDoneFoldOpen}">
-          <span>已完成 / 已领取（${doneItems.length} 项）</span>
+          <span class="task-done-summary-left">
+            <span>已完成 / 已领取（${doneItems.length} 项）</span>
+            ${doneClaimedSummary ? `<span class="task-done-claimed-pill" data-k="task-done-claimed-summary">${esc(doneClaimedSummary)}</span>` : ''}
+          </span>
           <span class="task-done-toggle-hint">${taskDoneFoldOpen ? '收起' : '展开'}</span>
         </summary>
         <div class="task-done-list" data-k="task-done-list">${doneItems.map(renderTaskRow).join('')}</div>
       </details>`
+    : '';
+  const feedbackHtml = taskClaimFeedback
+    ? `<div class="task-claim-feedback ${taskClaimFeedback.kind}" data-k="task-claim-feedback" role="status" aria-live="polite">${esc(taskClaimFeedback.text)}</div>`
     : '';
   return `<div class="modal" data-k="task-panel-backdrop">
     <section class="panel card task-panel" data-k="task-panel" role="dialog" aria-label="任务清单">
@@ -926,6 +936,7 @@ function taskDrawerView(s: GameState): string {
         <h3 style="margin:0">任务清单</h3>
         <button data-act="close-tasks" class="btn-subtle" aria-label="关闭任务">关闭</button>
       </div>
+      ${feedbackHtml}
       <div class="task-list-chain" data-k="task-list-chain">${activeRowsHtml}${doneFoldHtml}</div>
     </section>
   </div>`;
@@ -3123,6 +3134,7 @@ function onClick(b: HTMLButtonElement): void {
   }
   const recipe = d.recipe as RecipeId;
   const line = d.line ?? '';
+  if (d.fromTask && isTaskRowActionGuarded(taskRowActionGuardUntil, Date.now())) return;
   if (d.fromTask) taskPanelOpen = false;
   switch (d.act) {
     case 'register':
@@ -3479,6 +3491,8 @@ function onClick(b: HTMLButtonElement): void {
     case 'open-tasks':
       taskPanelOpen = !taskPanelOpen;
       taskDoneFoldOpen = false;
+      taskRowActionGuardUntil = 0;
+      if (!taskPanelOpen) taskClaimFeedback = null;
       if (taskPanelOpen && state) {
         markTaskBoardSeen(state);
         persist();
@@ -3492,17 +3506,36 @@ function onClick(b: HTMLButtonElement): void {
     case 'close-tasks':
       taskPanelOpen = false;
       taskDoneFoldOpen = false;
+      taskClaimFeedback = null;
+      taskRowActionGuardUntil = 0;
       render();
       return;
     case 'claim-first-ammo':
-      return run((s) => {
-        const res = act.claimFirstAmmoTask(s);
-        if (res.ok) {
-          wsNotice = `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`;
-          markTipSeen(s, 'step1_first_batch');
-        }
-        return res;
-      }, `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`);
+      if (!state) return;
+      {
+        let claimErr: string | null = null;
+        run((s) => {
+          const res = act.claimFirstAmmoTask(s);
+          if (res.ok) {
+            wsNotice = `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`;
+            taskClaimFeedback = {
+              kind: 'ok',
+              text: `已领取：金币 +${ECONOMY.firstAmmoTaskReward}`,
+            };
+            taskRowActionGuardUntil = Date.now() + TASK_ACTION_GUARD_MS;
+            markTipSeen(s, 'step1_first_batch');
+          } else {
+            claimErr = res.reason;
+            taskClaimFeedback = {
+              kind: 'err',
+              text: `${res.reason}（未发放奖励）`,
+            };
+          }
+          return res;
+        }, `已领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金`);
+        if (claimErr) render();
+      }
+      return;
     case 'guide-skip':
       if (state) {
         if (cue?.slot) { wsTool = null; wsBuildMode = false; }
