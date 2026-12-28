@@ -139,7 +139,6 @@ let buyPopText = '';
 let buyBumpKey = '';
 let buyPopTimer = 0;
 let selectedWhSlot = 'materials';
-let whPositiveOnly = false;
 let wsTool: WorkshopTileType | null = null;
 let wsMoving: string | null = null;
 let wsSelected: string | null = null;
@@ -1697,16 +1696,15 @@ function warehouseView(s: GameState): string {
   const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint;
   const yardOwned = yard?.owner === 'player';
 
-  const vm = resolveWarehouseView(s, selectedWhSlot, whPositiveOnly);
-  const { allItems, visibleItems, positiveCount, activeItem, isEmptyFiltered } = vm;
+  const vm = resolveWarehouseView(s, selectedWhSlot);
+  const { visibleItems, positiveCount, activeItem, isEmptyFiltered } = vm;
   if (activeItem && selectedWhSlot !== activeItem.id) {
     selectedWhSlot = activeItem.id;
   }
 
   const gridHtml = isEmptyFiltered
     ? `<div class="wh-empty" data-k="warehouse-empty">
-        <div class="muted">当前筛选下暂无正库存物资（已持有 ${positiveCount} / ${allItems.length} 项）。</div>
-        <button class="btn-subtle" data-act="wh-filter" data-mode="all">查看全部物资</button>
+        <div class="muted">当前暂无持有物资，获取原料或成品后将自动显示。</div>
       </div>`
     : `<div class="wh-grid" data-k="warehouse-grid">${visibleItems
         .map(
@@ -1730,17 +1728,15 @@ function warehouseView(s: GameState): string {
         <div class="muted">${esc(activeItem.desc)}</div>
       </div>`
     : `<div class="wh-detail empty" data-k="warehouse-detail">
-        <div class="muted">暂无可展示物资详情；新入库或切回「全部」后将自动恢复展示。</div>
+        <div class="muted">暂无可展示物资详情；新入库后将自动恢复展示。</div>
       </div>`;
 
   return `<div class="scene-shell" data-scene="warehouse" style="background-image:url('${SCENE_BGS.warehouse}')">
     <section class="panel card">
       <div class="wh-head">
         <h3>方舟仓库 · 钢铁货架物资格</h3>
-        <div class="wh-filter-bar" data-k="warehouse-filter-bar" role="group" aria-label="物资仓库存筛选">
-          <button class="wh-filter-btn${!whPositiveOnly ? ' on' : ''}" data-act="wh-filter" data-mode="all" aria-pressed="${!whPositiveOnly}">全部</button>
-          <button class="wh-filter-btn${whPositiveOnly ? ' on' : ''}" data-act="wh-filter" data-mode="positive" aria-pressed="${whPositiveOnly}">仅正库存</button>
-          <span class="wh-filter-count" data-k="warehouse-filter-count">正库存 ${positiveCount} / ${allItems.length} 项</span>
+        <div class="wh-filter-bar" data-k="warehouse-filter-bar" aria-label="物资仓持有统计">
+          <span class="wh-filter-count" data-k="warehouse-filter-count">已持有 ${positiveCount} 项</span>
         </div>
       </div>
       ${gridHtml}
@@ -3292,14 +3288,6 @@ function onClick(b: HTMLButtonElement): void {
       selectedWhSlot = d.slot ?? 'materials';
       render();
       return;
-    case 'wh-filter':
-      whPositiveOnly = d.mode === 'positive';
-      if (state) {
-        const nextVm = resolveWarehouseView(state, selectedWhSlot, whPositiveOnly);
-        if (nextVm.activeItem) selectedWhSlot = nextVm.activeItem.id;
-      }
-      render();
-      return;
     case 'quick-buy-pistol':
       return run((s) => {
         const r = act.buyPistol(s);
@@ -3490,6 +3478,7 @@ function onClick(b: HTMLButtonElement): void {
       return;
     case 'open-tasks':
       taskPanelOpen = !taskPanelOpen;
+      taskDoneFoldOpen = false;
       if (taskPanelOpen && state) {
         markTaskBoardSeen(state);
         persist();
@@ -3502,6 +3491,7 @@ function onClick(b: HTMLButtonElement): void {
       return;
     case 'close-tasks':
       taskPanelOpen = false;
+      taskDoneFoldOpen = false;
       render();
       return;
     case 'claim-first-ammo':

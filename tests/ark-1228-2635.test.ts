@@ -20,64 +20,77 @@ function zeroAllWarehouseStock(s: ReturnType<typeof newGame>) {
   s.gunParts = 0;
 }
 
-test('#102 warehouse: default shows all 10 items with distinct semantic icon slots', () => {
+test('#102 warehouse: catalog keeps 10 semantic icon slots; default view lists only positive-stock items', () => {
   const s = newGame(10_000);
-  const vm = resolveWarehouseView(s, 'materials', false);
-  assert.equal(vm.allItems.length, 10);
-  assert.equal(vm.visibleItems.length, 10);
-  assert.equal(vm.isEmptyFiltered, false);
-  assert.equal(vm.activeItem?.id, 'materials');
-
   const byId = new Map(buildWarehouseItems(s).map((it) => [it.id, it]));
+  assert.equal(byId.size, 10);
   assert.equal(byId.get('blueprint')?.slot, 'blueprint');
   assert.equal(byId.get('device-parts')?.slot, 'device_part');
   assert.equal(byId.get('gun-parts')?.slot, 'gun_part');
   assert.equal(byId.get('materials')?.slot, 'materials');
   assert.equal(byId.get('pistol1')?.slot, 'pistol_ammo');
   assert.equal(byId.get('rifle1')?.slot, 'rifle_ammo');
+
+  const vm = resolveWarehouseView(s, 'materials');
+  assert.equal(vm.allItems.length, 10);
+  assert.equal(vm.positiveOnly, true);
+  assert.ok(vm.visibleItems.length > 0 && vm.visibleItems.every((it) => it.qty > 0));
+  assert.equal(vm.visibleItems.length, vm.positiveCount);
+  assert.equal(vm.isEmptyFiltered, false);
+  assert.equal(vm.activeItem?.id, 'materials');
+
+  // 即使传入历史参数 false，也始终仅列正库存持有物
+  const forcedPositive = resolveWarehouseView(s, 'materials', false);
+  assert.equal(forcedPositive.positiveOnly, true);
+  assert.deepEqual(
+    forcedPositive.visibleItems.map((i) => i.id),
+    vm.visibleItems.map((i) => i.id),
+  );
 });
 
-test('#102 warehouse: positive filter, selected fallback on depletion, empty state & recovery', () => {
+test('#102 warehouse: depletion fallback, empty state, restock recovery & save reload', () => {
   const s = newGame(10_000);
   zeroAllWarehouseStock(s);
   s.materials = 6;
   s.gunParts = 2;
 
-  // 正库存筛选仅显示 materials 和 gun-parts
-  const filtered = resolveWarehouseView(s, 'gun-parts', true);
-  assert.equal(filtered.positiveCount, 2);
-  assert.deepEqual(filtered.visibleItems.map((i) => i.id), ['materials', 'gun-parts']);
-  assert.equal(filtered.activeItem?.id, 'gun-parts');
-  assert.equal(filtered.isEmptyFiltered, false);
+  // 仅显示正库存持有物 materials 和 gun-parts
+  const owned = resolveWarehouseView(s, 'gun-parts');
+  assert.equal(owned.positiveCount, 2);
+  assert.deepEqual(owned.visibleItems.map((i) => i.id), ['materials', 'gun-parts']);
+  assert.equal(owned.activeItem?.id, 'gun-parts');
+  assert.equal(owned.isEmptyFiltered, false);
 
-  // 选中项归零 -> 安全回落到剩余正库存项 materials
+  // 选中项归零 -> 从列表移除并安全回落到剩余持有物 materials
   s.gunParts = 0;
-  const afterDeplete = resolveWarehouseView(s, 'gun-parts', true);
+  const afterDeplete = resolveWarehouseView(s, 'gun-parts');
   assert.equal(afterDeplete.positiveCount, 1);
   assert.deepEqual(afterDeplete.visibleItems.map((i) => i.id), ['materials']);
   assert.equal(afterDeplete.activeItem?.id, 'materials');
 
-  // 全部归零 -> 进入空仓筛选态，无崩溃且 activeItem=null
+  // 全部归零 -> 进入空仓态，无崩溃且 activeItem=null
   s.materials = 0;
-  const emptyFiltered = resolveWarehouseView(s, 'materials', true);
-  assert.equal(emptyFiltered.positiveCount, 0);
-  assert.equal(emptyFiltered.visibleItems.length, 0);
-  assert.equal(emptyFiltered.activeItem, null);
-  assert.equal(emptyFiltered.isEmptyFiltered, true);
+  const emptyView = resolveWarehouseView(s, 'materials');
+  assert.equal(emptyView.positiveCount, 0);
+  assert.equal(emptyView.visibleItems.length, 0);
+  assert.equal(emptyView.activeItem, null);
+  assert.equal(emptyView.isEmptyFiltered, true);
 
-  // 切回全部 -> 恢复 10 项展示与选中
-  const restoredAll = resolveWarehouseView(s, 'materials', false);
-  assert.equal(restoredAll.visibleItems.length, 10);
-  assert.equal(restoredAll.activeItem?.id, 'materials');
-  assert.equal(restoredAll.isEmptyFiltered, false);
-
-  // 新增正库存 -> 在正库存筛选下即时同步恢复
+  // 再次入库 -> 即时重新出现并自动可选中
   s.ammo.pistol1 = 12;
-  const recovered = resolveWarehouseView(s, 'materials', true);
+  const recovered = resolveWarehouseView(s, 'materials');
   assert.equal(recovered.positiveCount, 1);
   assert.deepEqual(recovered.visibleItems.map((i) => i.id), ['pistol1']);
   assert.equal(recovered.activeItem?.id, 'pistol1');
   assert.equal(recovered.isEmptyFiltered, false);
+
+  // 存档读档后仍仅列出存档内实际持有物
+  s.materials = 4;
+  const reloaded = deserialize(serialize(s));
+  const afterReload = resolveWarehouseView(reloaded, 'rifle1');
+  assert.equal(afterReload.positiveCount, 2);
+  assert.deepEqual(afterReload.visibleItems.map((i) => i.id), ['materials', 'pistol1']);
+  assert.equal(afterReload.activeItem?.id, 'materials');
 });
 
 test('#49 tasks: claimable stays visible in activeItems; moves to doneItems only after claim', () => {

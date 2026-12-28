@@ -40,19 +40,19 @@ export function buildWarehouseItems(s: GameState): WarehouseItem[] {
 }
 
 /**
- * 解析两处物资仓共用的筛选视图与安全选中回落逻辑。
- * - positiveOnly 为 true 时仅保留 qty > 0 的物品；
- * - 若当前选中项因筛选或消耗消失，则安全回落至 visibleItems[0]，空仓时返回 null；
- * - 新增正库存或切回全部后，自动恢复展示与选中。
+ * 解析两处物资仓共用的正库存视图与安全选中回落逻辑。
+ * - 默认且始终仅保留 qty > 0 的已持有物品，不再暴露未持有槽位；
+ * - 若当前选中项消耗归零，则安全回落至 visibleItems[0]，空仓时返回 null；
+ * - 新增正库存后自动恢复展示与选中。
  */
 export function resolveWarehouseView(
   s: GameState,
   selectedSlot: string,
-  positiveOnly: boolean,
+  _positiveOnly = true,
 ): WarehouseViewModel {
   const allItems = buildWarehouseItems(s);
-  const positiveCount = allItems.filter((it) => it.qty > 0).length;
-  const visibleItems = positiveOnly ? allItems.filter((it) => it.qty > 0) : allItems;
+  const visibleItems = allItems.filter((it) => it.qty > 0);
+  const positiveCount = visibleItems.length;
   const activeItem =
     visibleItems.length > 0
       ? (visibleItems.find((it) => it.id === selectedSlot) ?? visibleItems[0]!)
@@ -63,7 +63,7 @@ export function resolveWarehouseView(
     visibleItems,
     positiveCount,
     activeItem,
-    positiveOnly,
+    positiveOnly: true,
     isEmptyFiltered: visibleItems.length === 0,
   };
 }
