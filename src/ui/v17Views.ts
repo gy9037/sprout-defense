@@ -14,6 +14,7 @@ import { evaluateOfflineProfitability, forecast } from '../core/preview.ts';
 import { evaluateOfflineLampHint, summarizeRecentCashflow } from '../core/sim.ts';
 import { evaluateDebtRecovery } from '../core/debtGuide.ts';
 import { idleWorkers, productionWorkers, type GameState } from '../core/state.ts';
+import { formatDeckWarehouseStatus, resolveWarehouseView } from '../core/warehouse.ts';
 import {
   DIR_ARROWS,
   DIR_NAMES,
@@ -266,7 +267,7 @@ export function v17DeckView(
   const snap = getWorkshopStaffSnapshot(s);
   const bal = evaluateWorkshopBalance(s, snap);
   const tech = evaluateResearchTree(s, opts.expeditionPresetCounts);
-  const totalAmmo = s.ammo.pistol1 + s.ammo.rifle1;
+  const warehousePositiveCount = resolveWarehouseView(s, '').positiveCount;
 
   const badgeInfo: Record<DeckHotspotId, { status: string; color: string }> = {
     line:
@@ -287,8 +288,8 @@ export function v17DeckView(
           ? { status: '待部署', color: 'var(--v17-b)' }
           : { status: '未建成', color: 'var(--v17-dim)' },
     warehouse: {
-      status: `原料 ${s.materials} · 弹 ${totalAmmo}`,
-      color: 'var(--v17-g)',
+      status: formatDeckWarehouseStatus(s),
+      color: warehousePositiveCount > 0 ? 'var(--v17-g)' : 'var(--v17-dim)',
     },
   };
 

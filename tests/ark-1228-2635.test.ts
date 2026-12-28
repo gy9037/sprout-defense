@@ -5,7 +5,7 @@ import { serialize, deserialize } from '../src/core/save.ts';
 import { ECONOMY } from '../src/core/config.ts';
 import { claimFirstAmmoTask } from '../src/core/actions.ts';
 import { evaluateTaskBoard, markTaskBoardSeen, partitionTaskItems } from '../src/core/tasks.ts';
-import { buildWarehouseItems, resolveWarehouseView } from '../src/core/warehouse.ts';
+import { buildWarehouseItems, formatDeckWarehouseStatus, formatWarehouseSummary, resolveWarehouseView } from '../src/core/warehouse.ts';
 
 function zeroAllWarehouseStock(s: ReturnType<typeof newGame>) {
   s.materials = 0;
@@ -139,4 +139,42 @@ test('#49 tasks: claimable stays visible in activeItems; moves to doneItems only
   const r3 = claimFirstAmmoTask(reloaded);
   assert.equal(r3.ok, false);
   assert.equal(reloaded.money, startGold + ECONOMY.firstAmmoTaskReward);
+});
+
+test('#102 warehouse: top summary & deck status strictly exclude zero-stock items across 4 states', () => {
+  const s = newGame(10_000);
+  zeroAllWarehouseStock(s);
+
+  // 1. 混合（零库存 + 正库存）：仅保留正库存项
+  s.materials = 6;
+  s.ammo.pistol1 = 0;
+  s.ammo.rifle1 = 0;
+  assert.equal(formatWarehouseSummary(s), '原料 6');
+  assert.equal(formatDeckWarehouseStatus(s), '原料 6');
+
+  s.materials = 0;
+  s.ammo.rifle1 = 12;
+  assert.equal(formatWarehouseSummary(s), '步枪弹 12');
+  assert.equal(formatDeckWarehouseStatus(s), '弹 12');
+
+  // 2. 全部归零：不含任何零库存项，明确表达空仓
+  zeroAllWarehouseStock(s);
+  assert.equal(formatWarehouseSummary(s), '暂无持有物资');
+  assert.equal(formatDeckWarehouseStatus(s), '暂无持有物资');
+  assert.equal(/\b0\b/.test(formatWarehouseSummary(s)), false);
+  assert.equal(/\b0\b/.test(formatDeckWarehouseStatus(s)), false);
+
+  // 3. 耗尽归零（含仅余非弹药/非原料持有物回退）
+  s.gunParts = 2;
+  assert.equal(formatWarehouseSummary(s), '已持有 1 项');
+  assert.equal(formatDeckWarehouseStatus(s), '已持有 1 项');
+  s.gunParts = 0;
+  assert.equal(formatWarehouseSummary(s), '暂无持有物资');
+  assert.equal(formatDeckWarehouseStatus(s), '暂无持有物资');
+
+  // 4. 补货恢复：重新出现对应正库存项
+  s.materials = 4;
+  s.ammo.pistol1 = 12;
+  assert.equal(formatWarehouseSummary(s), '原料 4 · 手枪弹 12');
+  assert.equal(formatDeckWarehouseStatus(s), '原料 4 · 弹 12');
 });

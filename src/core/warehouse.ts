@@ -67,3 +67,32 @@ export function resolveWarehouseView(
     isEmptyFiltered: visibleItems.length === 0,
   };
 }
+
+/**
+ * 物资仓顶部摘要：严格排除所有 qty <= 0 的零库存项。
+ * - 优先展示核心物资（原料、手枪弹、步枪弹）中的正库存项；
+ * - 若三项核心物资均为 0 但仍持有其他物品，则显示「已持有 N 项」；
+ * - 全部为零库存时返回「暂无持有物资」。
+ */
+export function formatWarehouseSummary(s: GameState): string {
+  const parts: string[] = [];
+  if (s.materials > 0) parts.push(`原料 ${s.materials}`);
+  if (s.ammo.pistol1 > 0) parts.push(`手枪弹 ${s.ammo.pistol1}`);
+  if (s.ammo.rifle1 > 0) parts.push(`步枪弹 ${s.ammo.rifle1}`);
+  if (parts.length > 0) return parts.join(' · ');
+  const positiveCount = resolveWarehouseView(s, '').positiveCount;
+  return positiveCount > 0 ? `已持有 ${positiveCount} 项` : '暂无持有物资';
+}
+
+/**
+ * 工坊甲板物资仓热区状态：严格排除 qty <= 0 的零库存项。
+ */
+export function formatDeckWarehouseStatus(s: GameState): string {
+  const parts: string[] = [];
+  const totalAmmo = s.ammo.pistol1 + s.ammo.rifle1;
+  if (s.materials > 0) parts.push(`原料 ${s.materials}`);
+  if (totalAmmo > 0) parts.push(`弹 ${totalAmmo}`);
+  if (parts.length > 0) return parts.join(' · ');
+  const positiveCount = resolveWarehouseView(s, '').positiveCount;
+  return positiveCount > 0 ? `已持有 ${positiveCount} 项` : '暂无持有物资';
+}

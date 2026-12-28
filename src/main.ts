@@ -5,7 +5,7 @@ import type { Salvage } from './core/report.ts';
 import { evaluateDebtRecovery } from './core/debtGuide.ts';
 import { lootRevealDelayMs } from './core/lootReveal.ts';
 import { evaluateTaskBoard, markTaskBoardSeen, partitionTaskItems } from './core/tasks.ts';
-import { resolveWarehouseView } from './core/warehouse.ts';
+import { formatWarehouseSummary, resolveWarehouseView } from './core/warehouse.ts';
 import { seaBed } from './ui/seaBed.ts';
 import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
 let cue: ReturnType<typeof guideCue> = null;
@@ -734,7 +734,7 @@ function render(): void {
     } else if (workshopSub === 'workbench') {
       bodyHtml = v17WorkbenchView(s, { pulseCls, simplified: mode === 'play' });
     } else {
-      bodyHtml = `${subCrumb('物资仓', `原料 ${s.materials} · 手枪弹 ${s.ammo.pistol1} · 步枪弹 ${s.ammo.rifle1}`)}${warehouseView(s)}`;
+      bodyHtml = `${subCrumb('物资仓', formatWarehouseSummary(s))}${warehouseView(s)}`;
     }
   } else if (tab === 'research') {
     bodyHtml = v17ResearchView(s, selectedTechIdx, expeditionPresetCounts);
