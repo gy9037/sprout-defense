@@ -4,11 +4,12 @@ import { cargoKeys, cargoView, cargoModal, resultSlip, type Slip } from './ui/fi
 import type { Salvage } from './core/report.ts';
 import { evaluateDebtRecovery } from './core/debtGuide.ts';
 import { lootRevealDelayMs } from './core/lootReveal.ts';
-import { evaluateTaskBoard, markTaskBoardSeen } from './core/tasks.ts';
+import { evaluateTaskBoard, markTaskBoardSeen, partitionTaskItems } from './core/tasks.ts';
+import { resolveWarehouseView } from './core/warehouse.ts';
 import { seaBed } from './ui/seaBed.ts';
 import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
 let cue: ReturnType<typeof guideCue> = null;
-import { renderIcon, type IconSlot } from './assets/icons.ts';
+import { ICON_ASSETS, renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
 import { WorkshopCanvasController } from './ui/workshopCanvas.ts';
 import {
@@ -131,12 +132,14 @@ let toastKind: 'ok' | 'warn' | 'info' = 'info';
 let toastTimer = 0;
 let goalBarCollapsed = false;
 let taskPanelOpen = false;
+let taskDoneFoldOpen = false;
 let wagePopText = '';
 let wagePopTimer = 0;
 let buyPopText = '';
 let buyBumpKey = '';
 let buyPopTimer = 0;
 let selectedWhSlot = 'materials';
+let whPositiveOnly = false;
 let wsTool: WorkshopTileType | null = null;
 let wsMoving: string | null = null;
 let wsSelected: string | null = null;
@@ -870,50 +873,61 @@ function mainlineGuideBar(s: GameState): string {
 
 function taskDrawerView(s: GameState): string {
   const board = evaluateTaskBoard(s);
-  const rowsHtml = board.items
-    .map((it) => {
-      const isFirst = it.id === 'first_ammo';
-      const badgeCls = it.status === 'done' ? 'ok' : it.status === 'claimable' ? 'info' : it.status === 'active' ? 'info' : '';
-      const badgeText =
-        isFirst && it.status === 'done'
-          ? '已领取'
-          : it.status === 'done'
-            ? '已完成'
-            : it.status === 'claimable'
-              ? '可领取'
-              : it.status === 'active'
-                ? '进行中'
-                : '待解锁';
-      const rowK = isFirst ? 'task-first-ammo' : `task-${it.id}`;
-      const statusK = isFirst ? 'task-first-ammo-status' : `task-${it.id}-status`;
-      const btnHtml =
-        isFirst && (it.status === 'done' || it.status === 'claimable' || !it.ctaAct)
-          ? `<button data-act="claim-first-ammo" class="${it.status === 'claimable' ? 'btn-primary' : 'btn-subtle'}" ${it.status === 'claimable' ? '' : 'disabled'}>${it.status === 'done' ? '已领取' : it.status === 'claimable' ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>`
-          : it.ctaAct && it.ctaLabel
-            ? `<button data-act="${it.ctaAct}" data-from-task="1" class="${it.status === 'active' ? 'btn-primary' : 'btn-subtle'}">${esc(it.ctaLabel)}</button>`
-            : '';
-      return `<div class="task-row ${it.status === 'claimable' ? 'claimable' : it.status === 'done' ? 'done' : it.status === 'active' ? 'active' : ''}" data-k="${rowK}">
-        <div class="task-row-info">
-          <div class="row" style="margin:0 0 4px;gap:8px">
-            <b>${esc(it.title)}</b>
-            <span class="badge ${badgeCls}" data-k="${statusK}">${badgeText}</span>
-          </div>
-          <div class="muted" style="font-size:12.5px">${esc(it.desc)}</div>
+  const { activeItems, doneItems } = partitionTaskItems(board.items);
+  const renderTaskRow = (it: (typeof board.items)[number]) => {
+    const isFirst = it.id === 'first_ammo';
+    const badgeCls = it.status === 'done' ? 'ok' : it.status === 'claimable' ? 'info' : it.status === 'active' ? 'info' : '';
+    const badgeText =
+      isFirst && it.status === 'done'
+        ? '已领取'
+        : it.status === 'done'
+          ? '已完成'
+          : it.status === 'claimable'
+            ? '可领取'
+            : it.status === 'active'
+              ? '进行中'
+              : '待解锁';
+    const rowK = isFirst ? 'task-first-ammo' : `task-${it.id}`;
+    const statusK = isFirst ? 'task-first-ammo-status' : `task-${it.id}-status`;
+    const btnHtml =
+      isFirst && (it.status === 'done' || it.status === 'claimable' || !it.ctaAct)
+        ? `<button data-act="claim-first-ammo" class="${it.status === 'claimable' ? 'btn-primary' : 'btn-subtle'}" ${it.status === 'claimable' ? '' : 'disabled'}>${it.status === 'done' ? '已领取' : it.status === 'claimable' ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>`
+        : it.ctaAct && it.ctaLabel
+          ? `<button data-act="${it.ctaAct}" data-from-task="1" class="${it.status === 'active' ? 'btn-primary' : 'btn-subtle'}">${esc(it.ctaLabel)}</button>`
+          : '';
+    return `<div class="task-row ${it.status === 'claimable' ? 'claimable' : it.status === 'done' ? 'done' : it.status === 'active' ? 'active' : ''}" data-k="${rowK}">
+      <div class="task-row-info">
+        <div class="row" style="margin:0 0 4px;gap:8px">
+          <b>${esc(it.title)}</b>
+          <span class="badge ${badgeCls}" data-k="${statusK}">${badgeText}</span>
         </div>
-        <div class="task-row-action">
-          ${it.rewardText ? `<span class="task-reward">${esc(it.rewardText)}</span>` : ''}
-          ${btnHtml}
-        </div>
-      </div>`;
-    })
-    .join('');
+        <div class="muted" style="font-size:12.5px">${esc(it.desc)}</div>
+      </div>
+      <div class="task-row-action">
+        ${it.rewardText ? `<span class="task-reward">${esc(it.rewardText)}</span>` : ''}
+        ${btnHtml}
+      </div>
+    </div>`;
+  };
+  const activeRowsHtml = activeItems.length
+    ? activeItems.map(renderTaskRow).join('')
+    : '<div class="task-empty muted" data-k="task-active-empty">当前待办任务均已领取 / 完成。</div>';
+  const doneFoldHtml = doneItems.length
+    ? `<details class="task-done-fold" data-k="task-done-fold"${taskDoneFoldOpen ? ' open' : ''}>
+        <summary class="task-done-summary" data-act="toggle-task-done-fold" data-k="task-done-summary" aria-expanded="${taskDoneFoldOpen}">
+          <span>已完成 / 已领取（${doneItems.length} 项）</span>
+          <span class="task-done-toggle-hint">${taskDoneFoldOpen ? '收起' : '展开'}</span>
+        </summary>
+        <div class="task-done-list" data-k="task-done-list">${doneItems.map(renderTaskRow).join('')}</div>
+      </details>`
+    : '';
   return `<div class="modal" data-k="task-panel-backdrop">
     <section class="panel card task-panel" data-k="task-panel" role="dialog" aria-label="任务清单">
       <div class="row" style="justify-content:space-between;margin:0 0 10px">
         <h3 style="margin:0">任务清单</h3>
         <button data-act="close-tasks" class="btn-subtle" aria-label="关闭任务">关闭</button>
       </div>
-      <div class="task-list-chain" data-k="task-list-chain">${rowsHtml}</div>
+      <div class="task-list-chain" data-k="task-list-chain">${activeRowsHtml}${doneFoldHtml}</div>
     </section>
   </div>`;
 }
@@ -1683,44 +1697,54 @@ function warehouseView(s: GameState): string {
   const yard = findTile(s.world, MAP_TILE_IDS.salvageYard)?.resourcePoint;
   const yardOwned = yard?.owner === 'player';
 
-  const items: Array<{ id: string; slot: IconSlot; name: string; qty: number; unit: string; desc: string; dataK?: string }> = [
-    { id: 'materials', slot: 'materials', name: '子弹原料', qty: s.materials, unit: '份', desc: '生产手枪弹（2 料/批）与步枪弹（3 料/批）的基础原料；黑市价 2 金/份。' },
-    { id: 'pistol1', slot: 'pistol_ammo', name: '一级手枪弹', qty: s.ammo.pistol1, unit: '发', desc: '适配手枪；1 批 = 12 发，当日独立阶梯收购（8 / 6 / 5 金/批）。' },
-    { id: 'rifle1', slot: 'rifle_ammo', name: '一级步枪弹', qty: s.ammo.rifle1, unit: '发', desc: '适配 AK-47；1 批 = 12 发，当日独立阶梯收购（11 / 9 / 8 金/批）。' },
-    { id: 'pistols', slot: 'pistol', name: '完好手枪', qty: s.pistols, unit: '把', desc: '基础副/主武器，黑市可购（12 金/把）。' },
-    { id: 'rifles', slot: 'ak47', name: '完好 AK-47', qty: s.rifles, unit: '把', desc: '主力步枪，于回收整备台修复教学待修 AK-47 获得。' },
-    { id: 'damaged-ak47', slot: 'damaged_weapon', name: '待修 AK-47', qty: s.damagedTutorialAk47, unit: '把', desc: '近海漂浮残骸固定获得；首修需 2 枪械零件 + 4 金，首修前受防误拆保护。', dataK: 'damaged-ak47' },
-    { id: 'damaged-weapons', slot: 'damaged_weapon', name: '待拆损坏件', qty: s.damagedWeapons, unit: '件', desc: '可在回收整备台拆解为 2 个枪械零件。', dataK: 'damaged-weapons' },
-    { id: 'blueprint', slot: 'workbench', name: '整备台图纸', qty: s.workbenchBlueprint, unit: '张', desc: '用于研究回收整备台（图纸×1 + 4 金）。', dataK: 'blueprint' },
-    { id: 'device-parts', slot: 'workbench', name: '设备零件', qty: s.deviceParts, unit: '个', desc: '用于部署回收整备台（需 3 个，不可替代枪械零件）。', dataK: 'device-parts' },
-    { id: 'gun-parts', slot: 'ak47', name: '枪械零件', qty: s.gunParts, unit: '个', desc: '拆解损坏武器获得，用于维修 AK-47 或在黑市出售（2 金/个）。', dataK: 'gun-parts' },
-  ];
+  const vm = resolveWarehouseView(s, selectedWhSlot, whPositiveOnly);
+  const { allItems, visibleItems, positiveCount, activeItem, isEmptyFiltered } = vm;
+  if (activeItem && selectedWhSlot !== activeItem.id) {
+    selectedWhSlot = activeItem.id;
+  }
 
-  const activeItem = items.find((i) => i.id === selectedWhSlot) ?? items[0]!;
-  const gridHtml = items
-    .map(
-      (it) => `<button class="wh-slot ${it.id === activeItem.id ? 'selected' : ''} ${it.qty <= 0 ? 'empty' : ''}" data-act="wh-select" data-slot="${it.id}" title="${esc(it.name)}：${it.qty} ${it.unit}">
-        ${renderIcon(it.slot, it.name, 30)}
+  const gridHtml = isEmptyFiltered
+    ? `<div class="wh-empty" data-k="warehouse-empty">
+        <div class="muted">当前筛选下暂无正库存物资（已持有 ${positiveCount} / ${allItems.length} 项）。</div>
+        <button class="btn-subtle" data-act="wh-filter" data-mode="all">查看全部物资</button>
+      </div>`
+    : `<div class="wh-grid" data-k="warehouse-grid">${visibleItems
+        .map(
+          (it) => `<button class="wh-slot ${activeItem && it.id === activeItem.id ? 'selected' : ''} ${it.qty <= 0 ? 'empty' : ''}" data-act="wh-select" data-slot="${it.id}" title="${esc(it.name)}：${it.qty} ${it.unit}">
+        <span class="wh-slot-icon" data-icon-slot-wrap="${it.id}" data-icon-state="${ICON_ASSETS[it.slot] ? 'asset' : 'placeholder'}">${renderIcon(it.slot, it.name, 30)}</span>
         <span class="wh-slot-meta">
           <span class="wh-slot-name">${esc(it.name)}</span>
           <span class="wh-slot-qty" ${it.dataK ? `data-k="${it.dataK}"` : ''}>${it.qty}</span>
         </span>
       </button>`,
-    )
-    .join('');
+        )
+        .join('')}</div>`;
+
+  const detailHtml = activeItem
+    ? `<div class="wh-detail" data-k="warehouse-detail">
+        <div class="row" style="margin:0 0 4px">
+          <span class="wh-detail-icon" data-icon-slot-wrap="${activeItem.id}-detail" data-icon-state="${ICON_ASSETS[activeItem.slot] ? 'asset' : 'placeholder'}">${renderIcon(activeItem.slot, activeItem.name, 22)}</span>
+          <b>${esc(activeItem.name)}</b>
+          <span class="badge ${activeItem.qty > 0 ? 'ok' : ''}">库存 ${activeItem.qty} ${activeItem.unit}</span>
+        </div>
+        <div class="muted">${esc(activeItem.desc)}</div>
+      </div>`
+    : `<div class="wh-detail empty" data-k="warehouse-detail">
+        <div class="muted">暂无可展示物资详情；新入库或切回「全部」后将自动恢复展示。</div>
+      </div>`;
 
   return `<div class="scene-shell" data-scene="warehouse" style="background-image:url('${SCENE_BGS.warehouse}')">
     <section class="panel card">
-      <h3>方舟仓库 · 钢铁货架物资格</h3>
-      <div class="wh-grid" data-k="warehouse-grid">${gridHtml}</div>
-      <div class="wh-detail" data-k="warehouse-detail">
-        <div class="row" style="margin:0 0 4px">
-          ${renderIcon(activeItem.slot, activeItem.name, 22)}
-          <b>${esc(activeItem.name)}</b>
-          <span class="badge ok">库存 ${activeItem.qty} ${activeItem.unit}</span>
+      <div class="wh-head">
+        <h3>方舟仓库 · 钢铁货架物资格</h3>
+        <div class="wh-filter-bar" data-k="warehouse-filter-bar" role="group" aria-label="物资仓库存筛选">
+          <button class="wh-filter-btn${!whPositiveOnly ? ' on' : ''}" data-act="wh-filter" data-mode="all" aria-pressed="${!whPositiveOnly}">全部</button>
+          <button class="wh-filter-btn${whPositiveOnly ? ' on' : ''}" data-act="wh-filter" data-mode="positive" aria-pressed="${whPositiveOnly}">仅正库存</button>
+          <span class="wh-filter-count" data-k="warehouse-filter-count">正库存 ${positiveCount} / ${allItems.length} 项</span>
         </div>
-        <div class="muted">${esc(activeItem.desc)}</div>
       </div>
+      ${gridHtml}
+      ${detailHtml}
       <div class="row" style="margin-top:8px">
         ${
           yardOwned
@@ -2585,6 +2609,13 @@ app.addEventListener('click', (e) => {
     render();
     return;
   }
+  const taskFoldSummary = target.closest('[data-act="toggle-task-done-fold"]');
+  if (taskFoldSummary) {
+    e.preventDefault();
+    taskDoneFoldOpen = !taskDoneFoldOpen;
+    render();
+    return;
+  }
   const b = target.closest('button');
   if (b && !b.disabled) onClick(b);
 });
@@ -3259,6 +3290,14 @@ function onClick(b: HTMLButtonElement): void {
       return run((s) => act.dismissIdleWorker(s, 1), '已免费遣散 1 名闲置雇佣工');
     case 'wh-select':
       selectedWhSlot = d.slot ?? 'materials';
+      render();
+      return;
+    case 'wh-filter':
+      whPositiveOnly = d.mode === 'positive';
+      if (state) {
+        const nextVm = resolveWarehouseView(state, selectedWhSlot, whPositiveOnly);
+        if (nextVm.activeItem) selectedWhSlot = nextVm.activeItem.id;
+      }
       render();
       return;
     case 'quick-buy-pistol':
