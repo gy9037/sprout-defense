@@ -99,7 +99,7 @@ try {
   // ---------- 1. 5 栏导航 + A2 工坊甲板（4 热区/标签开关持久化）+ 研发室三分支 + 全宽生产间交互 ----------
   await check('RC9-01-五栏甲板研发与全宽生产间交互', async () => {
     await click('[data-act=register]');
-    assert.match(await text(), /V0\.1\.1/);
+    assert.match(await text(), /V0\.1\.2/);
 
     // 1) 顶栏严格为 5 栏（工坊 / 研发 / 黑市 / 备战 / 区域图）
     const navTabs = await page.$$eval('[data-k=main-nav] button', (els) => els.map((e) => e.textContent.trim()));
@@ -212,7 +212,8 @@ try {
 
     // 4) 从甲板点击「物资仓」验证仓库网格与面包屑返回
     await click('[data-deck-hot=warehouse]');
-    assert.ok((await page.$$eval('.wh-slot', (els) => els.length)) >= 10);
+    const whQtys = await page.$$eval('.wh-slot .wh-slot-qty', (els) => els.map((e) => Number(e.textContent?.trim() || '0')));
+    assert.ok(whQtys.length > 0 && whQtys.every((q) => q > 0), `物资仓应仅显示正库存持有物，实得: ${JSON.stringify(whQtys)}`);
     await click('[data-act=go-deck]');
 
     // 5) 从甲板点击「生产间」进入全宽生产间（无右侧常驻 .ws-console）

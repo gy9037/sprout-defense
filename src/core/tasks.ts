@@ -176,3 +176,20 @@ export function markTaskBoardSeen(s: GameState): void {
     }
   }
 }
+
+/** 将任务按「待领/进行中/待解锁（始终可见）」与「已完成/已领取（置底灰显默认折叠）」分组。 */
+export function partitionTaskItems(items: TaskItem[]): {
+  activeItems: TaskItem[];
+  doneItems: TaskItem[];
+} {
+  const activeItems: TaskItem[] = [];
+  const doneItems: TaskItem[] = [];
+  for (const it of items) {
+    if (it.status === 'done') {
+      doneItems.push(it);
+    } else {
+      activeItems.push(it);
+    }
+  }
+  return { activeItems, doneItems };
+}
