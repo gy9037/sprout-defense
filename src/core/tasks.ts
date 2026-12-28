@@ -107,7 +107,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '完成首笔售弹',
       desc: '在黑市手动出售整批弹药，或开启加工台自动卖弹并完成首笔交易。',
       status: statusOf('first_sale'),
-      rewardNoneText: '无额外任务奖励',
+      rewardNoneText: soldAnyRecorded ? '无额外任务奖励（交易时收入已到账）' : '无额外任务奖励',
       ctaLabel: soldAnyRecorded ? undefined : '去黑市卖弹',
       ctaAct: soldAnyRecorded ? undefined : 'go-market',
     },
@@ -116,7 +116,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '带回整备台图纸',
       desc: '先在整备台查看所需图纸与金币缺口，再前往区域图「近海漂浮残骸」搜寻带回。',
       status: statusOf('wreck_blueprint'),
-      rewardNoneText: '无额外任务奖励',
+      rewardNoneText: hasBlueprintOrBeyond ? '无额外任务奖励（打捞所得返航结算时已入库）' : '无额外任务奖励',
       ctaLabel: hasBlueprintOrBeyond ? undefined : s.expedition ? '查看航程' : '去整备台看缺口',
       ctaAct: hasBlueprintOrBeyond ? undefined : s.expedition ? 'go-voyage' : 'go-workbench',
     },
@@ -211,4 +211,11 @@ export function formatClaimedRewardSummary(items: TaskItem[]): string {
     .map((it) => it.claimedRecordText)
     .filter((v): v is string => Boolean(v))
     .join(' · ');
+}
+
+export const TASK_ACTION_GUARD_MS = 550;
+
+/** 领奖后短防误触窗口：避免原位连点误触发因条目折叠上移的同行跳转按钮。 */
+export function isTaskRowActionGuarded(guardUntilMs: number, nowMs: number): boolean {
+  return guardUntilMs > 0 && nowMs < guardUntilMs;
 }

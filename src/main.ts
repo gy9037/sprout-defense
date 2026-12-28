@@ -4,7 +4,7 @@ import { cargoKeys, cargoView, cargoModal, resultSlip, type Slip } from './ui/fi
 import type { Salvage } from './core/report.ts';
 import { evaluateDebtRecovery } from './core/debtGuide.ts';
 import { lootRevealDelayMs } from './core/lootReveal.ts';
-import { evaluateTaskBoard, formatClaimedRewardSummary, markTaskBoardSeen, partitionTaskItems } from './core/tasks.ts';
+import { evaluateTaskBoard, formatClaimedRewardSummary, isTaskRowActionGuarded, markTaskBoardSeen, partitionTaskItems, TASK_ACTION_GUARD_MS } from './core/tasks.ts';
 import { formatWarehouseSummary, resolveWarehouseView } from './core/warehouse.ts';
 import { seaBed } from './ui/seaBed.ts';
 import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
@@ -134,6 +134,7 @@ let goalBarCollapsed = false;
 let taskPanelOpen = false;
 let taskDoneFoldOpen = false;
 let taskClaimFeedback: { kind: 'ok' | 'err'; text: string } | null = null;
+let taskRowActionGuardUntil = 0;
 let wagePopText = '';
 let wagePopTimer = 0;
 let buyPopText = '';
@@ -3133,6 +3134,7 @@ function onClick(b: HTMLButtonElement): void {
   }
   const recipe = d.recipe as RecipeId;
   const line = d.line ?? '';
+  if (d.fromTask && isTaskRowActionGuarded(taskRowActionGuardUntil, Date.now())) return;
   if (d.fromTask) taskPanelOpen = false;
   switch (d.act) {
     case 'register':
@@ -3489,6 +3491,7 @@ function onClick(b: HTMLButtonElement): void {
     case 'open-tasks':
       taskPanelOpen = !taskPanelOpen;
       taskDoneFoldOpen = false;
+      taskRowActionGuardUntil = 0;
       if (!taskPanelOpen) taskClaimFeedback = null;
       if (taskPanelOpen && state) {
         markTaskBoardSeen(state);
@@ -3504,6 +3507,7 @@ function onClick(b: HTMLButtonElement): void {
       taskPanelOpen = false;
       taskDoneFoldOpen = false;
       taskClaimFeedback = null;
+      taskRowActionGuardUntil = 0;
       render();
       return;
     case 'claim-first-ammo':
@@ -3518,6 +3522,7 @@ function onClick(b: HTMLButtonElement): void {
               kind: 'ok',
               text: `已领取：金币 +${ECONOMY.firstAmmoTaskReward}`,
             };
+            taskRowActionGuardUntil = Date.now() + TASK_ACTION_GUARD_MS;
             markTipSeen(s, 'step1_first_batch');
           } else {
             claimErr = res.reason;
