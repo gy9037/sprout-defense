@@ -4729,3 +4729,136 @@ body > h1 {
 .ws-split-fix {
   color: #e6eff2;
 }
+
+/* #102 两处物资仓：正库存筛选、空态恢复与固定尺寸图标槽位 */
+.wh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.wh-head h3 {
+  margin: 0;
+}
+.wh-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wh-filter-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid #4f5f5c;
+  background: rgba(23, 33, 35, 0.85);
+  color: #c8cec2;
+  cursor: pointer;
+}
+.wh-filter-btn.on {
+  border-color: var(--accent);
+  color: #f6e1ae;
+  background: rgba(217, 164, 65, 0.16);
+}
+.wh-filter-count {
+  font-size: 11.5px;
+  color: #9fb0a8;
+  margin-left: 2px;
+  white-space: nowrap;
+}
+.wh-slot-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: rgba(12, 16, 17, 0.45);
+  border: 1px solid rgba(110, 128, 124, 0.28);
+}
+.wh-slot-icon svg,
+.wh-slot-icon img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  display: block;
+}
+.wh-detail-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: rgba(12, 16, 17, 0.55);
+  border: 1px solid rgba(110, 128, 124, 0.28);
+}
+.wh-detail-icon svg,
+.wh-detail-icon img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  display: block;
+}
+.wh-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 12px;
+  margin: 10px 0 12px;
+  border: 1px dashed #4f5f5c;
+  border-radius: 8px;
+  background: rgba(15, 21, 22, 0.72);
+}
+
+/* #49 任务清单：领完/已完成置底灰显、默认折叠 */
+.task-empty {
+  padding: 12px;
+  text-align: center;
+  border: 1px dashed #3a4c57;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.task-done-fold {
+  margin-top: 6px;
+  border: 1px solid #303f48;
+  border-radius: 8px;
+  background: rgba(13, 20, 25, 0.65);
+}
+.task-done-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #8fa0a9;
+  user-select: none;
+}
+.task-done-summary::-webkit-details-marker {
+  display: none;
+}
+.task-done-toggle-hint {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: #778992;
+}
+.task-done-list {
+  display: grid;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+.task-done-list .task-row.done {
+  opacity: 0.58;
+  filter: grayscale(0.55);
+  background: rgba(14, 20, 24, 0.72);
+  border-color: #2f3b43;
+}

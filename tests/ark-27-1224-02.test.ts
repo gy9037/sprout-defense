@@ -176,13 +176,14 @@ test('ARK-27-1224-02 ④ 返航搜箱按稀有度延迟、放大镜扫视揭示�
   assert.match(iconsSrc, /materials:\s*\n?\s*'<rect x="3" y="9"/);
   const mainSrc = readFileSync('src/main.ts', 'utf8');
   const v17Src = readFileSync('src/ui/v17Views.ts', 'utf8');
-  assert.match(mainSrc, /id: 'materials', slot: 'materials'/);
+  const warehouseSrc = readFileSync('src/core/warehouse.ts', 'utf8');
+  assert.match(warehouseSrc, /id: 'materials', slot: 'materials'/);
   assert.match(mainSrc, /renderIcon\('materials', '子弹原料'/);
   assert.match(v17Src, /renderIcon\('materials', '子弹原料'/);
 
   // 4) package.json 版本与构建水印同源为 V0.1.1 / 0.1.1
   const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
-  assert.equal(pkg.version, '0.1.1');
+  assert.equal(pkg.version, '0.1.2');
   const viteSrc = readFileSync('vite.config.ts', 'utf8');
   assert.match(viteSrc, /return `V\$\{version\}/);
   assert.doesNotMatch(viteSrc, /-rc9|-rc8/);
