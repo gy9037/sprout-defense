@@ -950,6 +950,8 @@ export interface ActiveCargoParcel {
   targetProgress?: number;
   /** 实际路径总像素长度 */
   pathLengthPx?: number;
+  /** 0..1 在途被领用接续时的起始进度，保证后续推进单调不回弹 */
+  startProgress?: number;
 }
 
 /**
@@ -1066,6 +1068,7 @@ export class WorkshopCargoTracker {
             toId: ev.toId,
             path: effPath,
             progress: startProg,
+            startProgress: startProg,
             elapsedMs: spawnMs > 0 ? 0 : RAW_CRATE_SPAWN_MS,
             durationMs: RAW_CRATE_SPAWN_MS + travelMs + RAW_CRATE_RECEIVE_MS,
             createdClockMs: eventClockMs,
@@ -1380,7 +1383,10 @@ export class WorkshopCargoTracker {
         const livePath = findConnectedPathFromSource(ws, eff.toId, eff.fromId);
         if (!livePath) continue;
         const totalLen = Math.max(1, buildCellPathSegments(livePath, ws).totalLength);
-        const travelMs = Math.max(220, (totalLen / beltSpeedPxPerSec) * 1000);
+        const baseProg = Math.max(0, Math.min(1, eff.startProgress ?? 0));
+        const fullTravelMs = Math.max(220, (totalLen / beltSpeedPxPerSec) * 1000);
+        const travelMs =
+          baseProg > 0.001 ? Math.max(120, fullTravelMs * Math.max(0.15, 1 - baseProg)) : fullTravelMs;
         const totalDur = RAW_CRATE_SPAWN_MS + travelMs + RAW_CRATE_RECEIVE_MS;
         const elapsed = (eff.elapsedMs ?? 0) + stepMs;
         if (elapsed >= totalDur) continue;
@@ -1390,11 +1396,12 @@ export class WorkshopCargoTracker {
         if (elapsed < RAW_CRATE_SPAWN_MS) {
           phase = 'spawn';
           phaseProgress = Math.max(0, Math.min(1, elapsed / RAW_CRATE_SPAWN_MS));
-          progress = 0;
+          progress = baseProg;
         } else if (elapsed < RAW_CRATE_SPAWN_MS + travelMs) {
           phase = 'travel';
           phaseProgress = 1;
-          progress = Math.max(0, Math.min(1, (elapsed - RAW_CRATE_SPAWN_MS) / travelMs));
+          const frac = Math.max(0, Math.min(1, (elapsed - RAW_CRATE_SPAWN_MS) / travelMs));
+          progress = Math.max(baseProg, Math.min(1, baseProg + (1 - baseProg) * frac));
         } else {
           phase = 'receive';
           phaseProgress = Math.max(0, Math.min(1, (elapsed - RAW_CRATE_SPAWN_MS - travelMs) / RAW_CRATE_RECEIVE_MS));

@@ -18,7 +18,7 @@ import {
 } from '../src/core/workshopGrid.ts';
 import { WorkshopCargoTracker } from '../src/core/workshopVisual.ts';
 
-const LEDGER_OUT_PATH = '/tmp/ark109-110-ledger.json';
+const LEDGER_OUT_PATH = '/tmp/ark111-sde/evidence/ark109-110-ledger.json';
 
 function baseTime(): number {
   return new Date(2026, 11, 29, 10, 0, 0, 0).getTime();
@@ -296,10 +296,14 @@ test('ARK109-110 ①-3 & ②: 五场景实账对照 + 首批空带与 4 金自�
   const r4_57 = syncToReal(s4, s4.lastRealMs + 57_000);
   assert.equal(r4_57.wagesDue, 0, '57 秒未到发薪时刻不应扣薪');
   assert.equal(r4_57.income - (r4_57.autoSpentMoney + r4_57.wagesPaid), r4_57.endMoney - r4_57.startMoney);
+  const snapAt57s = snapshotLedger(s4, r4_57);
+  assert.equal(snapAt57s.clockMs, 57_000, '57 秒快照必须在跨发薪日前真实冻结采集');
   const r4_60 = syncToReal(s4, s4.lastRealMs + 10_000);
   assert.ok(r4_60.wagesDue > 0, '跨 60 秒应触发发薪');
   assert.equal(r4_60.income - (r4_60.autoSpentMoney + r4_60.wagesPaid), r4_60.endMoney - r4_60.startMoney);
-  ledger.payroll57AndCross60 = { at57s: snapshotLedger(s4, r4_57), afterCross60s: snapshotLedger(s4, r4_60) };
+  const snapAfterCross60s = snapshotLedger(s4, r4_60);
+  assert.equal(snapAfterCross60s.clockMs, 67_000, '跨 60 秒快照应为推进后实值');
+  ledger.payroll57AndCross60 = { at57s: snapAt57s, afterCross60s: snapAfterCross60s };
 
   // 5) ② 首批从空带开始（全程出发/移动/到站，不从末段起播、不漏播）
   const sFirst = newGame(baseTime());
@@ -368,4 +372,59 @@ test('ARK109-110 ①-3 & ②: 五场景实账对照 + 首批空带与 4 金自�
 
   fs.writeFileSync(LEDGER_OUT_PATH, JSON.stringify(ledger, null, 2), 'utf8');
   assert.ok(fs.existsSync(LEDGER_OUT_PATH));
+});
+
+test('ARK111-QA ③: 在途料箱被领用后 progress 单调前进至 1，严禁回弹到起点', () => {
+  const s = newGame(baseTime());
+  s.workshop.active = true;
+  s.flags.guideSkipped = true;
+  s.flags.firstAmmoTaskPaid = true;
+  s.materials = 10;
+  s.money = 0;
+  s.workshop.rawQueues = {};
+
+  const tracker = new WorkshopCargoTracker();
+  tracker.reset(s);
+  const pk = rawQueuePathKey('0,3', '0,1');
+  s.workshop.rawQueues = { [pk]: [{ seq: 99, enqueuedAtMs: s.clockMs, qty: 1, progress: 0.45 }] };
+  tracker.onFlowEvent(
+    s.workshop,
+    { kind: 'raw-enqueue', fromId: '0,3', toId: '0,1', recipe: 'pistol1', pathKey: pk, seq: 99, qty: 1, clockMs: s.clockMs, atClockMs: s.clockMs },
+    s.clockMs,
+  );
+  // Sync so the parcel mirrors rawQueues progress (0.45) in mid-transit
+  let midProg = 0;
+  for (let i = 0; i < 10; i++) {
+    s.clockMs += 50;
+    tracker.sync(s, 50, s.clockMs);
+    const q = tracker.getParcels().find((p) => p.seq === 99);
+    if (q && q.progress > 0.35 && q.progress < 0.8) {
+      midProg = q.progress;
+      break;
+    }
+  }
+  delete s.workshop.rawQueues[pk];
+  assert.ok(midProg > 0.35 && midProg < 0.8, `expected mid-transit progress, got ${midProg}`);
+
+  // Claim mid-transit
+  tracker.onFlowEvent(
+    s.workshop,
+    { kind: 'raw-claim', fromId: '0,3', toId: '0,1', recipe: 'pistol1', pathKey: pk, seq: 99, seqs: [99], qty: 1, clockMs: s.clockMs, atClockMs: s.clockMs },
+    s.clockMs,
+  );
+
+  // Advance frame-by-frame and verify progress is strictly non-decreasing from midProg to 1
+  const progSeries: number[] = [];
+  for (let i = 0; i < 40; i++) {
+    s.clockMs += 50;
+    tracker.sync(s, 50, s.clockMs);
+    const eff = tracker.getCargoEffects().find((e) => e.seq === 99);
+    if (eff) progSeries.push(eff.progress);
+  }
+  assert.ok(progSeries.length >= 2, 'must emit multiple animation frames after mid-transit claim');
+  assert.ok(progSeries[0]! >= midProg - 1e-6, `next frame snapped back: ${progSeries[0]} < ${midProg}`);
+  for (let i = 1; i < progSeries.length; i++) {
+    assert.ok(progSeries[i]! >= progSeries[i - 1]! - 1e-6, `progress regressed at step ${i}: ${progSeries[i]} < ${progSeries[i - 1]}`);
+  }
+  assert.ok(progSeries[progSeries.length - 1]! >= 0.99, `did not reach destination: ${progSeries[progSeries.length - 1]}`);
 });

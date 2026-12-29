@@ -123,13 +123,13 @@ test('SD-8172837597 #1 单路径 FIFO 队列上限 6、仓料入带、堵点向�
   assert.equal(sourceId, '0,3');
   assert.equal(loaderId, '0,1');
 
-  // 初始结算：仓库立即上带 6 份，装料台按手枪弹配方领走 2 份开批，随后带队自动回填至 6/6（保持既有产速与经济节拍）
+  // 初始结算：装料台按手枪弹配方领走 2 份开批，原料架仅按节拍出仓 1 件入带（绝不单 tick 瞬时灌满 6/6）
   settleWorkshopGrid(s, emptyReport());
-  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), BELT_RAW_QUEUE_CAP);
-  assert.equal(s.materials, 20 - 2 - BELT_RAW_QUEUE_CAP);
+  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), 1);
+  assert.equal(s.materials, 20 - 2 - 1);
   assert.equal(totalMaterialsEquivalent(s), 20);
 
-  // 推进 3.5s 后，物理 progress 必须从下游堵点向上游严格递减堆积（无重叠、无瞬移）
+  // 推进 3.5s 后，带队按节拍逐件真实堆满至 6/6，物理 progress 从下游堵点向上游严格递减堆积（无重叠、无瞬移）
   advance(s, 3500);
   assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), BELT_RAW_QUEUE_CAP);
   assert.equal(totalMaterialsEquivalent(s), 20);
@@ -187,7 +187,9 @@ test('SD-8172837597 #2 双分支轮询：一路从空带堆满 6/6 停供时另�
   const startTotalWithNorthWip = totalMaterialsEquivalent(s);
 
   settleWorkshopGrid(s, emptyReport());
-  assert.equal(s.workshop.rawQueues?.[northKey]?.length, 6, '北支路应填满 6/6 并停止继续进料');
+  assert.ok((s.workshop.rawQueues?.[northKey]?.length ?? 0) <= 1, '单 tick 最多按节拍出仓 1 件，严禁瞬时填满 6/6');
+  advance(s, 3500);
+  assert.equal(s.workshop.rawQueues?.[northKey]?.length, 6, '北支路应按节拍逐件堆满 6/6 并停止继续进料');
   assert.equal(getBeltCellQueueStatus(s, '1,1').reason, '带满阻塞（6/6）');
   assert.equal(totalMaterialsEquivalent(s), startTotalWithNorthWip);
 

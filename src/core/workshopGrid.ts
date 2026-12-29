@@ -715,52 +715,50 @@ function feedSourceRawQueues(s: GameState, snap: WorkshopStaffSnapshot): number 
 
   let fed = 0;
   const sourceIds = [...bySource.keys()].sort();
-  let progressed = true;
-  while (s.materials >= 1 && progressed) {
-    progressed = false;
-    for (const sourceId of sourceIds) {
-      if (s.materials < 1) break;
-      const branches = bySource.get(sourceId)!;
-      const n = branches.length;
-      if (n === 0) continue;
-      const startIdx = (ws.rawFeedRrIndex[sourceId] ?? 0) % n;
-      for (let step = 0; step < n; step++) {
-        const idx = (startIdx + step) % n;
-        const b = branches[idx]!;
-        const loaderCell = ws.layout[b.loaderId];
-        if (!loaderCell || loaderCell.type !== 'loader') continue;
-        // 跳过停工/无人值守或下游挂起阻塞的分支
-        if (!runningLoaderSet.has(b.loaderId)) continue;
-        if (loaderCell.pendingDeliveryRecipe) continue;
-        const q = ws.rawQueues[b.pathKey] ?? [];
-        if (q.length >= BELT_RAW_QUEUE_CAP) continue;
+  for (const sourceId of sourceIds) {
+    if (s.materials < 1) break;
+    const nextMs = ws.rawFeedNextMs[sourceId] ?? s.clockMs;
+    if (s.clockMs < nextMs) continue;
+    const branches = bySource.get(sourceId)!;
+    const n = branches.length;
+    if (n === 0) continue;
+    const startIdx = (ws.rawFeedRrIndex[sourceId] ?? 0) % n;
+    for (let step = 0; step < n; step++) {
+      const idx = (startIdx + step) % n;
+      const b = branches[idx]!;
+      const loaderCell = ws.layout[b.loaderId];
+      if (!loaderCell || loaderCell.type !== 'loader') continue;
+      // 跳过停工/无人值守或下游挂起阻塞的分支
+      if (!runningLoaderSet.has(b.loaderId)) continue;
+      if (loaderCell.pendingDeliveryRecipe) continue;
+      const q = ws.rawQueues[b.pathKey] ?? [];
+      if (q.length >= BELT_RAW_QUEUE_CAP) continue;
 
-        // 真正扣减仓库原料并入 FIFO 队尾（物理进度从 0 起按节拍在 stepRawQueues 中推进）
-        s.materials -= 1;
-        const seq = (ws.rawQueueSeq ?? 0) + 1;
-        ws.rawQueueSeq = seq;
-        q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1, progress: 0 });
-        ws.rawQueues[b.pathKey] = q;
-        ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
-        const targetRec: RecipeId =
-          (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
-          loaderCell.inProgressRecipe ??
-          'pistol1';
-        emitWorkshopFlowEvent({
-          kind: 'raw-enqueue',
-          fromId: b.sourceId,
-          toId: b.loaderId,
-          recipe: targetRec,
-          pathKey: b.pathKey,
-          seq,
-          qty: 1,
-          clockMs: s.clockMs,
-          atClockMs: s.clockMs,
-        });
-        fed += 1;
-        progressed = true;
-        break;
-      }
+      // 真正扣减仓库原料并按节拍每次仅出仓 1 件入 FIFO 队尾（物理进度从 0 起在 stepRawQueues 中推进）
+      s.materials -= 1;
+      const seq = (ws.rawQueueSeq ?? 0) + 1;
+      ws.rawQueueSeq = seq;
+      q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1, progress: 0 });
+      ws.rawQueues[b.pathKey] = q;
+      ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
+      ws.rawFeedNextMs[sourceId] = s.clockMs + RAW_FEED_INTERVAL_MS;
+      const targetRec: RecipeId =
+        (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
+        loaderCell.inProgressRecipe ??
+        'pistol1';
+      emitWorkshopFlowEvent({
+        kind: 'raw-enqueue',
+        fromId: b.sourceId,
+        toId: b.loaderId,
+        recipe: targetRec,
+        pathKey: b.pathKey,
+        seq,
+        qty: 1,
+        clockMs: s.clockMs,
+        atClockMs: s.clockMs,
+      });
+      fed += 1;
+      break;
     }
   }
   return fed;
@@ -2420,6 +2418,26 @@ export function nextWorkshopEventMs(s: GameState, precomputedSnap?: WorkshopStaf
     const rem = Math.max(1, target - (cell.progressMs ?? 0));
     if (rem < next) next = rem;
   }
+  if (s.materials >= 1) {
+    const ws = s.workshop;
+    const runningLoaderSet = new Set(snap.runningLoaderIds);
+    const allPaths = findSourceToLoaderPaths(ws);
+    const seenSources = new Set<string>();
+    for (const b of allPaths) {
+      if (seenSources.has(b.sourceId)) continue;
+      if (!runningLoaderSet.has(b.loaderId)) continue;
+      const loaderCell = ws.layout[b.loaderId];
+      if (!loaderCell || loaderCell.type !== 'loader' || loaderCell.pendingDeliveryRecipe) continue;
+      const q = ws.rawQueues?.[b.pathKey];
+      if (q && q.length >= BELT_RAW_QUEUE_CAP) continue;
+      seenSources.add(b.sourceId);
+      const feedAt = ws.rawFeedNextMs?.[b.sourceId];
+      if (typeof feedAt === 'number' && feedAt > s.clockMs) {
+        const rem = Math.max(1, feedAt - s.clockMs);
+        if (rem < next) next = rem;
+      }
+    }
+  }
   return next;
 }
 
@@ -2723,7 +2741,6 @@ export function settleWorkshopGrid(
   }
 
   flushPendingLoaderDeliveries(s, snap);
-  feedSourceRawQueues(s, snap);
 
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
