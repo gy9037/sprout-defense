@@ -9,6 +9,7 @@ import {
   removeWorkshopCell,
   rotateWorkshopCell,
   evaluateWorkshopForecast,
+  getTotalQueuedRawMaterials,
   setPressAutomation,
   setPressRecipe,
   setPressStaff,
@@ -1024,7 +1025,7 @@ test('RC9-feedback49-fix5 #7（SD-7886753928 组 1）：余 80/42 料库存期�
   // 有灯塔推进至第 12 分钟初（余 80 料）与第 13 分钟初（余 42 料）
   const sLh = buildStockCase(true);
   for (let m = 1; m <= 11; m++) advance(sLh, 60_000);
-  assert.equal(sLh.materials, 80);
+  assert.equal(sLh.materials + getTotalQueuedRawMaterials(sLh.workshop), 80);
   const f12 = evaluateWorkshopForecast(sLh, sLh.lastRealMs);
   assert.equal(f12.supplyStatus, 'finite_stock');
   assert.equal(f12.shortTermNetGoldPerMin, 76);
@@ -1043,7 +1044,7 @@ test('RC9-feedback49-fix5 #7（SD-7886753928 组 1）：余 80/42 料库存期�
   const m12Start = sLh.money;
   advance(sLh, 60_000);
   assert.equal(sLh.money - m12Start, 77);
-  assert.equal(sLh.materials, 42);
+  assert.equal(sLh.materials + getTotalQueuedRawMaterials(sLh.workshop), 42);
   const f13 = evaluateWorkshopForecast(sLh, sLh.lastRealMs);
   assert.equal(f13.supplyStatus, 'finite_stock');
   assert.equal(f13.shortTermNetGoldPerMin, 76);
@@ -1276,7 +1277,7 @@ test('RC9-feedback49-fix6 #7（SD-7887945075 组 1）：双台全买料库存期
   // 1A: 有灯塔 + 双台全开买料，第 12 分钟初(80料)与第 13 分钟初(42料)保留库存期 +76（含据点 +77）与精确耗尽倒计时
   const sLh = buildCase(true, true, true, 500);
   for (let m = 1; m <= 11; m++) advance(sLh, 60_000);
-  assert.equal(sLh.materials, 80);
+  assert.equal(sLh.materials + getTotalQueuedRawMaterials(sLh.workshop), 80);
   const f12 = evaluateWorkshopForecast(sLh, sLh.lastRealMs);
   assert.equal(f12.supplyStatus, 'finite_stock');
   assert.equal(f12.shortTermNetGoldPerMin, 76);
@@ -1298,7 +1299,7 @@ test('RC9-feedback49-fix6 #7（SD-7887945075 组 1）：双台全买料库存期
   assert.equal(r12.autoSpentMoney, 0);
   assert.equal(r12.wagesPaid, 4);
   assert.equal(sLh.money - m12Start, 77);
-  assert.equal(sLh.materials, 42);
+  assert.equal(sLh.materials + getTotalQueuedRawMaterials(sLh.workshop), 42);
 
   const f13 = evaluateWorkshopForecast(sLh, sLh.lastRealMs);
   assert.equal(f13.supplyStatus, 'finite_stock');
@@ -1309,7 +1310,7 @@ test('RC9-feedback49-fix6 #7（SD-7887945075 组 1）：双台全买料库存期
   // 无灯塔对照：第 12 分钟初(58料)库存期 +76、长期 −4、87s 归零
   const sNoLh = buildCase(false, true, true, 500);
   for (let m = 1; m <= 11; m++) advance(sNoLh, 60_000);
-  assert.equal(sNoLh.materials, 58);
+  assert.equal(sNoLh.materials + getTotalQueuedRawMaterials(sNoLh.workshop), 58);
   const fNo12 = evaluateWorkshopForecast(sNoLh, sNoLh.lastRealMs);
   assert.equal(fNo12.supplyStatus, 'finite_stock');
   assert.equal(fNo12.shortTermNetGoldPerMin, 76);
@@ -1363,12 +1364,13 @@ test('RC9-feedback49-fix6 #7（SD-7887945075 组 1）：双台全买料库存期
     assert.equal(fOdd.stockDepletedRemainder, 1);
     assert.match(fOdd.supplyNote ?? '', /不足一批（当前最低余 1 料，观察期内未归零）/);
     assert.ok(!(fOdd.supplyNote ?? '').includes(`${expectSec}s）归零`));
-    let minMat = sOdd.materials;
+    let minMat = sOdd.materials + getTotalQueuedRawMaterials(sOdd.workshop);
     let firstLt2: number | null = null;
     for (let sec = 1; sec <= 1800; sec++) {
       advance(sOdd, 1000);
-      if (sOdd.materials < minMat) minMat = sOdd.materials;
-      if (firstLt2 === null && sOdd.materials < 2) firstLt2 = sec;
+      const tot = sOdd.materials + getTotalQueuedRawMaterials(sOdd.workshop);
+      if (tot < minMat) minMat = tot;
+      if (firstLt2 === null && tot < 2) firstLt2 = sec;
     }
     assert.equal(minMat, 1, `奇数库存 ${oddMat} 30m 逐秒最低余料应恒为 1`);
     assert.equal(firstLt2, expectSec, `奇数库存 ${oddMat} 首次降至不足一批时刻应精确为 ${expectSec}s`);
@@ -1507,7 +1509,7 @@ test('RC9-feedback49-fix7 #7（SD-7888779456 组 1）：双开买料奇数余料
   // 热态推进至第 12 分钟初（80 料）与第 13 分钟初（42 料），手购 1 料变为 81 / 43
   const sWarm = buildCase(true, true, 500);
   for (let m = 1; m <= 11; m++) advance(sWarm, 60_000);
-  assert.equal(sWarm.materials, 80);
+  assert.equal(sWarm.materials + getTotalQueuedRawMaterials(sWarm.workshop), 80);
   const f80 = evaluateWorkshopForecast(sWarm, sWarm.lastRealMs);
   assert.equal(f80.stockRunwaySecs, 126);
   assert.equal(f80.stockDepletedRemainder, 0);
@@ -1524,14 +1526,14 @@ test('RC9-feedback49-fix7 #7（SD-7888779456 组 1）：双开买料奇数余料
   let first0_81: number | null = null;
   for (let sec = 1; sec <= 150; sec++) {
     advance(s81, 1000);
-    if (first1_81 === null && s81.materials === 1) first1_81 = sec;
-    if (first0_81 === null && s81.materials === 0) first0_81 = sec;
+    if (first1_81 === null && s81.materials + getTotalQueuedRawMaterials(s81.workshop) === 1) first1_81 = sec;
+    if (first0_81 === null && s81.materials + getTotalQueuedRawMaterials(s81.workshop) === 0) first0_81 = sec;
   }
   assert.equal(first1_81, 126);
   assert.equal(first0_81, 129);
 
   advance(sWarm, 60_000);
-  assert.equal(sWarm.materials, 42);
+  assert.equal(sWarm.materials + getTotalQueuedRawMaterials(sWarm.workshop), 42);
   const f42 = evaluateWorkshopForecast(sWarm, sWarm.lastRealMs);
   assert.equal(f42.stockRunwaySecs, 66);
   assert.equal(f42.stockDepletedRemainder, 0);
@@ -1548,8 +1550,8 @@ test('RC9-feedback49-fix7 #7（SD-7888779456 组 1）：双开买料奇数余料
   let first0_43: number | null = null;
   for (let sec = 1; sec <= 90; sec++) {
     advance(s43, 1000);
-    if (first1_43 === null && s43.materials === 1) first1_43 = sec;
-    if (first0_43 === null && s43.materials === 0) first0_43 = sec;
+    if (first1_43 === null && s43.materials + getTotalQueuedRawMaterials(s43.workshop) === 1) first1_43 = sec;
+    if (first0_43 === null && s43.materials + getTotalQueuedRawMaterials(s43.workshop) === 0) first0_43 = sec;
   }
   assert.equal(first1_43, 66);
   assert.equal(first0_43, 69);
@@ -1738,7 +1740,7 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 1）：双开 189/191/193/203 �
   assert.equal(setPressAutomation(sWarm, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
   assert.equal(setPressAutomation(sWarm, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
   for (let m = 1; m <= 11; m++) advance(sWarm, 60_000);
-  assert.equal(sWarm.materials, 80);
+  assert.equal(sWarm.materials + getTotalQueuedRawMaterials(sWarm.workshop), 80);
 
   // 1) 双开买料：189/191/193/203 料均精确命中首次不足一批与首次补购归零，绝不误报未归零
   for (const [targetMat, expectLt2, expectZero] of [
@@ -1748,7 +1750,7 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 1）：双开 189/191/193/203 �
     [203, 318, 321],
   ] as const) {
     const s = deserialize(serialize(sWarm))!;
-    const add = targetMat - s.materials;
+    const add = targetMat - (s.materials + getTotalQueuedRawMaterials(s.workshop));
     s.materials += add;
     s.money -= add * 2;
     const f = evaluateWorkshopForecast(s, s.lastRealMs);
@@ -1777,16 +1779,17 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 1）：双开 189/191/193/203 �
   const sOff = deserialize(serialize(sWarm))!;
   assert.equal(setPressAutomation(sOff, '2,0', { autoBuyMaterials: false, autoSellAmmo: false }).ok, true);
   assert.equal(setPressAutomation(sOff, '2,1', { autoBuyMaterials: false, autoSellAmmo: true }).ok, true);
-  sOff.materials = 191;
+  sOff.materials = 191 - getTotalQueuedRawMaterials(sOff.workshop);
   const fOff = evaluateWorkshopForecast(sOff, sOff.lastRealMs);
   assert.equal(fOff.stockRunwaySecs, 297);
   assert.equal(fOff.stockDepletedRemainder, 1);
   assert.match(fOff.supplyNote ?? '', /降至不足一批（当前最低余 1 料，观察期内未归零）/);
   assert.ok(!(fOff.supplyNote ?? '').includes('永不归零'));
-  let minMat = sOff.materials;
+  let minMat = sOff.materials + getTotalQueuedRawMaterials(sOff.workshop);
   for (let sec = 1; sec <= 1000; sec++) {
     advance(sOff, 1000);
-    if (sOff.materials < minMat) minMat = sOff.materials;
+    const tot = sOff.materials + getTotalQueuedRawMaterials(sOff.workshop);
+    if (tot < minMat) minMat = tot;
   }
   assert.equal(minMat, 1);
 });
@@ -1818,7 +1821,7 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 2）：双关买料+双据点�
   assert.equal(setPressAutomation(sWarm, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
   assert.equal(setPressAutomation(sWarm, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
   for (let m = 1; m <= 12; m++) advance(sWarm, 60_000);
-  assert.equal(sWarm.materials, 42);
+  assert.equal(sWarm.materials + getTotalQueuedRawMaterials(sWarm.workshop), 42);
   const lhClock = sWarm.world.tiles.find((t) => t.id === MAP_TILE_IDS.lighthouseOutpost)!.resourcePoint!.lastYieldClockMs!;
 
   for (const [mat, expectLt2, expectZero] of [
@@ -1833,7 +1836,7 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 2）：双关买料+双据点�
     const rp2 = s.world.tiles.find((t) => t.id === '3,2')!;
     rp2.resourcePoint!.owner = 'player';
     rp2.resourcePoint!.lastYieldClockMs = lhClock;
-    s.materials = mat;
+    s.materials = mat - getTotalQueuedRawMaterials(s.workshop);
 
     const f = evaluateWorkshopForecast(s, s.lastRealMs);
     assert.equal(f.supplyStatus, 'finite_stock');
@@ -1849,8 +1852,8 @@ test('RC9-feedback49-fix8 #7（SD-7889554084 组 2）：双关买料+双据点�
     for (let sec = 1; sec <= 150; sec++) {
       const rep = advance(s, 1000);
       totalSpent += rep.autoSpentMoney;
-      if (firstLt2 === null && s.materials < 2) firstLt2 = sec;
-      if (firstZero === null && s.materials === 0) firstZero = sec;
+      if (firstLt2 === null && s.materials + getTotalQueuedRawMaterials(s.workshop) < 2) firstLt2 = sec;
+      if (firstZero === null && s.materials + getTotalQueuedRawMaterials(s.workshop) === 0) firstZero = sec;
     }
     assert.equal(totalSpent, 0);
     assert.equal(firstLt2, expectLt2);
@@ -1951,7 +1954,7 @@ test('RC9-feedback49-fix9 #7（SD-7905692864 组 1）：双据点错时免费供
   assert.equal(setPressAutomation(sWarm, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
   assert.equal(setPressAutomation(sWarm, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
   for (let m = 1; m <= 12; m++) advance(sWarm, 60_000);
-  assert.equal(sWarm.materials, 42);
+  assert.equal(sWarm.materials + getTotalQueuedRawMaterials(sWarm.workshop), 42);
 
   for (const [delaySec, expectZeroSec] of [
     [0, 126],
@@ -1982,7 +1985,7 @@ test('RC9-feedback49-fix9 #7（SD-7905692864 组 1）：双据点错时免费供
     for (let sec = 1; sec <= 150; sec++) {
       const rep = advance(sAct, 1000);
       totalSpent += rep.autoSpentMoney;
-      if (firstZero === null && sAct.materials === 0) {
+      if (firstZero === null && sAct.materials + getTotalQueuedRawMaterials(sAct.workshop) === 0) {
         firstZero = sec;
         break;
       }
@@ -2154,7 +2157,7 @@ test('RC9-feedback49-fix10 #7（SD-7906821456 组 2）：双据点错时（10/15
   assert.equal(setPressAutomation(sWarm, '2,0', { autoBuyMaterials: true, autoSellAmmo: false }).ok, true);
   assert.equal(setPressAutomation(sWarm, '2,1', { autoBuyMaterials: true, autoSellAmmo: true }).ok, true);
   for (let m = 1; m <= 12; m++) advance(sWarm, 60_000);
-  assert.equal(sWarm.materials, 42);
+  assert.equal(sWarm.materials + getTotalQueuedRawMaterials(sWarm.workshop), 42);
 
   // 公平轮询下（SD-8064496973 #1 修复直售偏斜饿死），全相位双据点稳态一致收敛至工坊 +6 / 账户 +7（20m +140 金、售 200 金）
   for (const [delaySec, expectZero, expectWfNet, expectAcctNet, expect20mDelta, expect20mSold] of [
@@ -4083,10 +4086,10 @@ test('RC9-feedback49-fix21 #7（SD-7923219859）：买50与100料全程（含34�
         assert.equal(s.money, 2, `qty=${qty} t=437m money`);
       }
       if ((qty === 50 && sec === 32) || (qty === 100 && sec === 116)) {
-        assert.equal(s.materials, 34, `qty=${qty} t=${sec}s materials before drop`);
+        assert.equal(s.materials + getTotalQueuedRawMaterials(s.workshop), 34, `qty=${qty} t=${sec}s materials before drop`);
       }
       if ((qty === 50 && sec === 33) || (qty === 100 && sec === 117)) {
-        assert.equal(s.materials, 32, `qty=${qty} t=${sec}s materials after drop`);
+        assert.equal(s.materials + getTotalQueuedRawMaterials(s.workshop), 32, `qty=${qty} t=${sec}s materials after drop`);
       }
     }
 
