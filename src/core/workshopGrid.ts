@@ -2643,6 +2643,8 @@ export function stepWorkshopGrid(
       cell.inProgressRecipe = undefined;
       s.proficiency[recipe] += 1;
       report.batchesCompleted += 1;
+      if (!report.batchesCompletedByRecipe) report.batchesCompletedByRecipe = { pistol1: 0, rifle1: 0 };
+      report.batchesCompletedByRecipe[recipe] = (report.batchesCompletedByRecipe[recipe] ?? 0) + 1;
       report.ammoProduced[recipe] += r.roundsPerBatch;
       if (!report.producedByPress) report.producedByPress = {};
       report.producedByPress[id] = (report.producedByPress[id] ?? 0) + r.roundsPerBatch;

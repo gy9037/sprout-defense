@@ -1,10 +1,10 @@
 import { BATTLE, ECONOMY, MINUTE_MS, OFFLINE_CAP_MS, RECIPES, type RecipeId } from './config.ts';
 import { evaluateOfflineProfitability } from './preview.ts';
 import { stepExpedition } from './expedition.ts';
-import { emptyReport, type Report } from './report.ts';
+import { emptyReport, type PressReturnStatus, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { clearWorkshopRawTransits, getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
+import { cellCode, clearWorkshopRawTransits, getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -232,8 +232,59 @@ export function advance(s: GameState, ms: number, report: Report = emptyReport()
  * 与真实时间对账（打开游戏、刷新、离线返回时调用）。
  * 超过 8 小时的部分不产出也不扣工资。lastRealMs 只前进不回退，重复调用不会重复记账。
  */
+export function collectPressReturnStatuses(s: GameState): PressReturnStatus[] {
+  if (!s.workshop.active) return [];
+  const snap = getWorkshopStaffSnapshot(s);
+  const connectedSet = new Set(snap.diagnosis.connectedPressIds);
+  const runningSet = new Set(snap.runningPressIds);
+  const pressIds = Object.keys(s.workshop.layout)
+    .filter((id) => s.workshop.layout[id]?.type === 'press')
+    .sort((a, b) => {
+      const [ax = 0, ay = 0] = a.split(',').map(Number);
+      const [bx = 0, by = 0] = b.split(',').map(Number);
+      return ay !== by ? ay - by : ax - bx;
+    });
+  const statuses: PressReturnStatus[] = [];
+  for (const pid of pressIds) {
+    const pc = s.workshop.layout[pid];
+    if (!pc || pc.type !== 'press') continue;
+    const rec: RecipeId = pc.recipe ?? 'pistol1';
+    const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
+    const allowSell = pc.autoSellAmmo !== undefined ? Boolean(pc.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);
+    const coord = cellCode(pid);
+    if (!connectedSet.has(pid)) {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: false, state: 'unconnected' });
+      continue;
+    }
+    if (!runningSet.has(pid)) {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: false, state: 'unstaffed' });
+      continue;
+    }
+    if (!s.learned[rec]) {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: false, state: 'no_recipe' });
+      continue;
+    }
+    const need = RECIPES[rec].materialsPerBatch;
+    const hasWork = Boolean(pc.inProgress) || (pc.inputBuffer ?? 0) > 0;
+    const shortMat = !hasWork && s.materials < need;
+    const shortMoney = shortMat && allowBuy && s.money < (need - s.materials) * ECONOMY.materialPrice;
+    if (shortMat && !allowBuy) {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: true, shortOfMoney: false, waitingForMaterial: false, state: 'short_no_autobuy' });
+    } else if (shortMoney) {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: true, shortOfMoney: true, waitingForMaterial: false, state: 'short_no_money' });
+    } else if (!hasWork) {
+      // 正常等料（余料充足或可自动买料，等待装料/输送），不报停
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: true, state: 'waiting' });
+    } else {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: false, state: 'running' });
+    }
+  }
+  return statuses;
+}
+
 function collectStopReasons(s: GameState, report: Report): void {
   if (!s.workshop.active) {
+    report.pressReturnStatuses = [];
     for (const line of s.lines) {
       if (!line.active) continue;
       const block = lineStartBlock(s, line);
@@ -244,6 +295,8 @@ function collectStopReasons(s: GameState, report: Report): void {
     }
   } else {
     const snap = getWorkshopStaffSnapshot(s);
+    const statuses = collectPressReturnStatuses(s);
+    report.pressReturnStatuses = statuses;
     if (snap.diagnosis.connectedPressIds.length === 0) {
       report.stopReasons.push('工坊：未连通完整流水线，停产');
     } else if (snap.runningLoaderIds.length === 0) {
@@ -251,23 +304,13 @@ function collectStopReasons(s: GameState, report: Report): void {
     } else if (snap.runningPressIds.length === 0) {
       report.stopReasons.push('工坊：加工台无人值守，停产');
     } else {
-      let missingNoAuto = false;
-      let missingNoMoney = false;
-      for (const pid of snap.runningPressIds) {
-        const pc = s.workshop.layout[pid];
-        if (!pc || pc.type !== 'press') continue;
-        const rec: RecipeId = pc.recipe ?? 'pistol1';
-        if (!s.learned[rec]) continue;
-        const need = RECIPES[rec].materialsPerBatch;
-        const hasWork = Boolean(pc.inProgress) || (pc.inputBuffer ?? 0) > 0;
-        if (!hasWork && s.materials < need) {
-          const allowBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
-          if (!allowBuy) missingNoAuto = true;
-          else if (s.money < (need - s.materials) * ECONOMY.materialPrice) missingNoMoney = true;
+      for (const st of statuses) {
+        if (st.state === 'short_no_autobuy') {
+          report.stopReasons.push(`加工台 (${st.coord})：返回时缺料（自动买料：关），停开新批`);
+        } else if (st.state === 'short_no_money') {
+          report.stopReasons.push(`加工台 (${st.coord})：返回时缺原料（自动买料：开，余额不足），停开新批`);
         }
       }
-      if (missingNoAuto) report.stopReasons.push('工坊：缺原料且未开自动买料，停开新批');
-      if (missingNoMoney) report.stopReasons.push('工坊：缺原料且金币不足，无法自动买料');
     }
   }
 }

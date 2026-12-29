@@ -175,6 +175,8 @@ function completeBatch(s: GameState, recipe: RecipeId, report: Report, directSel
   s.proficiency[recipe] += 1;
   report.ammoProduced[recipe] += r.roundsPerBatch;
   report.batchesCompleted += 1;
+  if (!report.batchesCompletedByRecipe) report.batchesCompletedByRecipe = { pistol1: 0, rifle1: 0 };
+  report.batchesCompletedByRecipe[recipe] = (report.batchesCompletedByRecipe[recipe] ?? 0) + 1;
   if (!s.flags.firstAmmoTaskPaid && !s.flags.firstAmmoTaskCompleted) {
     s.flags.firstAmmoTaskCompleted = true;
     report.events.push(`首批弹药完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`);
