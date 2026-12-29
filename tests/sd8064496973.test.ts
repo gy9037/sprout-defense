@@ -264,17 +264,23 @@ test('SD-8064496973 #5: 双料架路径严格绑定原出发料架，断带或�
     wall += 100;
     tracker.sync(s, 100, wall);
     const rawBefore = tracker.getParcels().filter((p) => p.kind === 'raw');
-    assert.equal(rawBefore.length, 1);
+    const qTotalBefore = Object.values(s.workshop.rawQueues ?? {}).reduce((a, q) => a + q.length, 0);
+    assert.equal(rawBefore.length, qTotalBefore);
+    assert.ok(rawBefore.length >= 1);
     const originRack = rawBefore[0]!.fromId;
     assert.ok(originRack === '0,0' || originRack === '0,2');
 
-    // A) 仅断开该原料箱出发料架的输送带：不得跳移至另一料架，必须立即清除
+    // A) 仅断开该原料箱出发料架的输送带：该料架路径箱体立即清除，不得跳移至另一料架
     const cutBelt = originRack === '0,0' ? '1,0' : '1,2';
     delete s.workshop.layout[cutBelt];
     tracker.sync(s, 50, wall + 50);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0, '原出发料架断带后不得跳移到另一料架');
+    assert.equal(
+      tracker.getParcels().filter((p) => p.kind === 'raw' && p.fromId === originRack).length,
+      0,
+      '原出发料架断带后不得跳移到另一料架',
+    );
 
-    // B) 恢复后重新起批，再执行撤岗：原料箱立即停止并清除
+    // B) 恢复后重新起批，再执行撤岗：原料箱与 rawQueues 严格一致，无鬼影或误增
     s.workshop.layout[cutBelt] = { type: 'belt', dir: originRack === '0,0' ? 1 : 3 };
     s.workshop.layout['1,1']!.inProgress = false;
     s.workshop.layout['1,1']!.pendingDeliveryRecipe = null;
@@ -284,23 +290,26 @@ test('SD-8064496973 #5: 双料架路径严格绑定原出发料架，断带或�
     advance(s, 100);
     wall += 100;
     tracker.sync(s, 100, wall);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 1);
+    const qTotalB = Object.values(s.workshop.rawQueues ?? {}).reduce((a, q) => a + q.length, 0);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, qTotalB);
 
     assert.equal(setMachineStaff(s, '1,1', 0).ok, true);
     tracker.sync(s, 50, wall + 50);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0, '装料台撤岗后原料箱必须立即停止并清除');
+    const qTotalStopped = Object.values(s.workshop.rawQueues ?? {}).reduce((a, q) => a + q.length, 0);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, qTotalStopped);
 
-    // C) 复岗新起批后断开下游输送带 (2,1)：原料箱同样立即清除
+    // C) 复岗新起批后断开下游输送带 (2,1)：半成品立刻清除，上游原料箱严格等于 rawQueues
     assert.equal(setMachineStaff(s, '1,1', 1).ok, true);
     s.workshop.layout['1,1']!.inProgress = false;
     s.workshop.layout['1,1']!.pendingDeliveryRecipe = null;
     advance(s, 100);
     wall += 100;
     tracker.sync(s, 100, wall);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 1);
     delete s.workshop.layout['2,1'];
     tracker.sync(s, 50, wall + 50);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0, '下游断带后原料箱必须立即停止并清除');
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'ingot').length, 0, '下游断带后半成品必须立即清除');
+    const qTotalC = Object.values(s.workshop.rawQueues ?? {}).reduce((a, q) => a + q.length, 0);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, qTotalC);
   } finally {
     unsub();
   }

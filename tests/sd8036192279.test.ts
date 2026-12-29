@@ -237,7 +237,7 @@ test('SD-8036192279-4: 离线首屏明细折叠栏包含交易与产销明细且
   const detailsOpenIdx = block.indexOf('<details class="off-more" open');
   assert.ok(detailsIdx > 0, '必须存在 off-more 折叠栏');
   assert.equal(detailsOpenIdx, -1, 'off-more 默认不得带 open 属性');
-  assert.ok(block.indexOf('分弹种产销明细') > detailsIdx, '分弹种产销明细须在折叠栏内');
+  assert.ok(block.indexOf('off-ammo-summary') > 0 && block.indexOf('off-ammo-summary') < detailsIdx, '#21 分弹种产销摘要须在双卡下常显');
   assert.ok(block.indexOf('金币收支明细') > detailsIdx, '金币收支明细须在折叠栏内');
   assert.ok(block.indexOf('off-alerts') < detailsIdx, '必要警示（欠薪/冻结）须保留在折叠栏外首屏');
   assert.equal(block.indexOf('余额变动'), -1, '#21 已删去单独的余额变动整行');
