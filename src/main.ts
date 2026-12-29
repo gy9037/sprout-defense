@@ -2500,7 +2500,8 @@ function billDetails(r: Report): string {
   if (r.dismissedIdle + r.dismissedProduction > 0) {
     alerts.push(`因欠薪遣散：待命 ${r.dismissedIdle} 人、制造 ${r.dismissedProduction} 人`);
   }
-  if (r.stopReasons.length > 0) alerts.push(`停工原因：${r.stopReasons.join('；')}`);
+  const uniqueStopReasons = Array.from(new Set(r.stopReasons));
+  if (uniqueStopReasons.length > 0) alerts.push(`停工原因：${uniqueStopReasons.join('；')}`);
 
   const incomeRows: Array<{ label: string; val: number; sub?: string }> = [
     { label: '自动卖弹收入', val: r.autoSoldIncome, sub: r.autoSoldIncome > 0 ? `${fmtNum(r.autoSoldBatches.pistol1 + r.autoSoldBatches.rifle1)} 批` : undefined },

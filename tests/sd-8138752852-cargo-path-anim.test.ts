@@ -143,10 +143,17 @@ test('SD-8138752852 #22-1: 短带连续 3 批常速采样 — 出箱/移动/收�
     assert.ok(events.some((e) => e.kind === 'raw-claim'), '必须派发真实 raw-claim 事件');
     assert.ok(maxJump < 0.15, `常速 50ms 采样最大单帧位移应平滑，实际 ${maxJump.toFixed(4)}`);
 
-    // 确认收箱过渡在 RAW_CRATE_RECEIVE_MS 后正常消隐，不残留鬼影
+    // 确认短收箱过渡在 RAW_CRATE_RECEIVE_MS 后正常消隐，且补播全程动画到期后同样清零不残留鬼影
     wallNow += RAW_CRATE_RECEIVE_MS + 50;
     tracker.sync(s, RAW_CRATE_RECEIVE_MS + 50, wallNow);
-    assert.equal(tracker.getCargoEffects().length, 0, '收箱效果到期后必须清零');
+    assert.equal(
+      tracker.getCargoEffects().filter((e) => e.id.startsWith('rawrecv:')).length,
+      0,
+      '短收箱效果到期后必须清零',
+    );
+    wallNow += 2000;
+    tracker.sync(s, 2000, wallNow);
+    assert.equal(tracker.getCargoEffects().length, 0, '全部过渡效果（含空带补播全程）到期后必须清零');
   } finally {
     unsub();
   }

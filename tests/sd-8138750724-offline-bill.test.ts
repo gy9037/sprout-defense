@@ -176,8 +176,8 @@ test('#21-2 全开关：全开自动买卖盈利推进与全关自动买卖零�
   assert.equal(rOff.batchesCompletedByRecipe.pistol1, 0);
   assert.equal(rOff.batchesCompletedByRecipe.rifle1, 0);
   assert.ok(rOff.pressReturnStatuses.every((st) => st.state === 'short_no_autobuy'));
-  assert.ok(rOff.stopReasons.some((x) => x.includes('加工台 (C1)') && x.includes('自动买料：关')));
-  assert.ok(rOff.stopReasons.some((x) => x.includes('加工台 (C2)') && x.includes('自动买料：关')));
+  assert.equal(rOff.stopReasons.length, 1, '非冻结同因缺料只显示一次');
+  assert.ok(rOff.stopReasons[0]!.includes('C1') && rOff.stopReasons[0]!.includes('C2') && rOff.stopReasons[0]!.includes('自动买料：关'));
 });
 
 test('#21-3 零产：余料充足但未完成首批时标为正常等料，不误报缺料停开', () => {

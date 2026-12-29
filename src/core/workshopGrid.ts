@@ -2444,6 +2444,7 @@ function tryConsumeMaterialsForRecipe(
   pressId?: string,
   onAutoBuy?: (cost: number, mats: number, pressId: string) => void,
   loaderId?: string,
+  directConsumedOut?: { qty: number },
 ): boolean {
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
@@ -2504,6 +2505,7 @@ function tryConsumeMaterialsForRecipe(
   if (remaining > 0) {
     s.materials -= remaining;
   }
+  if (directConsumedOut) directConsumedOut.qty = remaining;
   report.materialsUsed += need;
   return true;
 }
@@ -2560,7 +2562,8 @@ function tryStartLoaderBatch(
     const pc = s.workshop.layout[pid]!;
     const rec: RecipeId = pc.recipe ?? 'pistol1';
     const allowAutoBuy = pc.autoBuyMaterials !== undefined ? Boolean(pc.autoBuyMaterials) : Boolean(s.workshop.autoBuyMaterials);
-    if (!tryConsumeMaterialsForRecipe(s, rec, report, allowAutoBuy, pid, onAutoBuy, lid)) continue;
+    const directConsumed = { qty: 0 };
+    if (!tryConsumeMaterialsForRecipe(s, rec, report, allowAutoBuy, pid, onAutoBuy, lid, directConsumed)) continue;
     cell.inProgress = true;
     cell.progressMs = 0;
     cell.inProgressRecipe = rec;
@@ -2576,6 +2579,7 @@ function tryStartLoaderBatch(
       fromId: rawFromId,
       toId: lid,
       recipe: rec,
+      qty: directConsumed.qty,
       clockMs: s.clockMs,
       atClockMs: s.clockMs,
     });

@@ -4,7 +4,7 @@ import { stepExpedition } from './expedition.ts';
 import { emptyReport, type PressReturnStatus, type Report } from './report.ts';
 import { idleWorkers, type GameState } from './state.ts';
 import { accrueLine, lineStartBlock, nextLineEventMs, resolveLine, settleLine, speedSnapshot } from './production.ts';
-import { cellCode, clearWorkshopRawTransits, getWorkshopStaffSnapshot, nextWorkshopEventMs, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
+import { cellCode, clearWorkshopRawTransits, getWorkshopStaffSnapshot, nextWorkshopEventMs, parseRawQueuePathKey, settleWorkshopGrid, stepWorkshopGrid, syncWorkshopStaffToBaseLine, withSuppressedWorkshopFlowEvents } from './workshopGrid.ts';
 
 function settle(s: GameState, report: Report): void {
   if (s.workshop.active) {
@@ -244,6 +244,36 @@ export function collectPressReturnStatuses(s: GameState): PressReturnStatus[] {
       const [bx = 0, by = 0] = b.split(',').map(Number);
       return ay !== by ? ay - by : ax - bx;
     });
+  // 按支路统计各运行中装料台自身 rawQueues 中尚可领用的原料（严禁跨支路挪用）
+  const loaderQueueRaw = new Map<string, number>();
+  for (const [pk, arr] of Object.entries(s.workshop.rawQueues ?? {})) {
+    const parsed = parseRawQueuePathKey(pk);
+    if (!parsed || !Array.isArray(arr)) continue;
+    const lid = parsed[1];
+    let qSum = 0;
+    for (const it of arr) qSum += it?.qty ?? 1;
+    loaderQueueRaw.set(lid, (loaderQueueRaw.get(lid) ?? 0) + qSum);
+  }
+  const runningLoaderSet = new Set(snap.runningLoaderIds);
+  const pressToLoaders = new Map<string, string[]>();
+  for (const lid of snap.runningLoaderIds) {
+    for (const pid of snap.diagnosis.loaderToPresses[lid] ?? []) {
+      const list = pressToLoaders.get(pid) ?? [];
+      list.push(lid);
+      pressToLoaders.set(pid, list);
+    }
+  }
+  // 若装料台已为某个目标台预留在途批次，标记该台为正常等料（不挪用给其他台）
+  const reservedInTransitPresses = new Set<string>();
+  for (const lid of snap.runningLoaderIds) {
+    const lc = s.workshop.layout[lid];
+    if (!lc || lc.type !== 'loader') continue;
+    if ((lc.inProgress || lc.pendingDeliveryRecipe) && lc.targetPressId) {
+      reservedInTransitPresses.add(lc.targetPressId);
+    }
+  }
+  let sharedWarehouseRaw = s.materials;
+
   const statuses: PressReturnStatus[] = [];
   for (const pid of pressIds) {
     const pc = s.workshop.layout[pid];
@@ -266,17 +296,49 @@ export function collectPressReturnStatuses(s: GameState): PressReturnStatus[] {
     }
     const need = RECIPES[rec].materialsPerBatch;
     const hasWork = Boolean(pc.inProgress) || (pc.inputBuffer ?? 0) > 0;
-    const shortMat = !hasWork && s.materials < need;
-    const shortMoney = shortMat && allowBuy && s.money < (need - s.materials) * ECONOMY.materialPrice;
+    const hasReservedInTransit = reservedInTransitPresses.has(pid);
+    if (hasWork) {
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: false, state: 'running' });
+      continue;
+    }
+    if (hasReservedInTransit) {
+      // 装料台已为该目标预留在途料：正常等料，不报停
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: true, state: 'waiting' });
+      continue;
+    }
+    // 仅统计本支路装料台队列中的可用料（不挪用其他支路）
+    const ownLoaders = (pressToLoaders.get(pid) ?? []).filter((lid) => runningLoaderSet.has(lid));
+    let ownQueueAvail = 0;
+    for (const lid of ownLoaders) {
+      ownQueueAvail += loaderQueueRaw.get(lid) ?? 0;
+    }
+    const totalAvail = ownQueueAvail + sharedWarehouseRaw;
+    const canSupplyFromStock = totalAvail >= need;
+    if (canSupplyFromStock) {
+      // 按本路队列优先扣减预估占用，避免一装两台重复把同一批料算给两台
+      let rem = need;
+      for (const lid of ownLoaders) {
+        if (rem <= 0) break;
+        const avail = loaderQueueRaw.get(lid) ?? 0;
+        if (avail > 0) {
+          const take = Math.min(rem, avail);
+          loaderQueueRaw.set(lid, avail - take);
+          rem -= take;
+        }
+      }
+      if (rem > 0) sharedWarehouseRaw = Math.max(0, sharedWarehouseRaw - rem);
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: true, state: 'waiting' });
+      continue;
+    }
+    const shortMat = true;
+    const shortMoney = allowBuy && s.money < (need - totalAvail) * ECONOMY.materialPrice;
     if (shortMat && !allowBuy) {
       statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: true, shortOfMoney: false, waitingForMaterial: false, state: 'short_no_autobuy' });
     } else if (shortMoney) {
       statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: true, shortOfMoney: true, waitingForMaterial: false, state: 'short_no_money' });
-    } else if (!hasWork) {
-      // 正常等料（余料充足或可自动买料，等待装料/输送），不报停
-      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: true, state: 'waiting' });
     } else {
-      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: false, state: 'running' });
+      // 正常等料（可自动买料且余额充足），不报停
+      statuses.push({ cellId: pid, coord, recipe: rec, autoBuyMaterials: allowBuy, autoSellAmmo: allowSell, shortOfMaterials: false, shortOfMoney: false, waitingForMaterial: true, state: 'waiting' });
     }
   }
   return statuses;
@@ -304,12 +366,14 @@ function collectStopReasons(s: GameState, report: Report): void {
     } else if (snap.runningPressIds.length === 0) {
       report.stopReasons.push('工坊：加工台无人值守，停产');
     } else {
-      for (const st of statuses) {
-        if (st.state === 'short_no_autobuy') {
-          report.stopReasons.push(`加工台 (${st.coord})：返回时缺料（自动买料：关），停开新批`);
-        } else if (st.state === 'short_no_money') {
-          report.stopReasons.push(`加工台 (${st.coord})：返回时缺原料（自动买料：开，余额不足），停开新批`);
-        }
+      // 非冻结同因缺料只显示一次（合并受影响台位坐标），保留其他独立原因
+      const noAutoCoords = statuses.filter((st) => st.state === 'short_no_autobuy').map((st) => st.coord);
+      const noMoneyCoords = statuses.filter((st) => st.state === 'short_no_money').map((st) => st.coord);
+      if (noAutoCoords.length > 0) {
+        report.stopReasons.push(`加工台 (${noAutoCoords.join('、')})：返回时缺料（自动买料：关），停开新批`);
+      }
+      if (noMoneyCoords.length > 0) {
+        report.stopReasons.push(`加工台 (${noMoneyCoords.join('、')})：返回时缺原料（自动买料：开，余额不足），停开新批`);
       }
     }
   }
