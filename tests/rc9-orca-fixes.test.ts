@@ -10,6 +10,7 @@ import { advance, evaluateOfflineLampHint, syncToReal } from '../src/core/sim.ts
 import { newGame, type GameState } from '../src/core/state.ts';
 import {
   PRESS_BUFFER_CAP,
+  getTotalQueuedRawMaterials,
   getWorkshopStaffSnapshot,
   adjustMachineStaff,
   placeWorkshopCell,
@@ -322,7 +323,7 @@ test('Orca ⑤ 开批 100ms 后撤人改派守恒 + 零金零料自动采购与�
     return acc + (c.inputBuffer ?? 0) + (c.inProgress ? 1 : 0);
   }, 0);
   const producedBatches = s.ammo.pistol1 / RECIPES.pistol1.roundsPerBatch;
-  assert.equal(s.materials + (inLoader + inPresses + producedBatches) * matCost, startMat, '撤人改派全程物料必须严格守恒');
+  assert.equal(s.materials + getTotalQueuedRawMaterials(s.workshop) + (inLoader + inPresses + producedBatches) * matCost, startMat, '撤人改派全程物料必须严格守恒');
 
   // 2) 零金零料 + 开自动采购 -> 必须告警「缺料」，不得显示正常
   const sZero = setupBaseWorkshopState();

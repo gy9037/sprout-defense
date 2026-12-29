@@ -23,6 +23,7 @@ import {
   cellCode,
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
+  getBeltCellQueueStatus,
   evaluateWorkshopForecast,
   getPressAutomationSummary,
   getWorkshopStaffSnapshot,
@@ -670,6 +671,18 @@ export function v17ProductionView(
           </div>
           ${overlapNote ? `<div class="ws-staff-overlap" data-k="pop-loader-overlap">${esc(overlapNote)}</div>` : ''}
           <div class="muted" style="font-size:11.5px">${effStaff ? `每 ${(loaderTargetMs(effStaff) / 1000).toFixed(2)} 秒送出一批原料` : '未安排船员'}</div>
+        </div>`;
+      } else if (existing.type === 'belt') {
+        const bq = getBeltCellQueueStatus(s, opts.wsSelected);
+        const branchNote = bq.branches.length > 1
+          ? `<div class="muted" style="font-size:11px;margin-top:4px;line-height:1.35">${bq.branches.map((b) => `${cellCode(b.sourceId)}→${cellCode(b.loaderId)}：${b.count}/${b.cap} · ${esc(b.reason)}`).join('<br>')}</div>`
+          : '';
+        body += `<div class="ws-pop-sec" data-k="pop-belt-status">
+          ${bq.isRawFeedPath
+            ? `<div class="v17-pop-kv"><span>原料排队</span><b data-k="pop-belt-queue">${bq.count}/${bq.cap}</b></div>
+               <div class="v17-pop-kv"><span>状态</span><b data-k="pop-belt-reason" class="${bq.full ? 'warn' : ''}">${esc(bq.reason)}</b></div>`
+            : `<div class="muted" data-k="pop-belt-reason" style="font-size:11.5px">${esc(bq.reason)}</div>`}
+          ${branchNote}
         </div>`;
       } else if (existing.type === 'splitter') {
         body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, opts.wsSelected, s))}</div>`;

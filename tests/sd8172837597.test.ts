@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { RECIPES } from '../src/core/config.ts';
+import { deserialize, serialize } from '../src/core/save.ts';
+import { advance, syncToReal } from '../src/core/sim.ts';
+import { newGame, type GameState } from '../src/core/state.ts';
+import {
+  BELT_RAW_QUEUE_CAP,
+  findSourceToLoaderPaths,
+  getBeltCellQueueStatus,
+  getRawQueueLengthForPath,
+  getTotalQueuedRawMaterials,
+  placeWorkshopCell,
+  rawQueuePathKey,
+  removeWorkshopCell,
+  rotateWorkshopCell,
+  setMachineStaff,
+  setPressAutomation,
+  setPressRecipe,
+  settleWorkshopGrid,
+  undoWorkshopLayout,
+} from '../src/core/workshopGrid.ts';
+import { emptyReport } from '../src/core/report.ts';
+
+function totalMaterialsEquivalent(s: GameState): number {
+  let wip = 0;
+  for (const c of Object.values(s.workshop.layout)) {
+    if (c.type === 'press') {
+      const rec = c.recipe ?? 'pistol1';
+      const cost = RECIPES[rec].materialsPerBatch;
+      wip += Math.max(0, Math.floor(c.inputBuffer ?? 0)) * cost;
+      if (c.inProgress) {
+        const r = c.inProgressRecipe ?? rec;
+        wip += RECIPES[r].materialsPerBatch;
+      }
+    } else if (c.type === 'loader') {
+      if (c.pendingDeliveryRecipe) {
+        wip += RECIPES[c.pendingDeliveryRecipe].materialsPerBatch;
+      }
+      if (c.inProgress) {
+        const r = c.inProgressRecipe ?? 'pistol1';
+        wip += RECIPES[r].materialsPerBatch;
+      }
+    }
+  }
+  const producedMats =
+    (s.ammo.pistol1 / RECIPES.pistol1.roundsPerBatch) * RECIPES.pistol1.materialsPerBatch +
+    (s.ammo.rifle1 / RECIPES.rifle1.roundsPerBatch) * RECIPES.rifle1.materialsPerBatch;
+  return s.materials + getTotalQueuedRawMaterials(s.workshop) + wip + producedMats;
+}
+
+function makeSingleLineState(initialMats = 20, initialMoney = 100): GameState {
+  const s = newGame(1_700_000_000_000);
+  s.workshop.active = true;
+  s.captain = { kind: 'line', lineId: 'base' };
+  s.workers = 2;
+  s.materials = initialMats;
+  s.money = initialMoney;
+  s.ammo = { pistol1: 0, rifle1: 0 };
+  s.flags.firstAmmoTaskPaid = true;
+  return s;
+}
+
+function makeDualBranchState(initialMats = 20, initialMoney = 100): GameState {
+  const s = newGame(1_700_000_000_000);
+  s.workshop.active = true;
+  s.workshop.cols = 8;
+  s.workshop.rows = 4;
+  s.captain = { kind: 'line', lineId: 'base' };
+  s.workers = 4;
+  s.materials = initialMats;
+  s.money = initialMoney;
+  s.ammo = { pistol1: 0, rifle1: 0 };
+  s.flags.firstAmmoTaskPaid = true;
+  s.workshop.layout = {
+    // Source -> splitter (1,2) -> North branch loader (1,0) & East branch loader (3,2)
+    '0,2': { type: 'source', dir: 0 },
+    '1,2': { type: 'splitter', dir: 0 },
+    // North branch -> loader (1,0) -> press (3,0) -> bin (5,0)
+    '1,1': { type: 'belt', dir: 3 },
+    '1,0': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
+    '2,0': { type: 'belt', dir: 0 },
+    '3,0': {
+      type: 'press',
+      dir: 0,
+      recipe: 'pistol1',
+      inputBuffer: 0,
+      staff: 1,
+      inProgress: false,
+      progressMs: 0,
+      autoBuyMaterials: false,
+      autoSellAmmo: false,
+      autoSellKeepRounds: 24,
+    },
+    '4,0': { type: 'belt', dir: 0 },
+    '5,0': { type: 'bin', dir: 0 },
+    // East branch -> loader (3,2) -> press (5,2) -> bin (7,2)
+    '2,2': { type: 'belt', dir: 0 },
+    '3,2': { type: 'loader', dir: 0, staff: 1, inProgress: false, progressMs: 0 },
+    '4,2': { type: 'belt', dir: 0 },
+    '5,2': {
+      type: 'press',
+      dir: 0,
+      recipe: 'pistol1',
+      inputBuffer: 0,
+      staff: 1,
+      inProgress: false,
+      progressMs: 0,
+      autoBuyMaterials: false,
+      autoSellAmmo: false,
+      autoSellKeepRounds: 24,
+    },
+    '6,2': { type: 'belt', dir: 0 },
+    '7,2': { type: 'bin', dir: 0 },
+  };
+  return s;
+}
+
+test('SD-8172837597 #1 单路径 FIFO 队列上限 6、仓料入带、按配方完整领料、满停与空位自动续供', () => {
+  const s = makeSingleLineState(20);
+  const paths = findSourceToLoaderPaths(s.workshop);
+  assert.equal(paths.length, 1);
+  const { sourceId, loaderId, pathKey } = paths[0]!;
+  assert.equal(sourceId, '0,3');
+  assert.equal(loaderId, '0,1');
+
+  // 初始结算：仓库立即上带 6 份，装料台按手枪弹配方领走 2 份开批，随后带队自动回填至 6/6
+  settleWorkshopGrid(s, emptyReport());
+  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), BELT_RAW_QUEUE_CAP);
+  assert.equal(s.materials, 20 - 2 - BELT_RAW_QUEUE_CAP);
+  assert.equal(totalMaterialsEquivalent(s), 20);
+
+  // 点击原料段输送带格 (0,2) 可查看 6/6 与带满阻塞
+  const stFull = getBeltCellQueueStatus(s, '0,2');
+  assert.equal(stFull.isRawFeedPath, true);
+  assert.equal(stFull.count, 6);
+  assert.equal(stFull.cap, 6);
+  assert.equal(stFull.full, true);
+  assert.match(stFull.reason, /带满阻塞（6\/6）/);
+
+  // 校验 FIFO seq 单调递增
+  const seqs = (s.workshop.rawQueues?.[pathKey] ?? []).map((it) => it.seq);
+  assert.equal(seqs.length, 6);
+  for (let i = 1; i < seqs.length; i++) assert.ok(seqs[i]! > seqs[i - 1]!);
+
+  // 推进 3s 让装料台完工交货并再领 2 份开新批，队头先出、队尾续补至 6/6
+  advance(s, 3000);
+  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), BELT_RAW_QUEUE_CAP);
+  const seqsAfter = (s.workshop.rawQueues?.[pathKey] ?? []).map((it) => it.seq);
+  assert.ok(seqsAfter[0]! > seqs[0]!, '队头应按 FIFO 顺序被装料台先领用');
+  assert.equal(totalMaterialsEquivalent(s), 20);
+
+  // 仓库耗尽后仍正常消耗带内余料直至 0/6
+  s.materials = 0;
+  for (let i = 0; i < 6; i++) {
+    advance(s, 3000);
+    assert.ok(getRawQueueLengthForPath(s.workshop, sourceId, loaderId) <= BELT_RAW_QUEUE_CAP);
+  }
+  const stEmpty = getBeltCellQueueStatus(s, '0,2');
+  assert.equal(stEmpty.count, 0);
+  assert.equal(stEmpty.full, false);
+
+  // 半成品输送段 (1,1) 保持原有缓冲语义，不计入原料排队
+  const stSemi = getBeltCellQueueStatus(s, '1,1');
+  assert.equal(stSemi.isRawFeedPath, false);
+  assert.match(stSemi.reason, /半成品/);
+});
+
+test('SD-8172837597 #2 双分支轮询：一路满带 6/6 或停工时跳过该路，另一路持续供料并自动恢复', () => {
+  const s = makeDualBranchState(20);
+  const northKey = rawQueuePathKey('0,2', '1,0');
+  const eastKey = rawQueuePathKey('0,2', '3,2');
+
+  // 预置北支路已满 6/6
+  s.workshop.rawQueues = {
+    [northKey]: Array.from({ length: 6 }, (_, i) => ({ seq: i + 1, enqueuedAtMs: 0, qty: 1 as const })),
+  };
+  s.workshop.rawQueueSeq = 6;
+  const startTotal = 20 + 6;
+
+  // 停工北支路装料台，确保北支路保持 6/6 满带阻塞
+  assert.equal(setMachineStaff(s, '1,0', 0).ok, true);
+  settleWorkshopGrid(s, emptyReport());
+
+  assert.equal(s.workshop.rawQueues[northKey]?.length, 6, '满带停工北支路应保持 6/6 不吞料');
+  assert.equal(s.workshop.rawQueues[eastKey]?.length, 6, '轮询应跳过满带北支路并继续喂满东支路');
+  assert.equal(getBeltCellQueueStatus(s, '1,1').reason, '带满阻塞（6/6）');
+  assert.equal(totalMaterialsEquivalent(s), startTotal);
+
+  // 恢复北支路人员后，北支路自动开始消耗并恢复轮询补料
+  assert.equal(setMachineStaff(s, '1,0', 1).ok, true);
+  advance(s, 3000);
+  assert.equal(totalMaterialsEquivalent(s), startTotal);
+  assert.ok((s.workshop.layout['3,0']?.inputBuffer ?? 0) >= 1 || s.workshop.layout['3,0']?.inProgress);
+});
+
+test('SD-8172837597 #3 不为填满 6 格带队而自动购料；缺料/低金/停工/跨线隔离', () => {
+  const s = makeSingleLineState(2, 100);
+  assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true }).ok, true);
+  const startMoney = s.money;
+
+  // 仅有 2 份料时开 1 批刚好耗尽，绝不为了填满 6 格带队而提前花钱购料
+  const rep = emptyReport();
+  settleWorkshopGrid(s, rep);
+  assert.equal(rep.autoBoughtMaterials, 0);
+  assert.equal(rep.autoSpentMoney, 0);
+  assert.equal(s.money, startMoney);
+  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 0);
+
+  // 0 料 0 金且停工时：不扣负、不报错
+  const sZero = makeSingleLineState(0, 0);
+  assert.equal(setPressAutomation(sZero, '2,1', { autoBuyMaterials: true }).ok, true);
+  settleWorkshopGrid(sZero, emptyReport());
+  assert.equal(sZero.materials, 0);
+  assert.equal(sZero.money, 0);
+  assert.equal(getBeltCellQueueStatus(sZero, '0,2').reason, '缺料');
+
+  // 无人值守停工状态明确展示
+  assert.equal(setMachineStaff(sZero, '0,1', 0).ok, true);
+  assert.equal(getBeltCellQueueStatus(sZero, '0,2').reason, '装料台无人值守/停工');
+});
+
+test('SD-8172837597 #4 拆带仅一次性退还带内未领料；转向/改配方先结算且严格守恒', () => {
+  const s = makeSingleLineState(20);
+  s.learned.rifle1 = true;
+  settleWorkshopGrid(s, emptyReport());
+  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 6);
+  const matBeforeRemove = s.materials;
+
+  // 拆除原料段输送带 (0,2)：仅退还 6 份未领用排队料一次，绝不退还装料台已领的 2 份在制料
+  assert.equal(removeWorkshopCell(s, '0,2').ok, true);
+  assert.equal(s.materials, matBeforeRemove + 6);
+  assert.equal(getTotalQueuedRawMaterials(s.workshop), 0);
+  assert.equal(s.workshop.layout['0,1']?.inProgress, true, '已领在制批不得被拆带误退');
+  assert.equal(totalMaterialsEquivalent(s), 20);
+
+  // 再次尝试拆除空位幂等无双退
+  assert.equal(removeWorkshopCell(s, '0,2').ok, false);
+  assert.equal(s.materials, matBeforeRemove + 6);
+  assert.equal(totalMaterialsEquivalent(s), 20);
+
+  // 恢复输送带并转向断开，验证转向也会结算退还带内未领料
+  assert.equal(placeWorkshopCell(s, '0,2', 'belt', 3).ok, true);
+  settleWorkshopGrid(s, emptyReport());
+  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 6);
+  assert.equal(rotateWorkshopCell(s, '0,2', 0).ok, true);
+  assert.equal(getTotalQueuedRawMaterials(s.workshop), 0);
+  assert.equal(totalMaterialsEquivalent(s), 20);
+
+  // 旋回并切换配方：先结算上游排队料与旧批，零孤儿料
+  assert.equal(rotateWorkshopCell(s, '0,2', 3).ok, true);
+  settleWorkshopGrid(s, emptyReport());
+  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 6);
+  assert.equal(setPressRecipe(s, '2,1', 'rifle1').ok, true);
+  assert.equal(getTotalQueuedRawMaterials(s.workshop), 0);
+  assert.equal(totalMaterialsEquivalent(s), 20);
+
+  // 撤销布局严格守恒
+  assert.equal(undoWorkshopLayout(s).ok, true);
+  assert.equal(totalMaterialsEquivalent(s), 20);
+});
+
+test('SD-8172837597 #5 旧存档缺省 rawQueues 安全初始化为空带，完整保留原有在制/WIP 批次', () => {
+  const s = makeSingleLineState(10);
+  s.workshop.layout['0,1']!.inProgress = true;
+  s.workshop.layout['0,1']!.inProgressRecipe = 'pistol1';
+  s.workshop.layout['0,1']!.progressMs = 1500;
+  s.workshop.layout['2,1']!.inputBuffer = 1;
+  s.workshop.layout['2,1']!.inProgress = true;
+  s.workshop.layout['2,1']!.inProgressRecipe = 'pistol1';
+  s.workshop.layout['2,1']!.progressMs = 2000;
+
+  // 模拟旧存档：剥离 rawQueues / rawQueueSeq / rawFeedRrIndex
+  const rawObj = JSON.parse(serialize(s)) as Record<string, unknown>;
+  const rawWs = rawObj['workshop'] as Record<string, unknown>;
+  delete rawWs['rawQueues'];
+  delete rawWs['rawQueueSeq'];
+  delete rawWs['rawFeedRrIndex'];
+
+  const loaded = deserialize(JSON.stringify(rawObj));
+  assert.deepEqual(loaded.workshop.rawQueues, {});
+  assert.equal(loaded.workshop.layout['0,1']?.inProgress, true);
+  assert.equal(loaded.workshop.layout['0,1']?.progressMs, 1500);
+  assert.equal(loaded.workshop.layout['2,1']?.inputBuffer, 1);
+  assert.equal(loaded.workshop.layout['2,1']?.inProgress, true);
+  assert.equal(loaded.workshop.layout['2,1']?.progressMs, 2000);
+});
+
+test('SD-8172837597 #6 重复重载与离线推进全程物料严格守恒', () => {
+  let s = makeSingleLineState(30);
+  const startTotal = 30;
+  settleWorkshopGrid(s, emptyReport());
+  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 6);
+  assert.equal(totalMaterialsEquivalent(s), startTotal);
+
+  for (let i = 0; i < 5; i++) {
+    const raw = serialize(s);
+    s = deserialize(raw);
+    assert.equal(totalMaterialsEquivalent(s), startTotal, `reload #${i + 1} 守恒`);
+    syncToReal(s, s.lastRealMs + 12_000);
+    assert.equal(totalMaterialsEquivalent(s), startTotal, `offline #${i + 1} 守恒`);
+  }
+});
