@@ -7,9 +7,10 @@ import {
 import { evaluateMapDispatchReadiness } from './loadout.ts';
 import { type GameState } from './state.ts';
 import {
+  BELT_RAW_QUEUE_CAP,
+  rawQueueSlotTarget as gridRawQueueSlotTarget,
   DIR_DELTAS,
   PRESS_BUFFER_CAP,
-  RAW_PARCEL_DURATION_MS,
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
   getWorkshopStaffSnapshot,
@@ -19,6 +20,8 @@ import {
   nextCellId,
   outgoingDirs,
   parseCellId,
+  parseRawQueuePathKey,
+  rawQueuePathKey,
   type Dir,
   type WorkshopFlowEvent,
   type WorkshopGridState,
@@ -912,6 +915,16 @@ export function sampleCellPathPoint(
   return sampleSegment(last, last.length);
 }
 
+export type CargoAnimPhase = 'spawn' | 'travel' | 'receive';
+
+export const RAW_CRATE_SPAWN_MS = 180;
+export const RAW_CRATE_RECEIVE_MS = 200;
+/** 原料箱沿真实路径长度推进的基准速度（px/s，TILE_UNIT=166 时约 1.45 格/秒） */
+export const RAW_CRATE_SPEED_PX_PER_SEC = 240;
+
+/** 计算 FIFO 原料队列第 queueIndex 个（0=最老队头近装料台，越大越新近原料架）在真实路径上的归一化目标槽位（与 workshopGrid 共享单一真相源） */
+export const rawQueueSlotTarget = gridRawQueueSlotTarget;
+
 export interface ActiveCargoParcel {
   id: string;
   kind: 'raw' | 'ingot' | 'rounds';
@@ -926,16 +939,32 @@ export interface ActiveCargoParcel {
   createdClockMs?: number;
   /** 产生该成品动画时的单调墙钟（毫秒），用于暂停/隐藏期间即时过期 */
   createdWallMs?: number;
+  /** SD-8138752852 (#22): 与 #91 rawQueues 严格 1:1 对应的队列元数据与动画阶段 */
+  pathKey?: string;
+  seq?: number;
+  queueIndex?: number;
+  phase?: CargoAnimPhase;
+  /** 0..1 当前动画阶段局部进度（spawn 出箱 / receive 收箱） */
+  phaseProgress?: number;
+  /** 0..1 目标 FIFO 槽位进度（箱体按实际路径长度追赶，严禁瞬移） */
+  targetProgress?: number;
+  /** 实际路径总像素长度 */
+  pathLengthPx?: number;
 }
 
 /**
  * 真实事件驱动的工坊在途货物追踪器：
  * - 严格区分「空带转动」与「真实货物移动」，绝不按 travel 周期性虚构假货；
- * - 进料段（loader -> splitter -> targetPress）：每帧按实时有效网格校验并重算路径，同目标改道立即切走绕路、断路立即隐藏、复接后恢复，与读档完全一致；
- * - 出料段（press -> bin）：仅在真实 produce 完工事件发生时生成，严格按游戏时钟与墙钟双时间戳过期（离开生产间/超时绝不补播），切档时自动清零。
+ * - 原料段（source -> belt/splitter -> loader）：严格与 #91 ws.rawQueues 1:1 一致，
+ *   数量、FIFO 顺序、路径与推进位置均随真实出仓（raw-enqueue）、在带推进、齐方领用（raw-claim）与退料（raw-refund）同步；
+ *   出箱与收箱过渡严格受限，停线/拆带/转向/切配方时立即清除无鬼影；
+ * - 进料段（loader -> splitter -> targetPress）：每帧按实时有效网格校验并重算路径；
+ * - 出料段（press -> bin）：仅在真实 produce 完工事件发生时生成，严格按游戏时钟与墙钟双时间戳过期。
  */
 export class WorkshopCargoTracker {
-  private rawParcels: ActiveCargoParcel[] = [];
+  private rawQueueParcels = new Map<string, ActiveCargoParcel>();
+  private rawReceiveEffects: ActiveCargoParcel[] = [];
+  private rawDirectEffects: ActiveCargoParcel[] = [];
   private feedParcels = new Map<string, ActiveCargoParcel>();
   private outputParcels: ActiveCargoParcel[] = [];
   private seq = 0;
@@ -954,32 +983,159 @@ export class WorkshopCargoTracker {
     this.lastWsRef = s.workshop;
   }
 
+  private rawParcelKey(pathKey: string, seq: number): string {
+    return `${pathKey}:${seq}`;
+  }
+
+  private clearRawEffectsForPath(pathKey: string): void {
+    if (this.rawReceiveEffects.length > 0) {
+      this.rawReceiveEffects = this.rawReceiveEffects.filter((e) => e.pathKey !== pathKey);
+    }
+    if (this.rawDirectEffects.length > 0) {
+      this.rawDirectEffects = this.rawDirectEffects.filter((e) => e.pathKey !== pathKey);
+    }
+    for (const [k, p] of [...this.rawQueueParcels.entries()]) {
+      if (p.pathKey === pathKey) this.rawQueueParcels.delete(k);
+    }
+  }
+
   onFlowEvent(ws: WorkshopGridState, ev: WorkshopFlowEvent, nowMs?: number): void {
     if (this.lastWsRef !== null && this.lastWsRef !== ws) {
       this.clear();
     }
     this.lastWsRef = ws;
-    if (ev.kind === 'pickup' && ev.toId) {
-      const preferredSource =
-        ev.fromId && ev.fromId !== 'source' && ws.layout[ev.fromId]?.type === 'source'
-          ? ev.fromId
-          : undefined;
-      const path = findConnectedPathFromSource(ws, ev.toId, preferredSource);
+
+    // SD-8138752852 (#22): 原料入队（出箱）事件 -> 从原料架出口 progress=0 启动出箱动画
+    if (ev.kind === 'raw-enqueue' && ev.toId && typeof ev.seq === 'number') {
+      const pathKey = ev.pathKey ?? rawQueuePathKey(ev.fromId, ev.toId);
+      const path = findConnectedPathFromSource(ws, ev.toId, ev.fromId);
       if (!path) return;
-      const fromId = path[0]!;
+      const totalLen = Math.max(1, buildCellPathSegments(path, ws).totalLength);
       const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
-      this.rawParcels.push({
-        id: `raw:${++this.seq}`,
+      const qArr = ws.rawQueues?.[pathKey];
+      const qIdx = Array.isArray(qArr) ? qArr.findIndex((it) => it.seq === ev.seq) : -1;
+      const queueIndex = qIdx >= 0 ? qIdx : Math.max(0, (qArr?.length ?? 1) - 1);
+      const targetProgress = rawQueueSlotTarget(queueIndex, totalLen);
+      const key = this.rawParcelKey(pathKey, ev.seq);
+      this.rawQueueParcels.set(key, {
+        id: `rawq:${key}`,
         kind: 'raw',
-        fromId,
+        fromId: path[0]!,
         toId: ev.toId,
         path,
         progress: 0,
         elapsedMs: 0,
-        durationMs: RAW_PARCEL_DURATION_MS,
+        durationMs: RAW_CRATE_SPAWN_MS,
         createdClockMs: eventClockMs,
         createdWallMs: nowMs,
+        pathKey,
+        seq: ev.seq,
+        queueIndex,
+        phase: 'spawn',
+        phaseProgress: 0,
+        targetProgress,
+        pathLengthPx: totalLen,
       });
+      return;
+    }
+
+    // SD-8138752852 (#22): 原料领用（收箱）事件 -> 立即从在途队列移除并产生短暂收箱动画
+    if (ev.kind === 'raw-claim' && ev.toId) {
+      const pathKey = ev.pathKey ?? rawQueuePathKey(ev.fromId, ev.toId);
+      const seqs = ev.seqs ?? (typeof ev.seq === 'number' ? [ev.seq] : []);
+      const path = findConnectedPathFromSource(ws, ev.toId, ev.fromId);
+      const totalLen = path ? Math.max(1, buildCellPathSegments(path, ws).totalLength) : 1;
+      const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
+      for (const seq of seqs) {
+        const key = this.rawParcelKey(pathKey, seq);
+        const existing = this.rawQueueParcels.get(key);
+        this.rawQueueParcels.delete(key);
+        const effPath = path ?? existing?.path;
+        if (!effPath) continue;
+        const startProg = Math.max(0, Math.min(1, existing?.progress ?? 0));
+        if (startProg < 0.85) {
+          // 若在同刻/空带刚出仓就被领用，必须补播完整出发->移动->到站过程，严禁从末段起播或漏播
+          const remainRatio = Math.max(0.15, 1 - startProg);
+          const fullTravelMs = Math.max(220, (totalLen / RAW_CRATE_SPEED_PX_PER_SEC) * 1000);
+          const spawnMs = startProg <= 0.001 ? RAW_CRATE_SPAWN_MS : 0;
+          const travelMs = Math.max(120, fullTravelMs * remainRatio);
+          this.rawDirectEffects.push({
+            id: `rawdir:${key}:${++this.seq}`,
+            kind: 'raw',
+            fromId: effPath[0]!,
+            toId: ev.toId,
+            path: effPath,
+            progress: startProg,
+            elapsedMs: spawnMs > 0 ? 0 : RAW_CRATE_SPAWN_MS,
+            durationMs: RAW_CRATE_SPAWN_MS + travelMs + RAW_CRATE_RECEIVE_MS,
+            createdClockMs: eventClockMs,
+            createdWallMs: nowMs,
+            pathKey,
+            seq,
+            phase: spawnMs > 0 ? 'spawn' : 'travel',
+            phaseProgress: spawnMs > 0 ? 0 : 1,
+            targetProgress: 1,
+            pathLengthPx: totalLen,
+          });
+        } else {
+          this.rawReceiveEffects.push({
+            id: `rawrecv:${key}:${++this.seq}`,
+            kind: 'raw',
+            fromId: effPath[0]!,
+            toId: ev.toId,
+            path: effPath,
+            progress: startProg,
+            elapsedMs: 0,
+            durationMs: RAW_CRATE_RECEIVE_MS,
+            createdClockMs: eventClockMs,
+            createdWallMs: nowMs,
+            pathKey,
+            seq,
+            phase: 'receive',
+            phaseProgress: 0,
+            targetProgress: 1,
+            pathLengthPx: totalLen,
+          });
+        }
+      }
+      return;
+    }
+
+    // SD-8138752852 (#22): 断带/停线/转向/切配方退料 -> 立即清空该路径队列与过渡效果，绝不空播或鬼影
+    if (ev.kind === 'raw-refund' && ev.toId) {
+      const pathKey = ev.pathKey ?? rawQueuePathKey(ev.fromId, ev.toId);
+      this.clearRawEffectsForPath(pathKey);
+      return;
+    }
+
+    // 仓内直领（如空带首批、空仓开买 4 金自动购料）触发纯视觉全程出箱/移动/收箱动画，保持 #91 rawQueues 1:1 不变
+    if (ev.kind === 'pickup') {
+      if ((ev.qty ?? 0) > 0 && ev.toId) {
+        const path = findConnectedPathFromSource(ws, ev.toId, ev.fromId !== 'source' ? ev.fromId : undefined);
+        if (path) {
+          const pathKey = rawQueuePathKey(path[0]!, ev.toId);
+          const totalLen = Math.max(1, buildCellPathSegments(path, ws).totalLength);
+          const travelMs = Math.max(220, (totalLen / RAW_CRATE_SPEED_PX_PER_SEC) * 1000);
+          const eventClockMs = typeof ev.atClockMs === 'number' ? ev.atClockMs : ev.clockMs;
+          this.rawDirectEffects.push({
+            id: `rawdir:${++this.seq}`,
+            kind: 'raw',
+            fromId: path[0]!,
+            toId: ev.toId,
+            path,
+            progress: 0,
+            elapsedMs: 0,
+            durationMs: RAW_CRATE_SPAWN_MS + travelMs + RAW_CRATE_RECEIVE_MS,
+            createdClockMs: eventClockMs,
+            createdWallMs: nowMs,
+            pathKey,
+            phase: 'spawn',
+            phaseProgress: 0,
+            targetProgress: 1,
+            pathLengthPx: totalLen,
+          });
+        }
+      }
       return;
     }
 
@@ -1028,7 +1184,7 @@ export class WorkshopCargoTracker {
     }
   }
 
-  /** 与真实工坊状态同步（自动检测切档清零、每帧重算有效路径、按游戏时钟与墙钟即时过期成品动画） */
+  /** 与真实工坊状态同步（自动检测切档清零、严格 1:1 对账 ws.rawQueues、按实际路径长度推进位置） */
   sync(s: GameState, dtMs: number, nowMs?: number): void {
     this.ensureStateRef(s);
     const ws = s.workshop;
@@ -1067,43 +1223,197 @@ export class WorkshopCargoTracker {
     }
 
     const stepMs = Math.max(0, dtMs);
-    if (this.rawParcels.length > 0) {
-      const runningLoaderSet = new Set(snap.runningLoaderIds);
-      const connectedLoaderSet = new Set(snap.diagnosis.connectedLoaderIds);
-      const nextRaw: ActiveCargoParcel[] = [];
-      for (const p of this.rawParcels) {
-        const loaderCell = ws.layout[p.toId];
-        if (!loaderCell || loaderCell.type !== 'loader') continue;
-        // 撤岗或下游断带时立即停止并丢弃原料箱，绝不继续沿失效链路滑行
-        if (!runningLoaderSet.has(p.toId) || !connectedLoaderSet.has(p.toId)) continue;
-        if (!loaderCell.inProgress) continue;
-        // 严格绑定原出发原料架，避免双料架布局下原带断开时跳移至另一料架路径
-        const liveRawPath = findConnectedPathFromSource(ws, p.toId, p.fromId);
-        if (!liveRawPath) continue;
-        p.path = liveRawPath;
-        const dur = Math.max(1, p.durationMs ?? RAW_PARCEL_DURATION_MS);
-        const gameElapsed =
-          typeof p.createdClockMs === 'number' ? s.clockMs - p.createdClockMs : -1;
-        if (typeof p.createdClockMs === 'number' && gameElapsed < 0) continue;
-        const wallElapsed =
-          nowMs !== undefined && typeof p.createdWallMs === 'number'
-            ? Math.max(0, nowMs - p.createdWallMs)
-            : 0;
-        const stepElapsed = (p.elapsedMs ?? 0) + stepMs;
-        const elapsed = Math.max(
-          stepElapsed,
-          typeof p.createdClockMs === 'number' ? gameElapsed : 0,
-          wallElapsed,
-        );
-        const progress = elapsed / dur;
-        if (progress < 1) {
-          p.elapsedMs = elapsed;
-          p.progress = progress;
-          nextRaw.push(p);
+    const dtSec = stepMs / 1000;
+    // 满员高速线同步提升原料推进视觉速度（保持有界，避免瞬移）
+    let maxLoaderStaff = 1;
+    for (const lid of snap.runningLoaderIds) {
+      maxLoaderStaff = Math.max(maxLoaderStaff, snap.loaderStaff[lid] ?? 1);
+    }
+    const beltSpeedPxPerSec = Math.min(480, RAW_CRATE_SPEED_PX_PER_SEC * (1 + (maxLoaderStaff - 1) * 0.35));
+
+    // SD-8138752852 (#22): 严格与 ws.rawQueues 1:1 对账（数量、顺序、路径、位置）
+    const liveRawKeys = new Set<string>();
+    const rawQueues = ws.rawQueues ?? {};
+    const pathKeys = Object.keys(rawQueues).sort();
+    const nextRawMap = new Map<string, ActiveCargoParcel>();
+
+    for (const pathKey of pathKeys) {
+      const arr = rawQueues[pathKey];
+      if (!Array.isArray(arr) || arr.length === 0) continue;
+      const parsed = parseRawQueuePathKey(pathKey);
+      if (!parsed) continue;
+      const [sourceId, loaderId] = parsed;
+      const livePath = findConnectedPathFromSource(ws, loaderId, sourceId);
+      if (!livePath) continue;
+      const totalLen = Math.max(1, buildCellPathSegments(livePath, ws).totalLength);
+      const maxProgressStep = (beltSpeedPxPerSec * dtSec) / totalLen;
+
+      // 保证同路径下严格单调有序：队头（idx=0）位置 >= 后方箱体
+      let prevProgressCeiling = 1;
+      for (let queueIndex = 0; queueIndex < arr.length; queueIndex++) {
+        const item = arr[queueIndex]!;
+        const key = this.rawParcelKey(pathKey, item.seq);
+        liveRawKeys.add(key);
+        const targetProgress = Math.min(prevProgressCeiling, rawQueueSlotTarget(queueIndex, totalLen));
+        const existing = this.rawQueueParcels.get(key);
+
+        if (existing) {
+          const elapsedMs = (existing.elapsedMs ?? 0) + stepMs;
+          let progress: number;
+          if (typeof item.progress === 'number') {
+            // 直接绑定核心模拟真实推进进度，确保箱体与 rawQueues 100% 物理一致
+            progress = Math.max(0, Math.min(1, item.progress));
+          } else {
+            progress = existing.progress;
+            if (progress < targetProgress) {
+              progress = Math.min(targetProgress, progress + maxProgressStep);
+            } else if (progress > targetProgress) {
+              progress = Math.max(targetProgress, progress - maxProgressStep * 1.5);
+            }
+          }
+          // 若同路径前后箱出现重叠，按真实最小间距约束保持 FIFO 顺序
+          if (queueIndex > 0 && progress > prevProgressCeiling) {
+            progress = prevProgressCeiling;
+          }
+          const phase: CargoAnimPhase = elapsedMs < RAW_CRATE_SPAWN_MS ? 'spawn' : 'travel';
+          const phaseProgress =
+            phase === 'spawn' ? Math.max(0, Math.min(1, elapsedMs / RAW_CRATE_SPAWN_MS)) : 1;
+          nextRawMap.set(key, {
+            ...existing,
+            fromId: livePath[0]!,
+            toId: loaderId,
+            path: livePath,
+            progress,
+            elapsedMs,
+            queueIndex,
+            phase,
+            phaseProgress,
+            targetProgress,
+            pathLengthPx: totalLen,
+          });
+          prevProgressCeiling = Math.max(0, progress - 1e-4);
+        } else {
+          // 读档/离线同步或首次直接发现的在带物料：优先使用真实 item.progress，否则按已入队时长估算
+          const gameAgeMs = Math.max(0, s.clockMs - (item.enqueuedAtMs ?? s.clockMs));
+          const initialProgress =
+            typeof item.progress === 'number'
+              ? Math.max(0, Math.min(1, item.progress))
+              : Math.min(
+                  targetProgress,
+                  gameAgeMs <= RAW_CRATE_SPAWN_MS ? 0 : (beltSpeedPxPerSec * (gameAgeMs / 1000)) / totalLen,
+                );
+          const boundedProgress =
+            queueIndex > 0 ? Math.min(prevProgressCeiling, initialProgress) : initialProgress;
+          const phase: CargoAnimPhase = gameAgeMs < RAW_CRATE_SPAWN_MS ? 'spawn' : 'travel';
+          const phaseProgress =
+            phase === 'spawn' ? Math.max(0, Math.min(1, gameAgeMs / RAW_CRATE_SPAWN_MS)) : 1;
+          nextRawMap.set(key, {
+            id: `rawq:${key}`,
+            kind: 'raw',
+            fromId: livePath[0]!,
+            toId: loaderId,
+            path: livePath,
+            progress: boundedProgress,
+            elapsedMs: gameAgeMs,
+            durationMs: RAW_CRATE_SPAWN_MS,
+            createdClockMs: item.enqueuedAtMs ?? s.clockMs,
+            createdWallMs: nowMs,
+            pathKey,
+            seq: item.seq,
+            queueIndex,
+            phase,
+            phaseProgress,
+            targetProgress,
+            pathLengthPx: totalLen,
+          });
+          prevProgressCeiling = Math.max(0, boundedProgress - 1e-4);
         }
       }
-      this.rawParcels = nextRaw;
     }
+    this.rawQueueParcels = nextRawMap;
+
+    // 推进收箱（raw-claim）短暂过渡效果，断路/停线/切档/超时立即丢弃
+    if (this.rawReceiveEffects.length > 0) {
+      const runningLoaderSet = new Set(snap.runningLoaderIds);
+      const connectedLoaderSet = new Set(snap.diagnosis.connectedLoaderIds);
+      const nextRecv: ActiveCargoParcel[] = [];
+      for (const eff of this.rawReceiveEffects) {
+        if (!runningLoaderSet.has(eff.toId) || !connectedLoaderSet.has(eff.toId)) continue;
+        const livePath = findConnectedPathFromSource(ws, eff.toId, eff.fromId);
+        if (!livePath) continue;
+        const dur = Math.max(1, eff.durationMs ?? RAW_CRATE_RECEIVE_MS);
+        const gameElapsed =
+          typeof eff.createdClockMs === 'number' ? s.clockMs - eff.createdClockMs : -1;
+        if (typeof eff.createdClockMs === 'number' && gameElapsed < 0) continue;
+        const wallElapsed =
+          nowMs !== undefined && typeof eff.createdWallMs === 'number'
+            ? Math.max(0, nowMs - eff.createdWallMs)
+            : 0;
+        const stepElapsed = (eff.elapsedMs ?? 0) + stepMs;
+        const elapsed = Math.max(
+          stepElapsed,
+          typeof eff.createdClockMs === 'number' ? gameElapsed : 0,
+          wallElapsed,
+        );
+        if (elapsed < dur) {
+          const pp = Math.max(0, Math.min(1, elapsed / dur));
+          nextRecv.push({
+            ...eff,
+            path: livePath,
+            elapsedMs: elapsed,
+            progress: Math.min(1, (eff.progress ?? 0.92) + (1 - (eff.progress ?? 0.92)) * pp),
+            phase: 'receive',
+            phaseProgress: pp,
+          });
+        }
+      }
+      this.rawReceiveEffects = nextRecv;
+    }
+
+    // 推进仓内直领原料的全程视觉轨迹（spawn -> travel -> receive），断路/停线/超时立即丢弃
+    if (this.rawDirectEffects.length > 0) {
+      const runningLoaderSet = new Set(snap.runningLoaderIds);
+      const connectedLoaderSet = new Set(snap.diagnosis.connectedLoaderIds);
+      const nextDir: ActiveCargoParcel[] = [];
+      for (const eff of this.rawDirectEffects) {
+        if (!runningLoaderSet.has(eff.toId) || !connectedLoaderSet.has(eff.toId)) continue;
+        const livePath = findConnectedPathFromSource(ws, eff.toId, eff.fromId);
+        if (!livePath) continue;
+        const totalLen = Math.max(1, buildCellPathSegments(livePath, ws).totalLength);
+        const travelMs = Math.max(220, (totalLen / beltSpeedPxPerSec) * 1000);
+        const totalDur = RAW_CRATE_SPAWN_MS + travelMs + RAW_CRATE_RECEIVE_MS;
+        const elapsed = (eff.elapsedMs ?? 0) + stepMs;
+        if (elapsed >= totalDur) continue;
+        let phase: CargoAnimPhase;
+        let phaseProgress: number;
+        let progress: number;
+        if (elapsed < RAW_CRATE_SPAWN_MS) {
+          phase = 'spawn';
+          phaseProgress = Math.max(0, Math.min(1, elapsed / RAW_CRATE_SPAWN_MS));
+          progress = 0;
+        } else if (elapsed < RAW_CRATE_SPAWN_MS + travelMs) {
+          phase = 'travel';
+          phaseProgress = 1;
+          progress = Math.max(0, Math.min(1, (elapsed - RAW_CRATE_SPAWN_MS) / travelMs));
+        } else {
+          phase = 'receive';
+          phaseProgress = Math.max(0, Math.min(1, (elapsed - RAW_CRATE_SPAWN_MS - travelMs) / RAW_CRATE_RECEIVE_MS));
+          progress = 1;
+        }
+        nextDir.push({
+          ...eff,
+          path: livePath,
+          pathLengthPx: totalLen,
+          elapsedMs: elapsed,
+          durationMs: totalDur,
+          phase,
+          phaseProgress,
+          progress,
+        });
+      }
+      this.rawDirectEffects = nextDir;
+    }
+
     if (this.outputParcels.length > 0) {
       const nextOut: ActiveCargoParcel[] = [];
       for (const p of this.outputParcels) {
@@ -1141,12 +1451,24 @@ export class WorkshopCargoTracker {
     }
   }
 
+  /** 返回当前严格与真实队列/在制/未过期完工一致的在途货物列表（raw 严格 1:1 等于 ws.rawQueues） */
   getParcels(): ActiveCargoParcel[] {
-    return [...this.rawParcels, ...this.feedParcels.values(), ...this.outputParcels];
+    return [
+      ...this.rawQueueParcels.values(),
+      ...this.feedParcels.values(),
+      ...this.outputParcels,
+    ];
+  }
+
+  /** 返回短暂收箱与仓内直领全程过渡动画（仅供渲染层绘制，不计入在途 rawQueues 数量） */
+  getCargoEffects(): ActiveCargoParcel[] {
+    return [...this.rawDirectEffects, ...this.rawReceiveEffects];
   }
 
   clear(): void {
-    this.rawParcels = [];
+    this.rawQueueParcels.clear();
+    this.rawReceiveEffects = [];
+    this.rawDirectEffects = [];
     this.feedParcels.clear();
     this.outputParcels = [];
   }

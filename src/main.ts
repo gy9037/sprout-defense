@@ -43,6 +43,7 @@ import {
   WORKSHOP_TILE_META,
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
+  getBeltCellQueueStatus,
   evaluateWorkshopForecast,
   getPressAutomationSummary,
   getWorkshopStaffSnapshot,
@@ -1402,6 +1403,14 @@ function productionView(s: GameState): string {
             <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
           </div>
         </div>`;
+      } else if (existing.type === 'belt') {
+        const bq = getBeltCellQueueStatus(s, wsSelected);
+        body += `<div class="ws-pop-sec" data-k="pop-belt-status">
+          ${bq.isRawFeedPath
+            ? `<div>原料排队：<b data-k="pop-belt-queue">${bq.count}/${bq.cap}</b></div>
+               <div class="muted" data-k="pop-belt-reason">${esc(bq.reason)}</div>`
+            : `<div class="muted" data-k="pop-belt-reason">${esc(bq.reason)}</div>`}
+        </div>`;
       } else if (existing.type === 'splitter') {
         body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected, s))}</div>`;
       }
@@ -2491,7 +2500,8 @@ function billDetails(r: Report): string {
   if (r.dismissedIdle + r.dismissedProduction > 0) {
     alerts.push(`因欠薪遣散：待命 ${r.dismissedIdle} 人、制造 ${r.dismissedProduction} 人`);
   }
-  if (r.stopReasons.length > 0) alerts.push(`停工原因：${r.stopReasons.join('；')}`);
+  const uniqueStopReasons = Array.from(new Set(r.stopReasons));
+  if (uniqueStopReasons.length > 0) alerts.push(`停工原因：${uniqueStopReasons.join('；')}`);
 
   const incomeRows: Array<{ label: string; val: number; sub?: string }> = [
     { label: '自动卖弹收入', val: r.autoSoldIncome, sub: r.autoSoldIncome > 0 ? `${fmtNum(r.autoSoldBatches.pistol1 + r.autoSoldBatches.rifle1)} 批` : undefined },
@@ -2511,41 +2521,66 @@ function billDetails(r: Report): string {
     const prodN = r.ammoProduced[rec];
     const soldN = r.autoSoldRounds[rec];
     const deltaN = r.endAmmo[rec] - r.startAmmo[rec];
-    if (prodN === 0 && soldN === 0 && deltaN === 0) continue;
+    const batchesN = r.batchesCompletedByRecipe?.[rec] ?? 0;
+    if (prodN === 0 && soldN === 0 && deltaN === 0 && batchesN === 0) continue;
     ammoRows.push(`<tr>
       <td>${name}</td>
+      <td class="num">${fmtNum(batchesN)} 批</td>
       <td class="num">+${fmtNum(prodN)} 发</td>
       <td class="num">−${fmtNum(soldN)} 发</td>
       <td class="num ${deltaN >= 0 ? 'ok' : 'warn'}">${fmtSigned(deltaN)} 发</td>
     </tr>`);
   }
 
+  const pressStateMeta = {
+    running: ['运转中', 'ok'],
+    waiting: ['正常等料', 'muted'],
+    short_no_autobuy: ['返回时缺料（未开买料）', 'warn'],
+    short_no_money: ['返回时缺料（余额不足）', 'warn'],
+    unconnected: ['未连通', 'warn'],
+    unstaffed: ['无人值守', 'warn'],
+    no_recipe: ['未选配方', 'warn'],
+  };
+  const pressRows = (r.pressReturnStatuses ?? []).map((st) => {
+    const [label, cls] = pressStateMeta[st.state] ?? [st.state, 'muted'];
+    const rec = st.recipe === 'rifle1' ? '步枪弹' : '手枪弹';
+    return `<li data-k="off-press-row" data-cell="${esc(st.cellId)}"><span>(${esc(st.coord)}) ${rec} · 自动买料：${st.autoBuyMaterials ? '开' : '关'}</span><span class="${cls}">${label}</span></li>`;
+  });
+
   const filteredEvents = r.events.filter((e) => !e.includes('周期产出')).slice(-8);
 
   return `    ${
+      ammoRows.length > 0
+        ? `<div class="off-ammo-sec" data-k="off-ammo-summary">
+            <div class="muted" style="font-size:11.5px;margin-bottom:4px">离线实际产销（按弹种汇总，不按台位拆分；自动直售不入库）</div>
+            <table class="off-ammo-table">
+              <tr><th>弹种</th><th class="num">完工批数</th><th class="num">生产</th><th class="num">直售</th><th class="num">净入库</th></tr>
+              ${ammoRows.join('')}
+            </table>
+          </div>`
+        : ''
+    }
+    ${
+      pressRows.length > 0
+        ? `<div class="off-ammo-sec off-press-sec" data-k="off-press-status">
+            <div class="muted" style="font-size:11.5px;margin-bottom:4px">返回时各台状态（仅反映此刻状态，不含逐台产量）</div>
+            <ul class="off-press-list">${pressRows.join('')}</ul>
+          </div>`
+        : ''
+    }
+    ${
       alerts.length > 0
         ? `<div class="off-alerts" data-k="off-alerts">${alerts.map((a) => `<div>⚠ ${esc(a)}</div>`).join('')}</div>`
         : ''
     }
 
     <details class="off-more">
-      <summary>明细（交易、产销与结算记录）</summary>
+      <summary>明细（交易、资源与结算记录）</summary>
       ${
         r.resourceMaterialsGained > 0
           ? `<div class="off-sec" data-k="off-rp-summary" style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid #4a5b56;border-radius:6px;background:rgba(18,27,29,0.72);margin:6px 0;font-size:12.5px">
               <span>资源点原料产出</span>
               <b class="ok">原料 +${fmtNum(r.resourceMaterialsGained)} 份</b>
-            </div>`
-          : ''
-      }
-      ${
-        ammoRows.length > 0
-          ? `<div class="off-sec" style="margin-top:6px">
-              <div class="muted" style="font-size:12px;margin-bottom:4px">分弹种产销明细（共完工 ${fmtNum(r.batchesCompleted)} 批；自动直售不计入库）</div>
-              <table>
-                <tr><th>弹种</th><th class="num">产出</th><th class="num">自动直售</th><th class="num">净入库</th></tr>
-                ${ammoRows.join('')}
-              </table>
             </div>`
           : ''
       }

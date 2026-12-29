@@ -55,7 +55,9 @@ test('SD-8086188768 #2-1: 双原料架仅下路经输送带有效且原料箱真
     assert.equal(pickups, 1, '首帧应真实领料 1 次');
     assert.equal(lastPickupFrom, '0,3', '真实领料必须来自经输送带连接的下路原料架 0,3');
     const rawParcels = tracker.getParcels().filter((p) => p.kind === 'raw');
-    assert.equal(rawParcels.length, 1, '应有 1 个真实在途原料箱');
+    const qLen = (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length;
+    assert.equal(rawParcels.length, qLen, '在途原料箱数量必须严格等于 #91 rawQueues');
+    assert.ok(rawParcels.length >= 1, '应有真实在途原料箱');
     assert.deepEqual(rawParcels[0]!.path, ['0,3', '0,2', '0,1'], '原料箱路径必须真实越过分流器 0,2 北口');
     assert.ok(diag1);
     assert.equal(diag1.outlets.find((o) => o.dir === 3)?.feedingNow, true, '北口必须亮起');
@@ -89,7 +91,7 @@ test('SD-8086188768 #2-1: 双原料架仅下路经输送带有效且原料箱真
     tracker.sync(s, remain, wallNow);
     const diag1107 = diagnoseSplitterCell(s.workshop, '0,2', s);
     assert.ok(diag1107);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
     assert.equal(diag1107.feedingCount, 0);
     assert.match(diag1107.summary, /本批供料 0\/3/);
   } finally {

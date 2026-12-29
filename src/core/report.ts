@@ -1,5 +1,27 @@
 import type { RecipeId } from './config.ts';
 
+export type PressReturnState =
+  | 'running'
+  | 'waiting'
+  | 'short_no_autobuy'
+  | 'short_no_money'
+  | 'unconnected'
+  | 'unstaffed'
+  | 'no_recipe';
+
+/** #21：返回时单台加工台状态快照（仅反映返回此刻状态，绝不包含逐台产量） */
+export interface PressReturnStatus {
+  cellId: string;
+  coord: string;
+  recipe: RecipeId;
+  autoBuyMaterials: boolean;
+  autoSellAmmo: boolean;
+  shortOfMaterials: boolean;
+  shortOfMoney: boolean;
+  waitingForMaterial: boolean;
+  state: PressReturnState;
+}
+
 /** 一段时间推进的账单；在线推进与离线返回共用 */
 export type Salvage = Partial<Record<'materials'|'deviceParts'|'gunParts'|'damagedWeapons'|'workbenchBlueprint'|'damagedTutorialAk47',number>>;
 export interface Report {
@@ -44,10 +66,14 @@ export interface Report {
   /** 已占领资源点周期产出的子弹原料数量（A10 / A12 / A21） */
   resourceMaterialsGained: number;
   batchesCompleted: number;
+  /** #21：按弹种汇总的实际完工批数 */
+  batchesCompletedByRecipe: Record<RecipeId, number>;
   contractsCompleted: number;
   ammoProduced: Record<RecipeId, number>;
   /** RC9：逐台加工台实际完工发数映射（cellId -> rounds），供 UI 仅在真实完工格弹出 +12 */
   producedByPress: Record<string, number>;
+  /** #21：返回时各台加工台状态快照（与离线实际产销严格分离） */
+  pressReturnStatuses: PressReturnStatus[];
   /** 离开期间或结算末产线停工原因（A12 离线账单） */
   stopReasons: string[];
   events: string[];
@@ -84,9 +110,11 @@ export function emptyReport(): Report {
     materialsGained: 0,
     resourceMaterialsGained: 0,
     batchesCompleted: 0,
+    batchesCompletedByRecipe: { pistol1: 0, rifle1: 0 },
     contractsCompleted: 0,
     ammoProduced: { pistol1: 0, rifle1: 0 },
     producedByPress: {},
+    pressReturnStatuses: [],
     stopReasons: [],
     events: [],
   };

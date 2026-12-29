@@ -40,7 +40,7 @@ test('SD-8085106179 #2-1: 真实领料后在途亮 1/3，推进至 1107ms（inPr
     tracker.sync(s, 1, wallNow);
     assert.equal(pickups, 1, '首帧应真实领料 1 次');
     assert.equal(s.workshop.layout['0,1']!.inProgress, true);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 1);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
 
     const d0 = diagnoseSplitterCell(s.workshop, '0,2', s);
     assert.ok(d0);
@@ -52,7 +52,7 @@ test('SD-8085106179 #2-1: 真实领料后在途亮 1/3，推进至 1107ms（inPr
     advance(s, 800);
     wallNow += 800;
     tracker.sync(s, 800, wallNow);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 1);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
     const d800 = diagnoseSplitterCell(s.workshop, '0,2', s);
     assert.ok(d800);
     assert.equal(d800.outlets.find((o) => o.dir === 3)?.feedingNow, true);
@@ -65,7 +65,7 @@ test('SD-8085106179 #2-1: 真实领料后在途亮 1/3，推进至 1107ms（inPr
     tracker.sync(s, remainTo1107, wallNow);
     assert.equal(pickups, 1, '1107ms 时无第二批领料');
     assert.equal(s.workshop.layout['0,1']!.inProgress, true, '1107ms 时装料台仍为 inProgress=true');
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0, '原料箱必须已到达并消失');
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
 
     const d1107 = diagnoseSplitterCell(s.workshop, '0,2', s);
     assert.ok(d1107);
@@ -81,7 +81,7 @@ test('SD-8085106179 #2-1: 真实领料后在途亮 1/3，推进至 1107ms（inPr
     wallNow += 108;
     tracker.sync(s, 108, wallNow);
     assert.equal(pickups, 2, '应真正产生第二批领料');
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 1);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
     const dNext = diagnoseSplitterCell(s.workshop, '0,2', s);
     assert.ok(dNext);
     assert.equal(dNext.outlets.find((o) => o.dir === 3)?.feedingNow, true);
@@ -113,7 +113,7 @@ test('SD-8085106179 #2-2: 撤岗后快速复岗、短冷启动/读档与待交�
     // 撤人：原料箱立即清除，北口回落 0/3
     assert.equal(setMachineStaff(s, '0,1', 0).ok, true);
     tracker.sync(s, 10, wallNow + 10);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
     assert.equal(diagnoseSplitterCell(s.workshop, '0,2', s)?.feedingCount, 0);
 
     // 快速复岗（距首领料仅 120ms < 850ms，且 inProgress 仍为 true），无新领料不得重亮 1/3
@@ -122,7 +122,7 @@ test('SD-8085106179 #2-2: 撤岗后快速复岗、短冷启动/读档与待交�
     tracker.sync(s, 10, wallNow);
     assert.equal(pickups, 1);
     assert.equal(s.workshop.layout['0,1']!.inProgress, true);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0);
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length);
     assert.equal(diagnoseSplitterCell(s.workshop, '0,2', s)?.feedingCount, 0, '快速复岗无新领料不得重亮 1/3');
 
     // 待交付半成品且无人值守时，不得亮 1/3

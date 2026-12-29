@@ -226,13 +226,17 @@ test('SD-8066312097 #5: 双料架布局严禁原料箱走无效直贴路径，�
   // 指定直贴料架 (0,1) 必须返回 null
   assert.equal(findConnectedPathFromSource(s.workshop, '1,1', '0,1'), null);
 
-  // 触发原料箱事件并验证断带立即停止渲染
+  // 触发真实 raw-enqueue 原料箱事件并验证断带立即停止渲染
   const tracker = new WorkshopCargoTracker();
+  s.workshop.rawQueues = { '1,3->1,1': [{ seq: 1, enqueuedAtMs: s.clockMs, qty: 1 }] };
   tracker.onFlowEvent(s.workshop, {
-    kind: 'pickup',
-    fromId: 'source',
+    kind: 'raw-enqueue',
+    fromId: '1,3',
     toId: '1,1',
     recipe: 'pistol1',
+    pathKey: '1,3->1,1',
+    seq: 1,
+    qty: 1,
     clockMs: s.clockMs,
     atClockMs: s.clockMs,
   }, 100);

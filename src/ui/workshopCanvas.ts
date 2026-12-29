@@ -89,21 +89,31 @@ function bolt(c: CanvasRenderingContext2D, x: number, y: number, r = 3): void {
 function drawRawCrate(c: CanvasRenderingContext2D, x: number, y: number): void {
   c.save();
   c.translate(x, y);
-  // 阴影
+  // 投影
   box(c, -21, -13, 44, 29, '#050b0eb8', 4);
-  // 橄榄钢铆接原料箱主体（与铜锭半成品、亮黄弹药箱显著区分）
-  box(c, -22, -14, 44, 28, '#26342e', 3);
-  box(c, -20, -12, 40, 24, grad(c, -20, -12, 40, 24, '#5a7364', '#394f44', '#26352e'), 2.5);
-  // 交叉加固钢带
-  box(c, -20, -2, 40, 4, '#1b2621');
-  box(c, -2, -12, 4, 24, '#1b2621');
-  // 四角黄铜护角
-  for (const [cx, cy] of [[-20, -12], [14, -12], [-20, 6], [14, 6]] as const) {
-    box(c, cx, cy, 6, 6, '#c59d54', 1);
+  // 敞口原料箱外沿（橄榄木/钢混合框架，与封闭弹药箱显著区分）
+  box(c, -22, -14, 44, 28, '#2b332d', 3);
+  box(c, -20, -12, 40, 24, grad(c, -20, -12, 40, 24, '#6b7d6e', '#4c5e50', '#314036'), 2);
+  // 深凹敞口内腔
+  box(c, -16, -9, 32, 18, '#171d1a', 1.5);
+  box(c, -15, -8, 30, 16, '#212824', 1);
+  // 内腔可见堆叠原料：钢灰废料棒 + 铜琥珀原矿块 + 黄铜碎粒高光
+  box(c, -13, -6, 11, 5, '#6d7a80', 1);
+  box(c, -12, -5.5, 9, 2, '#9eb0b8', 0.5);
+  poly(c, '#c47b3b', -2, -7, 6, -5, 7, 1, -1, 2, -4, -3);
+  poly(c, '#f0be6a', 0, -5.5, 4.5, -4, 4, -1, 0, -1);
+  poly(c, '#a86431', 5, -6, 13, -4, 12, 3, 5, 2);
+  poly(c, '#e6b25e', 6.5, -4.5, 11, -3.5, 10, 0.5, 6.5, 0);
+  poly(c, '#8f9994', -13, 0, -4, -1, -2, 6, -12, 6);
+  poly(c, '#c9d4ce', -11, 1, -5.5, 0.5, -4.5, 3, -10.5, 3.5);
+  poly(c, '#d99142', -2, 1, 7, 1, 8, 6.5, -3, 6);
+  poly(c, '#fff1cc', 0, 2, 4.5, 2, 5, 4, -0.5, 4);
+  dot(c, 10.5, 4.2, 2.6, '#d99b4e');
+  dot(c, 10, 3.6, 1.3, '#fff1cc');
+  // 四角黄铜护角（敞口边框）
+  for (const [cx, cy] of [[-20, -12], [15, -12], [-20, 7], [15, 7]] as const) {
+    box(c, cx, cy, 5, 5, '#c59d54', 1);
   }
-  // 顶部原料菱形徽记（琥珀色原矿/废料）
-  poly(c, '#f0be6a', 0, -7, 8, 0, 0, 7, -8, 0);
-  poly(c, '#fff1cc', 0, -4, 4, 0, 0, 4, -4, 0);
   c.restore();
 }
 
@@ -747,10 +757,10 @@ export class WorkshopCanvasController {
     this.ensureStateBound(s);
     const now = performance.now();
     this.cargo.onFlowEvent(s.workshop, ev, now);
-    if (!ev.toId || (ev.kind !== 'pickup' && ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
+    if (!ev.toId || (ev.kind !== 'pickup' && ev.kind !== 'raw-enqueue' && ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
     const path =
-      ev.kind === 'pickup'
-        ? findConnectedPathFromSource(s.workshop, ev.toId)
+      ev.kind === 'pickup' || ev.kind === 'raw-enqueue'
+        ? findConnectedPathFromSource(s.workshop, ev.toId, ev.fromId !== 'source' ? ev.fromId : undefined)
         : findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
     if (!path) return;
     const passes = extractSplitterPassesOnPath(s.workshop, path);
@@ -866,22 +876,40 @@ export class WorkshopCanvasController {
     this.cargo.sync(s, dt * 1000, now);
 
     const activeParcels = this.cargo.getParcels();
+    const cargoEffects = this.cargo.getCargoEffects();
 
     // 2. 全局多 Pass 分层绘制连续履带链与汇流支轨（Pass 1 护轨外框 -> Pass 2 融通履面 -> Pass 3 链板箭头 + 载货支路置顶）
     drawBeltGraphMultiPass(c, graph, this.travel, activeParcels, ws);
 
     for (const cp of graph.couplers) drawCoupler(c, cp);
 
-    // 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
-    for (const parcel of activeParcels) {
+    // 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，含原料出箱/移动/收箱动画）
+    for (const parcel of [...activeParcels, ...cargoEffects]) {
       const pt = sampleCellPathPoint(parcel.path, parcel.progress, ws);
       if (!pt) continue;
       c.save();
       c.translate(pt.x, pt.y);
       c.rotate(pt.angle);
-      if (parcel.kind === 'rounds') drawRounds(c, 0, 0);
-      else if (parcel.kind === 'raw') drawRawCrate(c, 0, 0);
-      else drawIngot(c, 0, 0);
+      if (parcel.kind === 'raw') {
+        if (parcel.phase === 'spawn') {
+          const t = Math.max(0, Math.min(1, parcel.phaseProgress ?? 1));
+          const ease = 1 - (1 - t) * (1 - t);
+          c.globalAlpha = 0.35 + 0.65 * ease;
+          const sc = 0.72 + 0.28 * ease;
+          c.scale(sc, sc);
+        } else if (parcel.phase === 'receive') {
+          const t = Math.max(0, Math.min(1, parcel.phaseProgress ?? 0));
+          const ease = t * t;
+          c.globalAlpha = Math.max(0, 1 - ease);
+          const sc = 1 - 0.32 * ease;
+          c.scale(sc, sc);
+        }
+        drawRawCrate(c, 0, 0);
+      } else if (parcel.kind === 'rounds') {
+        drawRounds(c, 0, 0);
+      } else {
+        drawIngot(c, 0, 0);
+      }
       c.restore();
     }
 
