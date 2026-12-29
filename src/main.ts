@@ -43,6 +43,7 @@ import {
   WORKSHOP_TILE_META,
   diagnoseSplitterCell,
   evaluateWorkshopBalance,
+  getBeltCellQueueStatus,
   evaluateWorkshopForecast,
   getPressAutomationSummary,
   getWorkshopStaffSnapshot,
@@ -1401,6 +1402,14 @@ function productionView(s: GameState): string {
             <b data-k="pop-loader-staff">👤 ${effStaff}/${PRESS_MAX_STAFF}${effStaff > 0 ? ` · ${mult.toFixed(1)}×` : ' · 停机'}</b>
             <button data-ws-staff-delta="1" ${effStaff >= PRESS_MAX_STAFF || snap.idlePersons <= 0 ? 'disabled' : ''}>＋</button>
           </div>
+        </div>`;
+      } else if (existing.type === 'belt') {
+        const bq = getBeltCellQueueStatus(s, wsSelected);
+        body += `<div class="ws-pop-sec" data-k="pop-belt-status">
+          ${bq.isRawFeedPath
+            ? `<div>原料排队：<b data-k="pop-belt-queue">${bq.count}/${bq.cap}</b></div>
+               <div class="muted" data-k="pop-belt-reason">${esc(bq.reason)}</div>`
+            : `<div class="muted" data-k="pop-belt-reason">${esc(bq.reason)}</div>`}
         </div>`;
       } else if (existing.type === 'splitter') {
         body += `<div class="ws-pop-sec">${splitterGuideHtml(existing.dir, diagnoseSplitterCell(ws, wsSelected, s))}</div>`;
