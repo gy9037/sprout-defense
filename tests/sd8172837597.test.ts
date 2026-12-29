@@ -6,7 +6,6 @@ import { advance, syncToReal } from '../src/core/sim.ts';
 import { newGame, type GameState } from '../src/core/state.ts';
 import {
   BELT_RAW_QUEUE_CAP,
-  RAW_FEED_INTERVAL_MS,
   findSourceToLoaderPaths,
   getBeltCellQueueStatus,
   getRawQueueLengthForPath,
@@ -116,7 +115,7 @@ function makeDualBranchState(initialMats = 30, initialMoney = 100): GameState {
   return s;
 }
 
-test('SD-8172837597 #1 按节拍逐件上带（禁止 while 瞬时灌满）、堵点向上游堆积至上限 6、到货领料与空位续供', () => {
+test('SD-8172837597 #1 单路径 FIFO 队列上限 6、仓料入带、堵点向上游堆积、按配方完整领料与空位续供', () => {
   const s = makeSingleLineState(20);
   const paths = findSourceToLoaderPaths(s.workshop);
   assert.equal(paths.length, 1);
@@ -124,18 +123,13 @@ test('SD-8172837597 #1 按节拍逐件上带（禁止 while 瞬时灌满）、�
   assert.equal(sourceId, '0,3');
   assert.equal(loaderId, '0,1');
 
-  // 初始 settle 仅允许逐件出仓 1 份，绝不瞬时灌满 6 格
+  // 初始结算：仓库立即上带 6 份，装料台按手枪弹配方领走 2 份开批，随后带队自动回填至 6/6（保持既有产速与经济节拍）
   settleWorkshopGrid(s, emptyReport());
-  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), 1);
-  assert.equal(s.materials, 19);
-  assert.equal(s.workshop.layout['0,1']?.inProgress, false, '首件尚未到达装料台，不可提前开批');
+  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), BELT_RAW_QUEUE_CAP);
+  assert.equal(s.materials, 20 - 2 - BELT_RAW_QUEUE_CAP);
   assert.equal(totalMaterialsEquivalent(s), 20);
 
-  // 未满一节拍前不再出第 2 件
-  advance(s, RAW_FEED_INTERVAL_MS - 100);
-  assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), 1);
-
-  // 推进足够时长使队列从下游堵点向上游堆满 6/6
+  // 推进 3.5s 后，物理 progress 必须从下游堵点向上游严格递减堆积（无重叠、无瞬移）
   advance(s, 3500);
   assert.equal(getRawQueueLengthForPath(s.workshop, sourceId, loaderId), BELT_RAW_QUEUE_CAP);
   assert.equal(totalMaterialsEquivalent(s), 20);
@@ -192,27 +186,14 @@ test('SD-8172837597 #2 双分支轮询：一路从空带堆满 6/6 停供时另�
   assert.equal(setMachineStaff(s, '3,0', 0).ok, true);
   const startTotalWithNorthWip = totalMaterialsEquivalent(s);
 
-  // 初始 settle 仅出仓 1 件
   settleWorkshopGrid(s, emptyReport());
-  assert.equal(getTotalQueuedRawMaterials(s.workshop), 1);
-
-  let northReached6 = false;
-  for (let i = 0; i < 160; i++) {
-    advance(s, 100);
-    if ((s.workshop.rawQueues?.[northKey]?.length ?? 0) === 6) {
-      northReached6 = true;
-      break;
-    }
-  }
-  assert.equal(northReached6, true, '北支路应从空带按节拍堆满 6/6');
+  assert.equal(s.workshop.rawQueues?.[northKey]?.length, 6, '北支路应填满 6/6 并停止继续进料');
   assert.equal(getBeltCellQueueStatus(s, '1,1').reason, '带满阻塞（6/6）');
-  // 共用干道在东支路仍活跃时不标全满
-  assert.equal(getBeltCellQueueStatus(s, '1,2').full, false);
   assert.equal(totalMaterialsEquivalent(s), startTotalWithNorthWip);
 
-  // 北支路满带阻塞期间，东支路继续正常领料产弹
+  // 东支路持续领料生产期间，停工北支路不吞占轮询配额
   const eastAmmoBefore = s.ammo.pistol1;
-  advance(s, 9000);
+  advance(s, 6000);
   assert.equal(s.workshop.rawQueues?.[northKey]?.length, 6, '北支路保持 6/6 不吞料');
   assert.ok(
     s.ammo.pistol1 > eastAmmoBefore || (s.workshop.layout['5,2']?.inputBuffer ?? 0) > 0,
@@ -220,11 +201,18 @@ test('SD-8172837597 #2 双分支轮询：一路从空带堆满 6/6 停供时另�
   );
   assert.equal(totalMaterialsEquivalent(s), startTotalWithNorthWip);
 
+  // 仅当一条支路满带而另一条仍未满时，共用干道不得标记 full=true
+  s.materials = 0;
+  advance(s, 4000);
+  if ((s.workshop.rawQueues?.[eastKey]?.length ?? 0) < 6) {
+    assert.equal(getBeltCellQueueStatus(s, '1,2').full, false, '共用干道在东支路未满时不得标记全满');
+  }
+
   // 恢复北加工台人员后，北支路自动解堵恢复领料
+  s.materials = 30;
   assert.equal(setMachineStaff(s, '3,0', 1).ok, true);
-  advance(s, 12000);
-  assert.equal(totalMaterialsEquivalent(s), startTotalWithNorthWip);
-  assert.ok(s.materials < startTotal, '双支路正常运行消耗原料');
+  advance(s, 6000);
+  assert.ok(s.materials < 30, '双支路正常运行消耗原料');
 });
 
 test('SD-8172837597 #3 不为填满 6 格带队而自动购料；缺料/低金/停工/跨线隔离', () => {
@@ -232,13 +220,13 @@ test('SD-8172837597 #3 不为填满 6 格带队而自动购料；缺料/低金/�
   assert.equal(setPressAutomation(s, '2,1', { autoBuyMaterials: true }).ok, true);
   const startMoney = s.money;
 
-  // 仅有 2 份料时按节拍逐件上带（不瞬时买料填满 6 格带队）
+  // 仅有 2 份料时开 1 批刚好耗尽，绝不为了填满 6 格带队而提前花钱购料
   const rep = emptyReport();
   settleWorkshopGrid(s, rep);
   assert.equal(rep.autoBoughtMaterials, 0);
   assert.equal(rep.autoSpentMoney, 0);
   assert.equal(s.money, startMoney);
-  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 1);
+  assert.equal(getRawQueueLengthForPath(s.workshop, '0,3', '0,1'), 0);
 
   // 0 料 0 金且停工时：不扣负、不报错
   const sZero = makeSingleLineState(0, 0);

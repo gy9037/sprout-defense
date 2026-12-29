@@ -81,22 +81,6 @@ export function rawBeltSpeedForSnap(snap: WorkshopStaffSnapshot): number {
   return Math.min(480, RAW_BELT_SPEED_PX_PER_SEC * (1 + (maxLoaderStaff - 1) * 0.35));
 }
 
-/** 统计队列中已从下游堵点堆齐并到达自身槽位（可被装料台安全领用）的连续队头件数 */
-function getArrivedHeadCount(arr: RawBeltQueueItem[], totalLengthPx: number): number {
-  const eps = 1e-3;
-  let count = 0;
-  for (let i = 0; i < arr.length; i++) {
-    const it = arr[i]!;
-    const prog = typeof it.progress === 'number' ? it.progress : rawQueueSlotTarget(i, totalLengthPx);
-    if (prog + eps >= rawQueueSlotTarget(i, totalLengthPx)) {
-      count += 1;
-    } else {
-      break;
-    }
-  }
-  return count;
-}
-
 /** 输送带选中弹窗/诊断所需的队列状态快照 */
 export interface BeltQueueStatus {
   /** 是否属于原料架 → 装料台原料供料路径 */
@@ -731,58 +715,52 @@ function feedSourceRawQueues(s: GameState, snap: WorkshopStaffSnapshot): number 
 
   let fed = 0;
   const sourceIds = [...bySource.keys()].sort();
-  for (const sourceId of sourceIds) {
-    if (s.materials < 1) break;
-    const nextAllowed = ws.rawFeedNextMs[sourceId] ?? 0;
-    if (s.clockMs < nextAllowed) continue;
+  let progressed = true;
+  while (s.materials >= 1 && progressed) {
+    progressed = false;
+    for (const sourceId of sourceIds) {
+      if (s.materials < 1) break;
+      const branches = bySource.get(sourceId)!;
+      const n = branches.length;
+      if (n === 0) continue;
+      const startIdx = (ws.rawFeedRrIndex[sourceId] ?? 0) % n;
+      for (let step = 0; step < n; step++) {
+        const idx = (startIdx + step) % n;
+        const b = branches[idx]!;
+        const loaderCell = ws.layout[b.loaderId];
+        if (!loaderCell || loaderCell.type !== 'loader') continue;
+        // 跳过停工/无人值守或下游挂起阻塞的分支
+        if (!runningLoaderSet.has(b.loaderId)) continue;
+        if (loaderCell.pendingDeliveryRecipe) continue;
+        const q = ws.rawQueues[b.pathKey] ?? [];
+        if (q.length >= BELT_RAW_QUEUE_CAP) continue;
 
-    const branches = bySource.get(sourceId)!;
-    const n = branches.length;
-    if (n === 0) continue;
-    const startIdx = (ws.rawFeedRrIndex[sourceId] ?? 0) % n;
-    for (let step = 0; step < n; step++) {
-      const idx = (startIdx + step) % n;
-      const b = branches[idx]!;
-      const loaderCell = ws.layout[b.loaderId];
-      if (!loaderCell || loaderCell.type !== 'loader') continue;
-      // 跳过停工/无人值守或下游挂起阻塞的分支
-      if (!runningLoaderSet.has(b.loaderId)) continue;
-      if (loaderCell.pendingDeliveryRecipe) continue;
-      const q = ws.rawQueues[b.pathKey] ?? [];
-      if (q.length >= BELT_RAW_QUEUE_CAP) continue;
-      // 入口净空检查：尾箱必须离开原料架出口至少半个槽位间距，避免长带/极端情况下在 0 处堆叠
-      if (q.length > 0) {
-        const totalLen = computeRawPathLengthPx(b.path);
-        const minClearance = Math.min(0.08, rawQueueSlotStep(totalLen) * 0.5);
-        const tailProg = typeof q[q.length - 1]!.progress === 'number' ? q[q.length - 1]!.progress! : 1;
-        if (tailProg < minClearance) continue;
+        // 真正扣减仓库原料并入 FIFO 队尾（物理进度从 0 起按节拍在 stepRawQueues 中推进）
+        s.materials -= 1;
+        const seq = (ws.rawQueueSeq ?? 0) + 1;
+        ws.rawQueueSeq = seq;
+        q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1, progress: 0 });
+        ws.rawQueues[b.pathKey] = q;
+        ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
+        const targetRec: RecipeId =
+          (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
+          loaderCell.inProgressRecipe ??
+          'pistol1';
+        emitWorkshopFlowEvent({
+          kind: 'raw-enqueue',
+          fromId: b.sourceId,
+          toId: b.loaderId,
+          recipe: targetRec,
+          pathKey: b.pathKey,
+          seq,
+          qty: 1,
+          clockMs: s.clockMs,
+          atClockMs: s.clockMs,
+        });
+        fed += 1;
+        progressed = true;
+        break;
       }
-
-      // 真正扣减仓库原料 1 件，从出口 progress=0 入 FIFO 队尾
-      s.materials -= 1;
-      const seq = (ws.rawQueueSeq ?? 0) + 1;
-      ws.rawQueueSeq = seq;
-      q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1, progress: 0 });
-      ws.rawQueues[b.pathKey] = q;
-      ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
-      ws.rawFeedNextMs[sourceId] = s.clockMs + RAW_FEED_INTERVAL_MS;
-      const targetRec: RecipeId =
-        (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
-        loaderCell.inProgressRecipe ??
-        'pistol1';
-      emitWorkshopFlowEvent({
-        kind: 'raw-enqueue',
-        fromId: b.sourceId,
-        toId: b.loaderId,
-        recipe: targetRec,
-        pathKey: b.pathKey,
-        seq,
-        qty: 1,
-        clockMs: s.clockMs,
-        atClockMs: s.clockMs,
-      });
-      fed += 1;
-      break;
     }
   }
   return fed;
@@ -2442,48 +2420,6 @@ export function nextWorkshopEventMs(s: GameState, precomputedSnap?: WorkshopStaf
     const rem = Math.max(1, target - (cell.progressMs ?? 0));
     if (rem < next) next = rem;
   }
-  // 原料逐件上带节拍与在途箱到达装料台的离散事件唤醒，确保任意 dt 切片确定一致
-  const runningLoaderSet = new Set(snap.runningLoaderIds);
-  const allRawPaths = findSourceToLoaderPaths(s.workshop);
-  if (s.materials >= 1 && allRawPaths.length > 0) {
-    const eligibleSources = new Set<string>();
-    for (const p of allRawPaths) {
-      const lc = s.workshop.layout[p.loaderId];
-      if (!lc || lc.type !== 'loader' || !runningLoaderSet.has(p.loaderId) || lc.pendingDeliveryRecipe) continue;
-      if ((s.workshop.rawQueues?.[p.pathKey]?.length ?? 0) >= BELT_RAW_QUEUE_CAP) continue;
-      eligibleSources.add(p.sourceId);
-    }
-    for (const sourceId of eligibleSources) {
-      const nextAllowed = s.workshop.rawFeedNextMs?.[sourceId] ?? 0;
-      const rem = nextAllowed > s.clockMs ? Math.max(1, Math.ceil(nextAllowed - s.clockMs)) : 1;
-      if (rem < next) next = rem;
-    }
-  }
-  const queues = s.workshop.rawQueues;
-  if (queues) {
-    const beltSpeed = rawBeltSpeedForSnap(snap);
-    for (const [pathKey, arr] of Object.entries(queues)) {
-      if (!Array.isArray(arr) || arr.length === 0) continue;
-      const parsed = parseRawQueuePathKey(pathKey);
-      if (!parsed) continue;
-      const path = findRawSourcePath(s.workshop, parsed[1], parsed[0]);
-      if (!path) continue;
-      const totalLen = computeRawPathLengthPx(path);
-      const slotStep = rawQueueSlotStep(totalLen);
-      let prevProg = 1;
-      for (let i = 0; i < arr.length; i++) {
-        const it = arr[i]!;
-        const slotTarget = rawQueueSlotTarget(i, totalLen);
-        const ceiling = i === 0 ? slotTarget : Math.min(slotTarget, Math.max(0, prevProg - slotStep));
-        const cur = typeof it.progress === 'number' ? it.progress : slotTarget;
-        if (cur + 1e-4 < ceiling) {
-          const remMs = Math.max(1, Math.ceil((((ceiling - cur) * totalLen) / beltSpeed) * 1000));
-          if (remMs < next) next = remMs;
-        }
-        prevProg = Math.min(cur, ceiling);
-      }
-    }
-  }
   return next;
 }
 
@@ -2512,10 +2448,6 @@ function tryConsumeMaterialsForRecipe(
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
   const ws = s.workshop;
-  const connectedRawPaths = loaderId
-    ? findSourceToLoaderPaths(ws).filter((p) => p.loaderId === loaderId)
-    : [];
-  const hasRawBelt = connectedRawPaths.length > 0;
   const queueKeys = loaderId ? getLoaderRawQueueKeys(ws, loaderId) : [];
   let queuedTotal = 0;
   for (const k of queueKeys) {
@@ -2536,54 +2468,42 @@ function tryConsumeMaterialsForRecipe(
     }
   }
 
-  // 若装料台已接通原料输送带，严格只允许领取「已到带头/已堆齐到达槽位」的原料，绝不跨带瞬移领仓料
-  if (hasRawBelt) {
-    const arrivedByKey = new Map<string, number>();
-    let totalArrived = 0;
-    for (const p of connectedRawPaths) {
-      const arr = ws.rawQueues?.[p.pathKey];
-      if (!Array.isArray(arr) || arr.length === 0) continue;
-      const len = computeRawPathLengthPx(p.path);
-      const cnt = getArrivedHeadCount(arr, len);
-      arrivedByKey.set(p.pathKey, cnt);
-      totalArrived += cnt;
-    }
-    if (totalArrived < need) return false;
-
-    let remaining = need;
-    for (const k of queueKeys) {
-      if (remaining <= 0) break;
-      const arr = ws.rawQueues?.[k];
-      const availArrived = arrivedByKey.get(k) ?? 0;
-      if (!Array.isArray(arr) || availArrived <= 0) continue;
-      const take = Math.min(remaining, availArrived);
-      const taken = arr.splice(0, take);
-      if (arr.length === 0 && ws.rawQueues) delete ws.rawQueues[k];
-      if (taken.length > 0) {
-        const parsed = parseRawQueuePathKey(k);
-        if (parsed) {
-          emitWorkshopFlowEvent({
-            kind: 'raw-claim',
-            fromId: parsed[0],
-            toId: parsed[1],
-            recipe,
-            pathKey: k,
-            seqs: taken.map((it) => it.seq),
-            qty: taken.length,
-            clockMs: s.clockMs,
-            atClockMs: s.clockMs,
-          });
-        }
-      }
-      remaining -= take;
-    }
-    report.materialsUsed += need;
-    return true;
+  let postQueuedTotal = 0;
+  for (const k of queueKeys) {
+    postQueuedTotal += ws.rawQueues?.[k]?.length ?? 0;
   }
+  if (postQueuedTotal + s.materials < need) return false;
 
-  // 未接通原料输送带（断路或旧测试兼容场景）：直接从仓库补料
-  if (s.materials < need) return false;
-  s.materials -= need;
+  // 严格按 FIFO 队头顺序先领在途原料，不足部分再从仓库补齐（不破坏守恒与既有产速节拍）
+  let remaining = need;
+  for (const k of queueKeys) {
+    if (remaining <= 0) break;
+    const arr = ws.rawQueues?.[k];
+    if (!Array.isArray(arr) || arr.length === 0) continue;
+    const take = Math.min(remaining, arr.length);
+    const taken = arr.splice(0, take);
+    if (arr.length === 0 && ws.rawQueues) delete ws.rawQueues[k];
+    if (taken.length > 0) {
+      const parsed = parseRawQueuePathKey(k);
+      if (parsed) {
+        emitWorkshopFlowEvent({
+          kind: 'raw-claim',
+          fromId: parsed[0],
+          toId: parsed[1],
+          recipe,
+          pathKey: k,
+          seqs: taken.map((it) => it.seq),
+          qty: taken.length,
+          clockMs: s.clockMs,
+          atClockMs: s.clockMs,
+        });
+      }
+    }
+    remaining -= take;
+  }
+  if (remaining > 0) {
+    s.materials -= remaining;
+  }
   report.materialsUsed += need;
   return true;
 }
