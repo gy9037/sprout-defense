@@ -5,7 +5,7 @@ import { syncToReal } from './sim.ts';
 import type { Report } from './report.ts';
 import { localDayKey } from './market.ts';
 import { MAP_TILE_IDS, RECIPES, type RecipeId } from './config.ts';
-import { PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, cloneStructuralLayout, createDefaultWorkshopGrid, diagnoseWorkshopGrid } from './workshopGrid.ts';
+import { BELT_RAW_QUEUE_CAP, PRESS_BUFFER_CAP, WORKSHOP_SCHEMA_VERSION, cloneStructuralLayout, createDefaultWorkshopGrid, diagnoseWorkshopGrid, type RawBeltQueueItem } from './workshopGrid.ts';
 import { createInitialWorld, patchWorldResourcePoints } from './world.ts';
 
 /** 最小键值存储接口；浏览器传 localStorage，测试传内存实现 */
@@ -89,6 +89,50 @@ export function deserialize(raw: string): GameState {
           }),
         );
 
+        // SD-8172837597 (#91)：旧存档缺省 rawQueues 时安全初始化为空对象，完整保留所有既有 inProgress/WIP 批次
+        const restoredQueues: Record<string, RawBeltQueueItem[]> = {};
+        let maxSeq = typeof rawWs.rawQueueSeq === 'number' && Number.isFinite(rawWs.rawQueueSeq)
+          ? Math.max(0, Math.floor(rawWs.rawQueueSeq))
+          : 0;
+        if (rawWs.rawQueues && typeof rawWs.rawQueues === 'object') {
+          for (const [k, arr] of Object.entries(rawWs.rawQueues)) {
+            if (!Array.isArray(arr) || arr.length === 0) continue;
+            const kept: RawBeltQueueItem[] = [];
+            for (const it of arr) {
+              if (!it || typeof it !== 'object') continue;
+              const seq = typeof it.seq === 'number' && Number.isFinite(it.seq) ? Math.max(1, Math.floor(it.seq)) : (maxSeq + 1);
+              if (seq > maxSeq) maxSeq = seq;
+              const enqueuedAtMs = typeof it.enqueuedAtMs === 'number' && Number.isFinite(it.enqueuedAtMs) ? Math.max(0, it.enqueuedAtMs) : 0;
+              const progress =
+                typeof it.progress === 'number' && Number.isFinite(it.progress)
+                  ? Math.max(0, Math.min(1, it.progress))
+                  : undefined;
+              if (kept.length < BELT_RAW_QUEUE_CAP) {
+                kept.push({ seq, enqueuedAtMs, qty: 1, ...(progress !== undefined ? { progress } : {}) });
+              } else {
+                refundedLegacyMaterials += 1;
+              }
+            }
+            if (kept.length > 0) restoredQueues[k] = kept;
+          }
+        }
+        const restoredRr: Record<string, number> = {};
+        if (rawWs.rawFeedRrIndex && typeof rawWs.rawFeedRrIndex === 'object') {
+          for (const [k, v] of Object.entries(rawWs.rawFeedRrIndex)) {
+            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+              restoredRr[k] = Math.floor(v);
+            }
+          }
+        }
+        const restoredFeedNext: Record<string, number> = {};
+        if (rawWs.rawFeedNextMs && typeof rawWs.rawFeedNextMs === 'object') {
+          for (const [k, v] of Object.entries(rawWs.rawFeedNextMs)) {
+            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+              restoredFeedNext[k] = v;
+            }
+          }
+        }
+
         const nextWs = {
           ...defaultWs,
           ...rawWs,
@@ -97,6 +141,10 @@ export function deserialize(raw: string): GameState {
           history: Array.isArray(rawWs.history)
             ? rawWs.history.map((h) => cloneStructuralLayout(h ?? {}, legacyAuto))
             : [],
+          rawQueues: restoredQueues,
+          rawQueueSeq: maxSeq,
+          rawFeedRrIndex: restoredRr,
+          rawFeedNextMs: restoredFeedNext,
         };
         delete (nextWs as { semiFinished?: unknown }).semiFinished;
 

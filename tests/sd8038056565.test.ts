@@ -210,7 +210,8 @@ test('SD-8038056565-4: 离线账单收起态不提前展开灯塔周期明细，
   const mainSrc = fs.readFileSync('src/main.ts', 'utf8');
   const billIdx = mainSrc.indexOf('function billDetails(r: Report)');
   assert.ok(billIdx > 0);
-  const billSlice = mainSrc.slice(billIdx, billIdx + 4200);
+  const billEnd = mainSrc.indexOf('function offlineView', billIdx);
+  const billSlice = mainSrc.slice(billIdx, billEnd > billIdx ? billEnd : billIdx + 6000);
   const detailsPos = billSlice.indexOf('<details class="off-more">');
   assert.ok(detailsPos > 0);
   const returnPos = billSlice.indexOf('return `');
