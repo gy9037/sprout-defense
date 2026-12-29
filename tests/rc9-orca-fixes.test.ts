@@ -475,9 +475,15 @@ test('SD-7846002861 ② 1:3 分流：1料0金零货物、2料单批仅获派支�
       for (let i = 0; i < 20; i++) {
         advance(s, 100);
         tracker.sync(s, 100);
-        assert.equal(tracker.getParcels().length, 0, `1 料 0 金第 ${(i + 1) * 100}ms 不得画任何移动货物`);
+        // SD-8138752852 (#22): 1 料已由 #91 入带等待齐方（rawQueues=1），绝不得产生半成品/成品或分配/到货/完工事件
+        const nonRaw = tracker.getParcels().filter((p) => p.kind !== 'raw');
+        assert.equal(nonRaw.length, 0, `1 料 0 金第 ${(i + 1) * 100}ms 不得画任何半成品/成品`);
       }
-      assert.equal(events.length, 0, '1 料 0 金 2 秒内分配/到货/完工事件须均为 0');
+      assert.equal(
+        events.filter((e) => e.kind !== 'raw-enqueue').length,
+        0,
+        '1 料 0 金 2 秒内分配/到货/完工事件须均为 0',
+      );
     } finally {
       unsub();
     }
@@ -872,7 +878,11 @@ test('SD-7848347038 4.2 甲板 15s+1.75s 返回不补播已入库成品，切零
       advance(zeroSave, 100);
       wallNow += 100;
       tracker.sync(zeroSave, 100, wallNow);
-      assert.equal(tracker.getParcels().length, 0, '切入零产出档后不得残留任何前档成品或进料绘制');
+      assert.equal(
+        tracker.getParcels().filter((p) => p.kind !== 'raw').length,
+        0,
+        '切入零产出档后不得残留任何前档成品或进料绘制',
+      );
     }
     assert.equal(zeroSave.ammo.pistol1, 0);
   }

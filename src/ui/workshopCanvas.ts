@@ -747,10 +747,10 @@ export class WorkshopCanvasController {
     this.ensureStateBound(s);
     const now = performance.now();
     this.cargo.onFlowEvent(s.workshop, ev, now);
-    if (!ev.toId || (ev.kind !== 'pickup' && ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
+    if (!ev.toId || (ev.kind !== 'pickup' && ev.kind !== 'raw-enqueue' && ev.kind !== 'assign' && ev.kind !== 'deliver')) return;
     const path =
-      ev.kind === 'pickup'
-        ? findConnectedPathFromSource(s.workshop, ev.toId)
+      ev.kind === 'pickup' || ev.kind === 'raw-enqueue'
+        ? findConnectedPathFromSource(s.workshop, ev.toId, ev.fromId !== 'source' ? ev.fromId : undefined)
         : findConnectedCellPath(s.workshop, ev.fromId, ev.toId);
     if (!path) return;
     const passes = extractSplitterPassesOnPath(s.workshop, path);
@@ -866,22 +866,40 @@ export class WorkshopCanvasController {
     this.cargo.sync(s, dt * 1000, now);
 
     const activeParcels = this.cargo.getParcels();
+    const cargoEffects = this.cargo.getCargoEffects();
 
     // 2. 全局多 Pass 分层绘制连续履带链与汇流支轨（Pass 1 护轨外框 -> Pass 2 融通履面 -> Pass 3 链板箭头 + 载货支路置顶）
     drawBeltGraphMultiPass(c, graph, this.travel, activeParcels, ws);
 
     for (const cp of graph.couplers) drawCoupler(c, cp);
 
-    // 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，进料段仅画有效在途批次，出料段仅画未过期完工批次）
-    for (const parcel of activeParcels) {
+    // 真实事件驱动货物（沿履带中心线与 90° 缓和弯道连续切线移动，含原料出箱/移动/收箱动画）
+    for (const parcel of [...activeParcels, ...cargoEffects]) {
       const pt = sampleCellPathPoint(parcel.path, parcel.progress, ws);
       if (!pt) continue;
       c.save();
       c.translate(pt.x, pt.y);
       c.rotate(pt.angle);
-      if (parcel.kind === 'rounds') drawRounds(c, 0, 0);
-      else if (parcel.kind === 'raw') drawRawCrate(c, 0, 0);
-      else drawIngot(c, 0, 0);
+      if (parcel.kind === 'raw') {
+        if (parcel.phase === 'spawn') {
+          const t = Math.max(0, Math.min(1, parcel.phaseProgress ?? 1));
+          const ease = 1 - (1 - t) * (1 - t);
+          c.globalAlpha = 0.35 + 0.65 * ease;
+          const sc = 0.72 + 0.28 * ease;
+          c.scale(sc, sc);
+        } else if (parcel.phase === 'receive') {
+          const t = Math.max(0, Math.min(1, parcel.phaseProgress ?? 0));
+          const ease = t * t;
+          c.globalAlpha = Math.max(0, 1 - ease);
+          const sc = 1 - 0.32 * ease;
+          c.scale(sc, sc);
+        }
+        drawRawCrate(c, 0, 0);
+      } else if (parcel.kind === 'rounds') {
+        drawRounds(c, 0, 0);
+      } else {
+        drawIngot(c, 0, 0);
+      }
       c.restore();
     }
 

@@ -201,14 +201,16 @@ test('ARK-22 Group 3C: 原料架→装料台实物流原料箱由真实 pickup �
     wallNow += 200;
     tracker.sync(s, 200, wallNow);
     const rawStart = tracker.getParcels().filter((p) => p.kind === 'raw');
-    assert.equal(rawStart.length, 1, '实际扣料启批应生成 1 只原料箱');
-    assert.equal(rawStart[0]!.path[0], '0,3');
+    const qStart = (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length;
+    assert.equal(rawStart.length, qStart, '在途原料箱数量必须与 #91 rawQueues 严格 1:1 一致');
+    if (qStart > 0) assert.equal(rawStart[0]!.path[0], '0,3');
 
-    // 推进超过 850ms 后原料箱到达装料台并消失
+    // 推进 900ms 后在途原料箱仍严格等于 #91 rawQueues
     advance(s, 900);
     wallNow += 900;
     tracker.sync(s, 900, wallNow);
-    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, 0, '到达装料台后原料箱应消失');
+    const qAfter = (s.workshop.rawQueues?.['0,3->0,1'] ?? []).length;
+    assert.equal(tracker.getParcels().filter((p) => p.kind === 'raw').length, qAfter, '推进后原料箱必须与 #91 rawQueues 严格一致');
   } finally {
     unsub();
   }

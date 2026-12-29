@@ -69,7 +69,7 @@ export interface BeltQueueStatus {
 
 /** RC9 v17：纯视觉过料事件（不写入 GameState/存档，仅由真实分配/改派/到达/产出事件触发） */
 export interface WorkshopFlowEvent {
-  kind: 'pickup' | 'assign' | 'deliver' | 'produce';
+  kind: 'pickup' | 'assign' | 'deliver' | 'produce' | 'raw-enqueue' | 'raw-claim' | 'raw-refund';
   fromId: string;
   toId?: string;
   recipe: RecipeId;
@@ -77,6 +77,11 @@ export interface WorkshopFlowEvent {
   clockMs: number;
   /** 事件实际发生/完工时的真实游戏时刻（毫秒），避免单步大 dt 推进时误用推进前时钟 */
   atClockMs?: number;
+  /** SD-8138752852 (#22): 与 #91 rawQueues FIFO 严格 1:1 对应的纯视觉路径/序号信息 */
+  pathKey?: string;
+  seq?: number;
+  seqs?: number[];
+  qty?: number;
 }
 
 type WorkshopFlowListener = (ev: WorkshopFlowEvent) => void;
@@ -408,6 +413,21 @@ function refundRawQueuePath(s: GameState, pathKey: string): number {
   for (const it of arr) qty += it?.qty ?? 1;
   if (qty > 0) s.materials += qty;
   delete queues[pathKey];
+  if (qty > 0) {
+    const parsed = parseRawQueuePathKey(pathKey);
+    if (parsed) {
+      emitWorkshopFlowEvent({
+        kind: 'raw-refund',
+        fromId: parsed[0],
+        toId: parsed[1],
+        recipe: 'pistol1',
+        pathKey,
+        qty,
+        clockMs: s.clockMs,
+        atClockMs: s.clockMs,
+      });
+    }
+  }
   return qty;
 }
 
@@ -626,6 +646,21 @@ function feedSourceRawQueues(s: GameState, snap: WorkshopStaffSnapshot): number 
         q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1 });
         ws.rawQueues[b.pathKey] = q;
         ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
+        const targetRec: RecipeId =
+          (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
+          loaderCell.inProgressRecipe ??
+          'pistol1';
+        emitWorkshopFlowEvent({
+          kind: 'raw-enqueue',
+          fromId: b.sourceId,
+          toId: b.loaderId,
+          recipe: targetRec,
+          pathKey: b.pathKey,
+          seq,
+          qty: 1,
+          clockMs: s.clockMs,
+          atClockMs: s.clockMs,
+        });
         fed += 1;
         progressed = true;
         break;
@@ -2349,8 +2384,24 @@ function tryConsumeMaterialsForRecipe(
     const arr = ws.rawQueues?.[k];
     if (!Array.isArray(arr) || arr.length === 0) continue;
     const take = Math.min(remaining, arr.length);
-    arr.splice(0, take);
+    const taken = arr.splice(0, take);
     if (arr.length === 0 && ws.rawQueues) delete ws.rawQueues[k];
+    if (taken.length > 0) {
+      const parsed = parseRawQueuePathKey(k);
+      if (parsed) {
+        emitWorkshopFlowEvent({
+          kind: 'raw-claim',
+          fromId: parsed[0],
+          toId: parsed[1],
+          recipe,
+          pathKey: k,
+          seqs: taken.map((it) => it.seq),
+          qty: taken.length,
+          clockMs: s.clockMs,
+          atClockMs: s.clockMs,
+        });
+      }
+    }
     remaining -= take;
   }
   if (remaining > 0) {
