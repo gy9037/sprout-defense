@@ -8,6 +8,7 @@ import { evaluateMapDispatchReadiness } from './loadout.ts';
 import { type GameState } from './state.ts';
 import {
   BELT_RAW_QUEUE_CAP,
+  rawQueueSlotTarget as gridRawQueueSlotTarget,
   DIR_DELTAS,
   PRESS_BUFFER_CAP,
   diagnoseSplitterCell,
@@ -921,16 +922,8 @@ export const RAW_CRATE_RECEIVE_MS = 200;
 /** 原料箱沿真实路径长度推进的基准速度（px/s，TILE_UNIT=166 时约 1.45 格/秒） */
 export const RAW_CRATE_SPEED_PX_PER_SEC = 240;
 
-/** 计算 FIFO 原料队列第 queueIndex 个（0=最老队头近装料台，越大越新近原料架）在真实路径上的归一化目标槽位 */
-export function rawQueueSlotTarget(queueIndex: number, totalLengthPx: number): number {
-  const len = Math.max(1, totalLengthPx);
-  const headMargin = Math.min(0.10, 18 / len);
-  const tailMargin = Math.min(0.06, 10 / len);
-  const usableSpan = Math.max(0.20, 1 - headMargin - tailMargin);
-  const slotStep = usableSpan / Math.max(1, BELT_RAW_QUEUE_CAP - 1);
-  const idx = Math.max(0, Math.min(BELT_RAW_QUEUE_CAP - 1, queueIndex));
-  return Math.max(tailMargin, 1 - headMargin - idx * slotStep);
-}
+/** 计算 FIFO 原料队列第 queueIndex 个（0=最老队头近装料台，越大越新近原料架）在真实路径上的归一化目标槽位（与 workshopGrid 共享单一真相源） */
+export const rawQueueSlotTarget = gridRawQueueSlotTarget;
 
 export interface ActiveCargoParcel {
   id: string;
@@ -1209,12 +1202,17 @@ export class WorkshopCargoTracker {
 
         if (existing) {
           const elapsedMs = (existing.elapsedMs ?? 0) + stepMs;
-          let progress = existing.progress;
-          if (progress < targetProgress) {
-            progress = Math.min(targetProgress, progress + maxProgressStep);
-          } else if (progress > targetProgress) {
-            // 若布局加长或槽位微调，向目标槽位收敛（不瞬移到 0）
-            progress = Math.max(targetProgress, progress - maxProgressStep * 1.5);
+          let progress: number;
+          if (typeof item.progress === 'number') {
+            // 直接绑定核心模拟真实推进进度，确保箱体与 rawQueues 100% 物理一致
+            progress = Math.max(0, Math.min(1, item.progress));
+          } else {
+            progress = existing.progress;
+            if (progress < targetProgress) {
+              progress = Math.min(targetProgress, progress + maxProgressStep);
+            } else if (progress > targetProgress) {
+              progress = Math.max(targetProgress, progress - maxProgressStep * 1.5);
+            }
           }
           // 若同路径前后箱出现重叠，按真实最小间距约束保持 FIFO 顺序
           if (queueIndex > 0 && progress > prevProgressCeiling) {
@@ -1238,12 +1236,15 @@ export class WorkshopCargoTracker {
           });
           prevProgressCeiling = Math.max(0, progress - 1e-4);
         } else {
-          // 读档/离线同步或首次直接发现的在带物料：按真实已入队时长估算物理位置，不产生空播或瞬移
+          // 读档/离线同步或首次直接发现的在带物料：优先使用真实 item.progress，否则按已入队时长估算
           const gameAgeMs = Math.max(0, s.clockMs - (item.enqueuedAtMs ?? s.clockMs));
-          const initialProgress = Math.min(
-            targetProgress,
-            gameAgeMs <= RAW_CRATE_SPAWN_MS ? 0 : (beltSpeedPxPerSec * (gameAgeMs / 1000)) / totalLen,
-          );
+          const initialProgress =
+            typeof item.progress === 'number'
+              ? Math.max(0, Math.min(1, item.progress))
+              : Math.min(
+                  targetProgress,
+                  gameAgeMs <= RAW_CRATE_SPAWN_MS ? 0 : (beltSpeedPxPerSec * (gameAgeMs / 1000)) / totalLen,
+                );
           const boundedProgress =
             queueIndex > 0 ? Math.min(prevProgressCeiling, initialProgress) : initialProgress;
           const phase: CargoAnimPhase = gameAgeMs < RAW_CRATE_SPAWN_MS ? 'spawn' : 'travel';

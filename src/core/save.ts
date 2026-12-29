@@ -103,8 +103,12 @@ export function deserialize(raw: string): GameState {
               const seq = typeof it.seq === 'number' && Number.isFinite(it.seq) ? Math.max(1, Math.floor(it.seq)) : (maxSeq + 1);
               if (seq > maxSeq) maxSeq = seq;
               const enqueuedAtMs = typeof it.enqueuedAtMs === 'number' && Number.isFinite(it.enqueuedAtMs) ? Math.max(0, it.enqueuedAtMs) : 0;
+              const progress =
+                typeof it.progress === 'number' && Number.isFinite(it.progress)
+                  ? Math.max(0, Math.min(1, it.progress))
+                  : undefined;
               if (kept.length < BELT_RAW_QUEUE_CAP) {
-                kept.push({ seq, enqueuedAtMs, qty: 1 });
+                kept.push({ seq, enqueuedAtMs, qty: 1, ...(progress !== undefined ? { progress } : {}) });
               } else {
                 refundedLegacyMaterials += 1;
               }
@@ -120,6 +124,14 @@ export function deserialize(raw: string): GameState {
             }
           }
         }
+        const restoredFeedNext: Record<string, number> = {};
+        if (rawWs.rawFeedNextMs && typeof rawWs.rawFeedNextMs === 'object') {
+          for (const [k, v] of Object.entries(rawWs.rawFeedNextMs)) {
+            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+              restoredFeedNext[k] = v;
+            }
+          }
+        }
 
         const nextWs = {
           ...defaultWs,
@@ -132,6 +144,7 @@ export function deserialize(raw: string): GameState {
           rawQueues: restoredQueues,
           rawQueueSeq: maxSeq,
           rawFeedRrIndex: restoredRr,
+          rawFeedNextMs: restoredFeedNext,
         };
         delete (nextWs as { semiFinished?: unknown }).semiFinished;
 

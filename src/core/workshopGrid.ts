@@ -29,6 +29,12 @@ export const PRESS_BUFFER_CAP = 2;
 export const SEMI_BUFFER_CAP_PER_PRESS = PRESS_BUFFER_CAP;
 /** SD-8172837597 (#91)：原料架 → 装料台每条独立供料路径真实 FIFO 排队上限 */
 export const BELT_RAW_QUEUE_CAP = 6;
+/** 单格输送带标准像素长度（与 workshopVisual.TILE_UNIT 严格一致） */
+export const RAW_BELT_TILE_PX = 166;
+/** 原料箱沿真实路径长度推进的基准速度（px/s，与 workshopVisual.RAW_CRATE_SPEED_PX_PER_SEC 一致） */
+export const RAW_BELT_SPEED_PX_PER_SEC = 240;
+/** 原料架逐件出仓上带的最小节拍间隔（毫秒；严禁单 tick while 瞬时灌满） */
+export const RAW_FEED_INTERVAL_MS = 350;
 
 /** 单件在途原料（严格 FIFO 排队单位） */
 export interface RawBeltQueueItem {
@@ -38,6 +44,57 @@ export interface RawBeltQueueItem {
   enqueuedAtMs: number;
   /** 单件数量（固定 1 份原料） */
   qty: 1;
+  /** 0..1 沿真实路径推进的物理进度（0=原料架出口，1=装料台入口；从堵点向上游堆积） */
+  progress?: number;
+}
+
+/** 计算指定路径长度下相邻排队原料箱之间的归一化槽位间距 */
+export function rawQueueSlotStep(totalLengthPx: number): number {
+  const len = Math.max(1, totalLengthPx);
+  const headMargin = Math.min(0.10, 18 / len);
+  const tailMargin = Math.min(0.06, 10 / len);
+  const usableSpan = Math.max(0.20, 1 - headMargin - tailMargin);
+  return usableSpan / Math.max(1, BELT_RAW_QUEUE_CAP - 1);
+}
+
+/** 计算 FIFO 原料队列第 queueIndex 个（0=最老队头近装料台，越大越新近原料架）在真实路径上的归一化目标槽位 */
+export function rawQueueSlotTarget(queueIndex: number, totalLengthPx: number): number {
+  const len = Math.max(1, totalLengthPx);
+  const headMargin = Math.min(0.10, 18 / len);
+  const tailMargin = Math.min(0.06, 10 / len);
+  const slotStep = rawQueueSlotStep(len);
+  const idx = Math.max(0, Math.min(BELT_RAW_QUEUE_CAP - 1, queueIndex));
+  return Math.max(tailMargin, 1 - headMargin - idx * slotStep);
+}
+
+/** 按路径格数估算实际像素总长度（直线与 L 型转角格中心间距均为 RAW_BELT_TILE_PX） */
+export function computeRawPathLengthPx(path: string[]): number {
+  return Math.max(1, Math.max(0, path.length - 1) * RAW_BELT_TILE_PX);
+}
+
+/** 与视觉层一致的当前原料带推进速度（px/s） */
+export function rawBeltSpeedForSnap(snap: WorkshopStaffSnapshot): number {
+  let maxLoaderStaff = 1;
+  for (const lid of snap.runningLoaderIds) {
+    maxLoaderStaff = Math.max(maxLoaderStaff, snap.loaderStaff[lid] ?? 1);
+  }
+  return Math.min(480, RAW_BELT_SPEED_PX_PER_SEC * (1 + (maxLoaderStaff - 1) * 0.35));
+}
+
+/** 统计队列中已从下游堵点堆齐并到达自身槽位（可被装料台安全领用）的连续队头件数 */
+function getArrivedHeadCount(arr: RawBeltQueueItem[], totalLengthPx: number): number {
+  const eps = 1e-3;
+  let count = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const it = arr[i]!;
+    const prog = typeof it.progress === 'number' ? it.progress : rawQueueSlotTarget(i, totalLengthPx);
+    if (prog + eps >= rawQueueSlotTarget(i, totalLengthPx)) {
+      count += 1;
+    } else {
+      break;
+    }
+  }
+  return count;
 }
 
 /** 输送带选中弹窗/诊断所需的队列状态快照 */
@@ -187,6 +244,8 @@ export interface WorkshopGridState {
   rawQueueSeq?: number;
   /** 各原料架多出口轮询游标（key=sourceId），自动跳过带满/阻塞/停工分支 */
   rawFeedRrIndex?: Record<string, number>;
+  /** 各原料架下次允许逐件出仓上带的游戏时刻（毫秒） */
+  rawFeedNextMs?: Record<string, number>;
 }
 
 export function cellId(x: number, y: number): string {
@@ -366,7 +425,7 @@ export function cloneRawQueues(
   const out: Record<string, RawBeltQueueItem[]> = {};
   for (const [k, arr] of Object.entries(queues)) {
     if (!Array.isArray(arr) || arr.length === 0) continue;
-    out[k] = arr.map((it) => ({ seq: it.seq, enqueuedAtMs: it.enqueuedAtMs, qty: 1 }));
+    out[k] = arr.map((it) => ({ seq: it.seq, enqueuedAtMs: it.enqueuedAtMs, qty: 1, ...(typeof it.progress === 'number' ? { progress: it.progress } : {}) }));
   }
   return out;
 }
@@ -455,6 +514,7 @@ function refundAllRawQueues(s: GameState): number {
   }
   s.workshop.rawQueues = {};
   s.workshop.rawFeedRrIndex = {};
+  s.workshop.rawFeedNextMs = {};
   return refunded;
 }
 
@@ -576,8 +636,10 @@ export function getBeltCellQueueStatus(s: GameState, targetCellId: string): Belt
       reason,
     };
   });
-  // 单路径直接展示；多分支共用干道优先展示首个满带阻塞分支，其次首个停工/缺料分支
+  // 单路径直接展示；多分支共用干道仅在全部分支满带时标记 full=true，避免停工/满带支路掩盖活跃支路状态
+  const allFull = branches.every((b) => b.full);
   const primary =
+    (allFull ? branches[0] : undefined) ??
     branches.find((b) => b.full) ??
     branches.find((b) => b.reason === '装料台无人值守/停工') ??
     branches.find((b) => b.reason === '缺料') ??
@@ -586,7 +648,7 @@ export function getBeltCellQueueStatus(s: GameState, targetCellId: string): Belt
     isRawFeedPath: true,
     count: primary.count,
     cap: BELT_RAW_QUEUE_CAP,
-    full: primary.full,
+    full: allFull,
     reason: primary.reason,
     pathKeys: branches.map((b) => b.pathKey),
     branches,
@@ -599,6 +661,55 @@ export function getBeltCellQueueStatus(s: GameState, targetCellId: string): Belt
  * - 单条独立路径最多 6 件；
  * - 同原料架分出多条路径时按轮询均衡投料，自动跳过带满 6/6、阻塞或无人值守/停工分支，其余分支继续供料。
  */
+/**
+ * 推进所有在带原料箱沿真实路径长度向下游装料台移动，并严格从下游堵点向上游堆积：
+ * - 队头（idx=0）停靠在 rawQueueSlotTarget(0, len)；
+ * - 后续每箱停靠在前箱后方至少 slotStep 处，绝不重叠、绝不超越、绝不瞬移。
+ */
+function stepRawQueues(s: GameState, dt: number, snap: WorkshopStaffSnapshot): void {
+  const ws = s.workshop;
+  const queues = ws.rawQueues;
+  if (!queues || dt <= 0) return;
+  const beltSpeed = rawBeltSpeedForSnap(snap);
+  const dtSec = dt / 1000;
+  for (const pathKey of Object.keys(queues).sort()) {
+    const arr = queues[pathKey];
+    if (!Array.isArray(arr) || arr.length === 0) continue;
+    const parsed = parseRawQueuePathKey(pathKey);
+    if (!parsed) continue;
+    const [sourceId, loaderId] = parsed;
+    const path = findRawSourcePath(ws, loaderId, sourceId);
+    if (!path) continue;
+    const totalLen = computeRawPathLengthPx(path);
+    const slotStep = rawQueueSlotStep(totalLen);
+    const maxStep = (beltSpeed * dtSec) / totalLen;
+    let prevProgress = 1;
+    for (let i = 0; i < arr.length; i++) {
+      const it = arr[i]!;
+      const slotTarget = rawQueueSlotTarget(i, totalLen);
+      const ceiling = i === 0 ? slotTarget : Math.min(slotTarget, Math.max(0, prevProgress - slotStep));
+      // 旧存档缺省 progress 时按自身目标槽位平滑承接，新出仓物料始终从 0 开始推进
+      const cur = typeof it.progress === 'number' ? it.progress : slotTarget;
+      let nextProg: number;
+      if (cur < ceiling) {
+        nextProg = Math.min(ceiling, cur + maxStep);
+      } else {
+        // 已越过目标（例如前箱被领用或路径变化），仅向 ceiling 收敛，绝不瞬移到 0
+        nextProg = Math.min(cur, slotTarget);
+        if (i > 0 && nextProg > ceiling) nextProg = ceiling;
+      }
+      it.progress = nextProg;
+      prevProgress = nextProg;
+    }
+  }
+}
+
+/**
+ * 原料架 → 装料台按节拍逐件真实 FIFO 供料（return-8174664600）：
+ * - 每个原料架每次仅在达到 rawFeedNextMs[sourceId] 节拍时出仓 1 件（progress=0），绝不单 tick while 瞬时灌满 6 格；
+ * - 仅消耗仓库已有 s.materials，绝不为了填满 6 格带队而触发自动买料；
+ * - 多分支按轮询均衡投料，自动跳过带满 6/6、阻塞或无人值守/停工分支，停工/满带支路不占轮询配额。
+ */
 function feedSourceRawQueues(s: GameState, snap: WorkshopStaffSnapshot): number {
   const ws = s.workshop;
   if (!ws.active || s.materials < 1) return 0;
@@ -607,10 +718,11 @@ function feedSourceRawQueues(s: GameState, snap: WorkshopStaffSnapshot): number 
 
   if (!ws.rawQueues) ws.rawQueues = {};
   if (!ws.rawFeedRrIndex) ws.rawFeedRrIndex = {};
+  if (!ws.rawFeedNextMs) ws.rawFeedNextMs = {};
   const runningLoaderSet = new Set(snap.runningLoaderIds);
 
   // 按 sourceId 分组
-  const bySource = new Map<string, Array<{ sourceId: string; loaderId: string; pathKey: string }>>();
+  const bySource = new Map<string, Array<{ sourceId: string; loaderId: string; path: string[]; pathKey: string }>>();
   for (const p of allPaths) {
     const arr = bySource.get(p.sourceId) ?? [];
     arr.push(p);
@@ -619,52 +731,58 @@ function feedSourceRawQueues(s: GameState, snap: WorkshopStaffSnapshot): number 
 
   let fed = 0;
   const sourceIds = [...bySource.keys()].sort();
-  let progressed = true;
-  while (s.materials >= 1 && progressed) {
-    progressed = false;
-    for (const sourceId of sourceIds) {
-      if (s.materials < 1) break;
-      const branches = bySource.get(sourceId)!;
-      const n = branches.length;
-      if (n === 0) continue;
-      const startIdx = (ws.rawFeedRrIndex[sourceId] ?? 0) % n;
-      for (let step = 0; step < n; step++) {
-        const idx = (startIdx + step) % n;
-        const b = branches[idx]!;
-        const loaderCell = ws.layout[b.loaderId];
-        if (!loaderCell || loaderCell.type !== 'loader') continue;
-        // 跳过停工/无人值守或下游挂起阻塞的分支
-        if (!runningLoaderSet.has(b.loaderId)) continue;
-        if (loaderCell.pendingDeliveryRecipe) continue;
-        const q = ws.rawQueues[b.pathKey] ?? [];
-        if (q.length >= BELT_RAW_QUEUE_CAP) continue;
+  for (const sourceId of sourceIds) {
+    if (s.materials < 1) break;
+    const nextAllowed = ws.rawFeedNextMs[sourceId] ?? 0;
+    if (s.clockMs < nextAllowed) continue;
 
-        // 真正扣减仓库原料并入 FIFO 队尾
-        s.materials -= 1;
-        const seq = (ws.rawQueueSeq ?? 0) + 1;
-        ws.rawQueueSeq = seq;
-        q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1 });
-        ws.rawQueues[b.pathKey] = q;
-        ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
-        const targetRec: RecipeId =
-          (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
-          loaderCell.inProgressRecipe ??
-          'pistol1';
-        emitWorkshopFlowEvent({
-          kind: 'raw-enqueue',
-          fromId: b.sourceId,
-          toId: b.loaderId,
-          recipe: targetRec,
-          pathKey: b.pathKey,
-          seq,
-          qty: 1,
-          clockMs: s.clockMs,
-          atClockMs: s.clockMs,
-        });
-        fed += 1;
-        progressed = true;
-        break;
+    const branches = bySource.get(sourceId)!;
+    const n = branches.length;
+    if (n === 0) continue;
+    const startIdx = (ws.rawFeedRrIndex[sourceId] ?? 0) % n;
+    for (let step = 0; step < n; step++) {
+      const idx = (startIdx + step) % n;
+      const b = branches[idx]!;
+      const loaderCell = ws.layout[b.loaderId];
+      if (!loaderCell || loaderCell.type !== 'loader') continue;
+      // 跳过停工/无人值守或下游挂起阻塞的分支
+      if (!runningLoaderSet.has(b.loaderId)) continue;
+      if (loaderCell.pendingDeliveryRecipe) continue;
+      const q = ws.rawQueues[b.pathKey] ?? [];
+      if (q.length >= BELT_RAW_QUEUE_CAP) continue;
+      // 入口净空检查：尾箱必须离开原料架出口至少半个槽位间距，避免长带/极端情况下在 0 处堆叠
+      if (q.length > 0) {
+        const totalLen = computeRawPathLengthPx(b.path);
+        const minClearance = Math.min(0.08, rawQueueSlotStep(totalLen) * 0.5);
+        const tailProg = typeof q[q.length - 1]!.progress === 'number' ? q[q.length - 1]!.progress! : 1;
+        if (tailProg < minClearance) continue;
       }
+
+      // 真正扣减仓库原料 1 件，从出口 progress=0 入 FIFO 队尾
+      s.materials -= 1;
+      const seq = (ws.rawQueueSeq ?? 0) + 1;
+      ws.rawQueueSeq = seq;
+      q.push({ seq, enqueuedAtMs: s.clockMs, qty: 1, progress: 0 });
+      ws.rawQueues[b.pathKey] = q;
+      ws.rawFeedRrIndex[sourceId] = (idx + 1) % n;
+      ws.rawFeedNextMs[sourceId] = s.clockMs + RAW_FEED_INTERVAL_MS;
+      const targetRec: RecipeId =
+        (loaderCell.targetPressId ? ws.layout[loaderCell.targetPressId]?.recipe : undefined) ??
+        loaderCell.inProgressRecipe ??
+        'pistol1';
+      emitWorkshopFlowEvent({
+        kind: 'raw-enqueue',
+        fromId: b.sourceId,
+        toId: b.loaderId,
+        recipe: targetRec,
+        pathKey: b.pathKey,
+        seq,
+        qty: 1,
+        clockMs: s.clockMs,
+        atClockMs: s.clockMs,
+      });
+      fed += 1;
+      break;
     }
   }
   return fed;
@@ -2324,6 +2442,48 @@ export function nextWorkshopEventMs(s: GameState, precomputedSnap?: WorkshopStaf
     const rem = Math.max(1, target - (cell.progressMs ?? 0));
     if (rem < next) next = rem;
   }
+  // 原料逐件上带节拍与在途箱到达装料台的离散事件唤醒，确保任意 dt 切片确定一致
+  const runningLoaderSet = new Set(snap.runningLoaderIds);
+  const allRawPaths = findSourceToLoaderPaths(s.workshop);
+  if (s.materials >= 1 && allRawPaths.length > 0) {
+    const eligibleSources = new Set<string>();
+    for (const p of allRawPaths) {
+      const lc = s.workshop.layout[p.loaderId];
+      if (!lc || lc.type !== 'loader' || !runningLoaderSet.has(p.loaderId) || lc.pendingDeliveryRecipe) continue;
+      if ((s.workshop.rawQueues?.[p.pathKey]?.length ?? 0) >= BELT_RAW_QUEUE_CAP) continue;
+      eligibleSources.add(p.sourceId);
+    }
+    for (const sourceId of eligibleSources) {
+      const nextAllowed = s.workshop.rawFeedNextMs?.[sourceId] ?? 0;
+      const rem = nextAllowed > s.clockMs ? Math.max(1, Math.ceil(nextAllowed - s.clockMs)) : 1;
+      if (rem < next) next = rem;
+    }
+  }
+  const queues = s.workshop.rawQueues;
+  if (queues) {
+    const beltSpeed = rawBeltSpeedForSnap(snap);
+    for (const [pathKey, arr] of Object.entries(queues)) {
+      if (!Array.isArray(arr) || arr.length === 0) continue;
+      const parsed = parseRawQueuePathKey(pathKey);
+      if (!parsed) continue;
+      const path = findRawSourcePath(s.workshop, parsed[1], parsed[0]);
+      if (!path) continue;
+      const totalLen = computeRawPathLengthPx(path);
+      const slotStep = rawQueueSlotStep(totalLen);
+      let prevProg = 1;
+      for (let i = 0; i < arr.length; i++) {
+        const it = arr[i]!;
+        const slotTarget = rawQueueSlotTarget(i, totalLen);
+        const ceiling = i === 0 ? slotTarget : Math.min(slotTarget, Math.max(0, prevProg - slotStep));
+        const cur = typeof it.progress === 'number' ? it.progress : slotTarget;
+        if (cur + 1e-4 < ceiling) {
+          const remMs = Math.max(1, Math.ceil((((ceiling - cur) * totalLen) / beltSpeed) * 1000));
+          if (remMs < next) next = remMs;
+        }
+        prevProg = Math.min(cur, ceiling);
+      }
+    }
+  }
   return next;
 }
 
@@ -2352,6 +2512,10 @@ function tryConsumeMaterialsForRecipe(
   if (!s.learned[recipe]) return false;
   const need = RECIPES[recipe].materialsPerBatch;
   const ws = s.workshop;
+  const connectedRawPaths = loaderId
+    ? findSourceToLoaderPaths(ws).filter((p) => p.loaderId === loaderId)
+    : [];
+  const hasRawBelt = connectedRawPaths.length > 0;
   const queueKeys = loaderId ? getLoaderRawQueueKeys(ws, loaderId) : [];
   let queuedTotal = 0;
   for (const k of queueKeys) {
@@ -2371,42 +2535,55 @@ function tryConsumeMaterialsForRecipe(
       if (onAutoBuy) onAutoBuy(cost, missing, pressId ?? '');
     }
   }
-  let postQueuedTotal = 0;
-  for (const k of queueKeys) {
-    postQueuedTotal += ws.rawQueues?.[k]?.length ?? 0;
-  }
-  if (postQueuedTotal + s.materials < need) return false;
 
-  // 严格按 FIFO 队头顺序先领在途原料，不足部分再从仓库补齐（不破坏守恒）
-  let remaining = need;
-  for (const k of queueKeys) {
-    if (remaining <= 0) break;
-    const arr = ws.rawQueues?.[k];
-    if (!Array.isArray(arr) || arr.length === 0) continue;
-    const take = Math.min(remaining, arr.length);
-    const taken = arr.splice(0, take);
-    if (arr.length === 0 && ws.rawQueues) delete ws.rawQueues[k];
-    if (taken.length > 0) {
-      const parsed = parseRawQueuePathKey(k);
-      if (parsed) {
-        emitWorkshopFlowEvent({
-          kind: 'raw-claim',
-          fromId: parsed[0],
-          toId: parsed[1],
-          recipe,
-          pathKey: k,
-          seqs: taken.map((it) => it.seq),
-          qty: taken.length,
-          clockMs: s.clockMs,
-          atClockMs: s.clockMs,
-        });
-      }
+  // 若装料台已接通原料输送带，严格只允许领取「已到带头/已堆齐到达槽位」的原料，绝不跨带瞬移领仓料
+  if (hasRawBelt) {
+    const arrivedByKey = new Map<string, number>();
+    let totalArrived = 0;
+    for (const p of connectedRawPaths) {
+      const arr = ws.rawQueues?.[p.pathKey];
+      if (!Array.isArray(arr) || arr.length === 0) continue;
+      const len = computeRawPathLengthPx(p.path);
+      const cnt = getArrivedHeadCount(arr, len);
+      arrivedByKey.set(p.pathKey, cnt);
+      totalArrived += cnt;
     }
-    remaining -= take;
+    if (totalArrived < need) return false;
+
+    let remaining = need;
+    for (const k of queueKeys) {
+      if (remaining <= 0) break;
+      const arr = ws.rawQueues?.[k];
+      const availArrived = arrivedByKey.get(k) ?? 0;
+      if (!Array.isArray(arr) || availArrived <= 0) continue;
+      const take = Math.min(remaining, availArrived);
+      const taken = arr.splice(0, take);
+      if (arr.length === 0 && ws.rawQueues) delete ws.rawQueues[k];
+      if (taken.length > 0) {
+        const parsed = parseRawQueuePathKey(k);
+        if (parsed) {
+          emitWorkshopFlowEvent({
+            kind: 'raw-claim',
+            fromId: parsed[0],
+            toId: parsed[1],
+            recipe,
+            pathKey: k,
+            seqs: taken.map((it) => it.seq),
+            qty: taken.length,
+            clockMs: s.clockMs,
+            atClockMs: s.clockMs,
+          });
+        }
+      }
+      remaining -= take;
+    }
+    report.materialsUsed += need;
+    return true;
   }
-  if (remaining > 0) {
-    s.materials -= remaining;
-  }
+
+  // 未接通原料输送带（断路或旧测试兼容场景）：直接从仓库补料
+  if (s.materials < need) return false;
+  s.materials -= need;
   report.materialsUsed += need;
   return true;
 }
@@ -2647,6 +2824,7 @@ export function stepWorkshopGrid(
     new Set(snap.diagnosis.connectedLoaderIds),
     new Set(snap.runningLoaderIds),
   );
+  stepRawQueues(s, dt, snap);
 
   for (const lid of snap.runningLoaderIds) {
     const cell = s.workshop.layout[lid];
@@ -2892,6 +3070,7 @@ function runWorkshopSteadyProbe(
       history: [],
       rawQueues: opts.preserveRuntimeWip ? cloneRawQueues(s.workshop.rawQueues) : {},
       rawFeedRrIndex: opts.preserveRuntimeWip && s.workshop.rawFeedRrIndex ? { ...s.workshop.rawFeedRrIndex } : {},
+      rawFeedNextMs: opts.preserveRuntimeWip && s.workshop.rawFeedNextMs ? { ...s.workshop.rawFeedNextMs } : {},
     },
     recentCashLedger: [],
   };
@@ -3611,6 +3790,7 @@ function predictNextAutoBuy(
       history: [],
       rawQueues: cloneRawQueues(s.workshop.rawQueues),
       rawFeedRrIndex: s.workshop.rawFeedRrIndex ? { ...s.workshop.rawFeedRrIndex } : {},
+      rawFeedNextMs: s.workshop.rawFeedNextMs ? { ...s.workshop.rawFeedNextMs } : {},
     },
     recentCashLedger: [],
   };
