@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { MINUTE_MS, RECIPES } from '../src/core/config.ts';
 import { newGame, type GameState } from '../src/core/state.ts';
 import { emptyReport } from '../src/core/report.ts';
@@ -18,7 +20,6 @@ import {
 } from '../src/core/workshopGrid.ts';
 import { WorkshopCargoTracker } from '../src/core/workshopVisual.ts';
 
-const LEDGER_OUT_PATH = '/tmp/ark111-sde/evidence/ark109-110-ledger.json';
 
 function baseTime(): number {
   return new Date(2026, 11, 29, 10, 0, 0, 0).getTime();
@@ -370,8 +371,18 @@ test('ARK109-110 ①-3 & ②: 五场景实账对照 + 首批空带与 4 金自�
     },
   };
 
-  fs.writeFileSync(LEDGER_OUT_PATH, JSON.stringify(ledger, null, 2), 'utf8');
-  assert.ok(fs.existsSync(LEDGER_OUT_PATH));
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark109-110-'));
+  const ledgerOutPath = path.join(outDir, 'ark109-110-ledger.json');
+  try {
+    fs.writeFileSync(ledgerOutPath, JSON.stringify(ledger, null, 2), 'utf8');
+    assert.ok(fs.existsSync(ledgerOutPath));
+    const parsed = JSON.parse(fs.readFileSync(ledgerOutPath, 'utf8')) as Record<string, unknown>;
+    assert.equal(typeof parsed, 'object');
+    assert.ok(parsed !== null);
+    assert.ok('cargoPathTrajectories' in parsed);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test('ARK111-QA ③: 在途料箱被领用后 progress 单调前进至 1，严禁回弹到起点', () => {
