@@ -155,3 +155,46 @@ test('ARK-21-5: 据点补给来源行在折叠栏内唯一保留一次，不在�
   assert.equal((inside.match(/data-k="off-rp-summary"/g) ?? []).length, 1);
   assert.match(inside, /原料 \+1,440 份/);
 });
+
+test('ARK-21-6: 展开明细不重复输出同因停工原因，保留独立欠薪提示与返回时各台状态', () => {
+  const { offlineView } = extractOfflineRenderer();
+  const stopMsg = '加工台 (C1、C2)：返回时缺料（自动买料：关），停开新批';
+  const r = makeReport({
+    startMoney: 10,
+    endMoney: 11,
+    contractIncome: 25,
+    income: 25,
+    wagesDue: 32,
+    wagesPaid: 24,
+    debtAdded: 8,
+    dismissedIdle: 1,
+    dismissedProduction: 2,
+    ammoProduced: { pistol1: 24, rifle1: 0 },
+    batchesCompleted: 2,
+    stopReasons: [stopMsg, stopMsg],
+    pressReturnStatuses: [
+      { cellId: 'c1', coord: 'C1', recipe: 'pistol1', autoBuyMaterials: false, state: 'short_no_autobuy' },
+      { cellId: 'c2', coord: 'C2', recipe: 'pistol1', autoBuyMaterials: false, state: 'short_no_autobuy' },
+    ],
+  });
+  const html = offlineView(r);
+  const detailsIdx = html.indexOf('<details class="off-more">');
+  assert.ok(detailsIdx > 0);
+  const outside = html.slice(0, detailsIdx);
+  const inside = html.slice(detailsIdx);
+
+  // 整张账单（含展开明细）中同一停工原因只出现 1 次，且只在折叠栏外 off-alerts
+  assert.equal(html.split(stopMsg).length - 1, 1, '同一 C1/C2 缺料停工原因整张账单只能出现 1 次');
+  assert.equal(outside.split(stopMsg).length - 1, 1, '停工原因须在折叠栏外可见');
+  assert.equal(inside.split(stopMsg).length - 1, 0, '折叠明细内不得重复停工原因');
+
+  // 保留独立欠薪提示、遣散人数与各台返回状态
+  assert.match(outside, /新增欠薪 8 金/);
+  assert.match(outside, /因欠薪遣散：待命 1 人、制造 2 人/);
+  assert.equal((outside.match(/data-k="off-press-row"/g) ?? []).length, 2);
+
+  // 无停工原因时，明细内仍显示“无停工”
+  const cleanHtml = offlineView(makeReport({ stopReasons: [] }));
+  const cleanInside = cleanHtml.slice(cleanHtml.indexOf('<details class="off-more">'));
+  assert.match(cleanInside, /<tr><td>停工原因<\/td><td class="num">无停工<\/td><\/tr>/);
+});

@@ -2602,7 +2602,7 @@ function billDetails(r: Report): string {
         <tr><td>工资应付／实付</td><td class="num" data-k="off-wages">${fmtNum(r.wagesDue)}／${fmtNum(r.wagesPaid)} 金</td></tr>
         <tr><td>新增欠薪</td><td class="num ${r.debtAdded ? 'warn' : ''}" data-k="off-debt">${fmtNum(r.debtAdded)} 金</td></tr>
         <tr><td>遣散人数</td><td class="num">待命 ${r.dismissedIdle} 人 · 制造 ${r.dismissedProduction} 人</td></tr>
-        <tr><td>停工原因</td><td class="num">${r.stopReasons.length ? esc(r.stopReasons.join('；')) : '无停工'}</td></tr>
+        ${uniqueStopReasons.length === 0 ? '<tr><td>停工原因</td><td class="num">无停工</td></tr>' : ''}
       </table>
       <p class="muted" style="font-size:11.5px;margin:6px 0 0">离线最多结算 8 小时，同刻先收后付。自动直售批次不入库，未售弹药入库保存不折现金币。</p>
       ${filteredEvents.length ? `<p class="muted" style="font-size:11.5px;margin:6px 0 0">${filteredEvents.map(esc).join('<br>')}</p>` : ''}
