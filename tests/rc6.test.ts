@@ -9,6 +9,7 @@ import {
   LOADER_BASE_MS,
   PRESS_BUFFER_CAP,
   WORKSHOP_SCHEMA_VERSION,
+  getTotalQueuedRawMaterials,
   diagnoseWorkshopGrid,
   evaluateWorkshopBalance,
   evaluateWorkshopForecast,
@@ -251,7 +252,7 @@ test('RC6 Issue#16-2 多装料台并发供同一加工台：严格在途预留�
     assert.ok(buf + inFlight + pending <= PRESS_BUFFER_CAP, `${label}: 缓冲(${buf})+在途(${inFlight})+待交(${pending}) 不可超上限`);
     // 严格原料守恒：已耗原料 == 2 × (已完工 + 加工中 + 缓冲 + 在途装料 + 待交货)
     assert.equal(
-      startMaterials - s.materials,
+      startMaterials - (s.materials + getTotalQueuedRawMaterials(s.workshop)),
       2 * (completed + inPress + buf + inFlight + pending),
       `${label}: 原料消耗必须严格守恒`,
     );
@@ -278,7 +279,7 @@ test('RC6 Issue#16-3 搬移正在工作的步枪弹装料台与保存重载均�
 
   // 推进 1500ms：装料台 (0,1) 消耗 3 份原料正在制作 rifle1 半成品
   advance(s, 1500);
-  assert.equal(s.materials, 27);
+  assert.equal(s.materials + getTotalQueuedRawMaterials(s.workshop), 27);
   assert.equal(s.workshop.layout['0,1']?.inProgress, true);
   assert.equal(s.workshop.layout['0,1']?.inProgressRecipe, 'rifle1');
   assert.equal(s.workshop.layout['0,1']?.progressMs, 1500);
@@ -389,7 +390,7 @@ test('RC6 Issue#18-1 运行中切配方（1500ms / 3001ms / 6001ms）绝不死�
       const inLoaderMats = l.inProgress ? ((l.inProgressRecipe ?? 'pistol1') === 'rifle1' ? 3 : 2) : 0;
       const pendMats = l.pendingDeliveryRecipe ? (l.pendingDeliveryRecipe === 'rifle1' ? 3 : 2) : 0;
       assert.equal(
-        s.materials + pistolBatches * 2 + rifleBatches * 3 + inPressMats + bufMats + inLoaderMats + pendMats,
+        s.materials + getTotalQueuedRawMaterials(s.workshop) + pistolBatches * 2 + rifleBatches * 3 + inPressMats + bufMats + inLoaderMats + pendMats,
         startMaterials,
         `switch@${switchAtMs}ms ${tag}: 原料+产出+在制品必须严格守恒`,
       );
@@ -485,7 +486,7 @@ function totalWorkshopMaterialsEquivalent(s: ReturnType<typeof newGame>): number
     }
   }
   const ammoMat = (s.ammo.pistol1 / 12) * 2 + (s.ammo.rifle1 / 12) * 3;
-  return s.materials + wip + ammoMat;
+  return s.materials + getTotalQueuedRawMaterials(s.workshop) + wip + ammoMat;
 }
 
 test('RC6 Issue#18-3 切配方后撤销（4 轮/立即/延时/读档后撤销/连续切换/拆除）全程物料守恒 100', () => {

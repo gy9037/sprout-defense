@@ -137,11 +137,11 @@ test('tasks: first_ammo provides executable go-production CTA when not yet compl
   assert.equal(first.ctaLabel, '去生产间');
 });
 
-test('package-lock.json root versions match package.json (0.1.3)', () => {
+test('package-lock.json root versions match package.json (0.1.8)', () => {
   const root = path.resolve(import.meta.dirname, '..');
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  assert.equal(pkg.version, '0.1.3');
+  assert.equal(pkg.version, '0.1.8');
   assert.equal(lock.version, pkg.version);
   assert.equal(lock.packages[''].version, pkg.version);
 });

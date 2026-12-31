@@ -4965,3 +4965,40 @@ body > h1 {
     padding-top: 1px;
   }
 }
+
+/* #21 离线账单常显分弹种产销与返回时台位状态 */
+.off-ammo-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.off-ammo-table th,
+.off-ammo-table td {
+  padding: 3px 4px;
+  border-bottom: 1px solid rgba(74, 91, 86, 0.35);
+}
+.off-ammo-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.off-ammo-table tr:last-child td {
+  border-bottom: none;
+}
+.off-press-sec {
+  margin-top: 0;
+}
+.off-press-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+.off-press-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
