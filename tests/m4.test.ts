@@ -218,17 +218,17 @@ test('A19 新档正常阅读与操作节奏全路径（A01→A04→A05→A06→A
       workers: s.workers,
     });
 
-  // 1. A01：阅读 15 秒后队长开机做首批手枪弹（30 秒完工 +40 任务金）
+  // 1. A01：阅读 15 秒后队长开机做首批 3 批手枪弹（90 秒完工 +40 任务金）
   advance(s, 15_000);
   assert.equal(act.assignCaptain(s, { kind: 'line', lineId: 'base' }).ok, true);
   assert.equal(act.setLineRecipe(s, 'base', 'pistol1').ok, true);
   assert.equal(act.setLineActive(s, 'base', true).ok, true);
-  advance(s, 30_000);
+  advance(s, 90_000);
   assert.equal(s.money, 0);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(act.claimFirstAmmoTask(s).ok, true);
   assert.equal(s.money, 40);
-  assert.equal(s.ammo.pistol1, 12);
+  assert.equal(s.ammo.pistol1, 36);
 
   assert.equal(act.setLineActive(s, 'base', false).ok, true);
   snap('A01 首批完工');

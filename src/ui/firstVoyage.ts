@@ -12,9 +12,10 @@ import { WORKSHOP_ART } from '../assets/scenes.ts';
 
 type Stock = [IconSlot,string, number, number];
 function stocks(rows: Stock[]) {
-  return `<div class="stock-tiles">${rows.map(([icon,label,have,cost])=>
-    `<div title="${label}：持有 ${have} / 需 ${cost}">${renderV18LootIcon(icon,label,46)}<div class="bench-item-caption"><b>${label}</b><span>×${have}</span></div><span>需 ${cost}</span>
-    <small class="${have>=cost?'ok':'warn'}">${have>=cost?'已备齐':'还缺 '+(cost-have)}</small></div>`).join('')}</div>`;
+  return `<div class="stock-tiles">${rows.map(([icon,label,have,cost])=> {
+    const ok = have >= cost;
+    return `<div class="stock-tile${ok ? ' is-ok' : ' is-short'}" title="${label} ${have}/${cost}">${renderV18LootIcon(icon,label,46)}<div class="bench-item-caption"><b>${label}</b><span class="${ok?'ok':'warn'}">${have}/${cost}${ok?' ✓':''}</span></div></div>`;
+  }).join('')}</div>`;
 }
 
 const manifest: [keyof Salvage, IconSlot,string][] = [
@@ -72,7 +73,7 @@ export function benchOrder(s: GameState) {
   const gapActions: string[] = [];
   let gapHint = '';
   if (missingBlueprint) {
-    gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸寻图纸</button>');
+    gapActions.push('<button class="btn-primary" data-act="go-wreck">去探索找图纸</button>');
   } else if (missingWeapon) {
     gapActions.push('<button class="btn-primary" data-act="go-wreck">前往近海漂浮残骸取武器</button>');
   } else if (missingGold) {
@@ -113,8 +114,7 @@ export function benchOrder(s: GameState) {
     ${blocked ? `<p class="warn">${blocked}</p>` : ''}
     ${gapHint ? `<p class="muted" style="font-size:12px;margin:4px 0 8px">${gapHint}</p>` : ''}
     <div class="row" style="gap:8px;flex-wrap:wrap">
-      <button class="btn-primary" data-act="${action}" ${blocked ? 'disabled' : ''}>${title}</button>
-      ${gapActions.join('')}
+      ${missingBlueprint ? gapActions.join('') : `<button class="btn-primary" data-act="${action}" ${blocked ? 'disabled' : ''}>${title}</button>${gapActions.join('')}`}
     </div>
   </div>`;
 }

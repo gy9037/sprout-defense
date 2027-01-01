@@ -92,8 +92,8 @@ function setupThreeWaySplitterState(): {
 
 test('Orca ① 主线 3/5 单调不倒退、刷新持久化与在途提示准确', () => {
   const s = setupBaseWorkshopState();
-  // 跑完首批弹药并手动领取启动金
-  advance(s, 10_000);
+  // 跑完首批 3 批弹药并手动领取启动金
+  advance(s, 28_000);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(s.flags.firstAmmoTaskPaid, false);
   assert.equal(claimFirstAmmoTask(s).ok, true);
@@ -390,8 +390,8 @@ test('Orca ⑦ 研发树与区域图对灯塔、油轮可派条件完全一致�
 
 test('SD-7846002861 ① 在途时副官不弹催出发气泡与脉冲，关采购与刷新不倒退，返航后推进至整备台', () => {
   const s = setupBaseWorkshopState();
-  // 完成首批并手动领取 40 金
-  advance(s, 9_500);
+  // 完成首批 3 批并手动领取 40 金
+  advance(s, 28_000);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(claimFirstAmmoTask(s).ok, true);
   assert.equal(s.flags.firstAmmoTaskPaid, true);
@@ -1045,7 +1045,7 @@ test('SD-7848347038 第 7 项 3人3枪36发派1人带12发在途与2s刷新后�
     const node = afterReturn.nodes.find((n) => n.id === nodeId)!;
     assert.equal(node.state, 'next');
     assert.equal(node.statusLabel, '可派遣');
-    assert.equal(node.actionLabel, '去区域图攻占 →');
+    assert.equal(node.actionLabel, '去探索攻占 →');
   }
 });
 

@@ -616,7 +616,12 @@ export function v17ProductionView(
         const curRec = existing.recipe ?? 'pistol1';
         const effStaff = snap.pressStaff[opts.wsSelected] ?? Math.max(0, Math.min(PRESS_MAX_STAFF, Math.floor(existing.staff ?? 1)));
         const mult = pressSpeedMultiplier(effStaff);
+        const isCorePrimaryPress = snap.runningPressIds[0] === opts.wsSelected && s.captain.kind !== 'contract' && snap.coreSoloLoaderId === null && effStaff > 0;
+        const pressRoleNote = isCorePrimaryPress
+          ? effStaff === 1 ? '加工台 · 技师主岗（免薪）' : `加工台 · 技师主岗 + 雇工 ${effStaff - 1} 人`
+          : '';
         body += `<div class="ws-pop-sec">
+          ${pressRoleNote ? `<div class="ws-staff-overlap" data-k="pop-press-role">${esc(pressRoleNote)}</div>` : ''}
           <div class="muted" style="font-size:12px">${effStaff ? `加工 ${(pressTargetMs(s, curRec, effStaff) / 1000).toFixed(2)} 秒/批 · ${RECIPES[curRec].roundsPerBatch} 发/批（不含等料）` : "未安排船员"}</div>
           <div class="row" style="margin:4px 0 0">
             <button data-ws-recipe="pistol1" class="${curRec === 'pistol1' ? 'on' : ''}">手枪弹</button>
@@ -653,12 +658,12 @@ export function v17ProductionView(
           (snap.runningPressIds.length > 0 || snap.diagnosis.connectedLoaderIds[0] === opts.wsSelected);
         const overlapNote = isCoreBonus
           ? effStaff === 1
-            ? '技师兼顾（不重复扣薪/占用雇工）'
-            : `${effStaff - 1} 人专岗＋技师兼顾`
+            ? '装料台 · 同一技师兼岗（不重复扣薪）'
+            : `装料台 · 同一技师兼岗 + 雇工 ${effStaff - 1} 人`
           : isCoreSolo
             ? effStaff === 1
-              ? '核心技师独岗（免薪，加工台 0 人待命）'
-              : `${effStaff - 1} 人专岗＋核心技师独岗`
+              ? '装料台 · 技师主岗（免薪独岗）'
+              : `装料台 · 技师主岗 + 雇工 ${effStaff - 1} 人`
             : '';
         body += `<div class="ws-pop-sec">
           <div class="v17-pop-kv">
@@ -840,7 +845,7 @@ export function v17ProductionView(
 
     ${opts.mission ? `<aside class="bay-mission">${opts.mission}
       <div class="bay-help"><b>出发前准备</b><p>${s.learned.rifle1 ? '点加工台切换到步枪弹。' : `AK-47 需要步枪弹，配方需 ${RECIPES.rifle1.recipePrice} 金。<button data-act="rifle-tech">查看步枪弹配方</button>`}关闭加工台的自动卖弹，留足出征用弹。</p>
-      <p>在区域图选据点，逐人配装。占领后会自动获得补给。</p></div></aside>` : ws.cols < 10 ? `<aside class="bay-plan">
+      <p>在探索选据点，逐人配装。占领后会自动获得补给。</p></div></aside>` : ws.cols < 10 ? `<aside class="bay-plan">
       <div class="voyage-kicker">生产间　/　舱室规划</div>
       <h3>${ws.cols * ws.rows - Object.keys(ws.layout).length} 个空位 <small>共 ${ws.cols * ws.rows} 格</small></h3>
       ${[2,3,4].map(lv => {
@@ -1032,11 +1037,11 @@ export function v17WorkbenchView(
     <li class="${wbStep4Done ? 'done' : wbStep3Done ? 'active' : ''}"><span>4</span><b>拆修 AK-47</b></li>
   </ol>`;
 
-  let shortageText = '所有整备台关键材料已就绪，可直接前往区域图点选目标出征，或在生产间扩充弹药。';
+  let shortageText = '所有整备台关键材料已就绪，可直接前往探索点选目标出征，或在生产间扩充弹药。';
   let shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
   if (!wbStep1Done) {
     shortageText = '缺少整备台图纸：需先派遣 1 名船员探索「近海漂浮残骸」（无战斗，必得图纸与待修 AK-47）。';
-    shortageBtn = '<button class="v17-jump-btn" data-act="go-wreck">去区域图探索残骸 →</button>';
+    shortageBtn = '<button class="v17-jump-btn" data-act="go-wreck">去探索残骸 →</button>';
   } else if (!wb.researched && s.money < WORKBENCH.researchMoneyCost) {
     if (act.isFirstAmmoTaskClaimable(s)) {
       shortageText = `研究整备台还差 ${WORKBENCH.researchMoneyCost - s.money} 金：可先领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金。`;
@@ -1049,8 +1054,8 @@ export function v17WorkbenchView(
     shortageText = `部署整备台需 ${WORKBENCH.deployDevicePartsCost} 个设备零件（当前 ${s.deviceParts} 个）：可在黑市直接购入。`;
     shortageBtn = '<button class="v17-jump-btn" data-tab="market">去黑市购零件 →</button>';
   } else if (wb.deployed && !wb.firstRifleRepaired && !s.damagedTutorialAk47 && !s.world.tutorialWreckClaimed) {
-    shortageText = '尚未取回待修 AK-47：请前往区域图探索「近海漂浮残骸」（无战斗，必得待修武器）。';
-    shortageBtn = '<button class="v17-jump-btn btn-primary" data-act="go-wreck">去区域图取武器 →</button>';
+    shortageText = '尚未取回待修 AK-47：请前往探索「近海漂浮残骸」（无战斗，必得待修武器）。';
+    shortageBtn = '<button class="v17-jump-btn btn-primary" data-act="go-wreck">去探索取武器 →</button>';
   } else if (wb.deployed && !wb.firstRifleRepaired && s.money < WORKBENCH.repairMoneyCost) {
     if (act.isFirstAmmoTaskClaimable(s)) {
       shortageText = `修复教学 AK-47 还差 ${WORKBENCH.repairMoneyCost - s.money} 金：可先领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金。`;
@@ -1060,8 +1065,8 @@ export function v17WorkbenchView(
       shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
     }
   } else if (wb.firstRifleRepaired) {
-    shortageText = `教学 AK-47 已修复（现有完好 AK-47 ×${s.rifles}）：可前往区域图点选据点并配装出征，或去生产间制造步枪弹。`;
-    shortageBtn = '<button class="v17-jump-btn" data-act="go-salvage">去区域图出征 →</button>';
+    shortageText = `教学 AK-47 已修复（现有完好 AK-47 ×${s.rifles}）：可前往探索点选据点并配装出征，或去生产间制造步枪弹。`;
+    shortageBtn = '<button class="v17-jump-btn" data-act="go-salvage">去探索出征 →</button>';
   }
 
   if (opts.simplified && !wb.firstRifleRepaired) {
@@ -1212,7 +1217,7 @@ export function v17OpsFooterView(
           <p class="muted" style="font-size:11.5px;margin-top:4px">工坊预计按稳定生产折算。下方也列出工资，实际只扣一次，两个数不能相加。</p>
           <p><span>今日收购档位</span><b>手枪 ${pTier.unitPrice}金/批 · 步枪 ${rTier.unitPrice}金/批</b></p>
           <p><span>代工和据点金币收入减工资</span><b data-k="net-detail">${fmtNet(f.netPerMinute)} 金/分${s.workers > 0 ? ` · ${nextWageSec}s 后发薪` : ''}</b></p>
-          <p data-k="drawer-staff-summary"><span>人力总览（雇工 / 核心技师 / 待命 / 出征）</span><span>雇工 <b>${s.workers}</b> · 核心技师 <b>${esc(snap.coreStatusLabel)}</b>${snap.coreSoloLoaderId ? ` <b class="ok" data-k="drawer-core-solo">（独岗装料 ${cellCode(snap.coreSoloLoaderId)} · 加工台 0 人）</b>` : ''} · 待命 <b>${idle}</b> · 出征 <b data-k="deployed">${s.deployed}</b>${snap.overlapSlots > 0 || snap.coreSoloLoaderId ? ` · <b class="ok" data-k="drawer-staff-overlap">实际 ${snap.totalStaffAssigned} 人 · 覆盖 ${snap.coveredSlots} 岗</b>` : ''}</span></p>
+          <p data-k="drawer-staff-summary"><span>人力总览</span><span><b>核心技师 ×1 · 免薪</b>（${esc(snap.coreStatusLabel)}） · <b>雇佣 ${s.workers}/${gridCapForLevel(s.mechanicLevel).cols >= 12 ? 18 : gridCapForLevel(s.mechanicLevel).cols >= 10 ? 12 : s.mechanicLevel >= 2 ? 8 : 5} · 待命 ${idle}</b> · 出征 <b data-k="deployed">${s.deployed}</b>${snap.overlapSlots > 0 || snap.coreSoloLoaderId ? ` · <b class="ok" data-k="drawer-staff-overlap">工坊 ${snap.totalStaffAssigned} 人 · ${snap.coveredSlots} 岗</b>` : ` · 工坊 ${snap.totalStaffAssigned} 人 · ${snap.coveredSlots} 岗`}</span></p>
           <p class="muted" style="font-size:11.5px;margin-top:2px">制造在岗 <b data-k="prod">${prod}</b> 名雇工${snap.overlapSlots > 0 ? `（含核心技师免薪兼顾装料台 ${snap.overlapSlots} 岗，不重复计薪或增造可派遣人数）` : snap.coreSoloLoaderId ? `（核心技师独岗装料 ${cellCode(snap.coreSoloLoaderId)}，永久免薪）` : '（核心技师永久免薪）'}</p>
           <div class="row" style="margin-top:10px">
             <label class="top-contract-toggle ${isContract ? 'on' : ''}" data-k="top-contract-wrap">

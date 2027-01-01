@@ -18,7 +18,7 @@ function captainMakesPistol(s: GameState): void {
 
 test('A01 新档注册，队长一人完成首批', () => {
   const s = newGame(0);
-  assert.equal(s.materials, 2);
+  assert.equal(s.materials, 6);
   assert.equal(s.pistols, 1);
   assert.equal(s.learned.pistol1, true);
   assert.equal(s.learned.rifle1, false);
@@ -31,10 +31,16 @@ test('A01 新档注册，队长一人完成首批', () => {
   assert.equal(s.ammo.pistol1, 0, '30 秒前不得入库');
   const r = advance(s, 0.1 * S);
   assert.equal(s.ammo.pistol1, 12);
-  assert.equal(s.materials, 0);
+  assert.equal(s.materials, 2); // 第 1 批完工瞬间第 2 批已启动扣料
   assert.equal(s.proficiency.pistol1, 1);
   assert.equal(s.money, 0);
   assert.equal(r.income, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, false);
+  // 跑完剩余 2 批（共 3 批）后才解锁首批任务金
+  advance(s, 60 * S);
+  assert.equal(s.ammo.pistol1, 36);
+  assert.equal(s.materials, 0);
+  assert.equal(s.proficiency.pistol1, 3);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(act.claimFirstAmmoTask(s).ok, true);
   assert.equal(s.money, 40);
@@ -42,13 +48,14 @@ test('A01 新档注册，队长一人完成首批', () => {
   // 再买料做一批：任务金不重发
   act.buyMaterials(s, 2);
   advance(s, 30 * S);
-  assert.equal(s.ammo.pistol1, 24);
+  assert.equal(s.ammo.pistol1, 48);
   assert.equal(s.money, 36);
-  assert.equal(s.proficiency.pistol1, 2);
+  assert.equal(s.proficiency.pistol1, 4);
 });
 
 test('A02 调人暂停保留进度；断料只阻止新批；1 人不能并行', () => {
   const s = newGame(0);
+  s.materials = 2; // 本用例验证断料仅阻止新批
   captainMakesPistol(s);
   advance(s, 10 * S); // 领料 4s 完成，装填 6/8s
   assert.equal(s.materials, 0, '启动即扣料');
@@ -70,6 +77,7 @@ test('A02 调人暂停保留进度；断料只阻止新批；1 人不能并行',
 
 test('A02 同线两人可让两个批次在不同工位并行', () => {
   const s = newGame(0);
+  s.materials = 2;
   s.money = 100;
   act.buyMaterials(s, 2);
   act.recruit(s);

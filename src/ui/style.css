@@ -5002,3 +5002,37 @@ body > h1 {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* V0.1.9 (#49-8275714717): 待领任务置顶金框高亮与高对比度领取按钮 */
+.task-row.claimable {
+  border: 1.5px solid #e6b84c;
+  background: linear-gradient(135deg, rgba(230, 184, 76, 0.14), rgba(32, 42, 52, 0.92));
+  box-shadow: 0 0 0 1px rgba(230, 184, 76, 0.25), 0 4px 14px rgba(230, 184, 76, 0.12);
+}
+.task-row.claimable .task-row-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.task-row.claimable .task-claim-btn {
+  background: #e6b84c;
+  color: #161c22;
+  border-color: #f2cf75;
+  font-weight: 700;
+  min-width: 72px;
+}
+.task-row.claimable .task-claim-btn:hover {
+  background: #f2cf75;
+}
+.stock-tile.is-ok .ok {
+  color: #6ee7a8;
+  font-weight: 600;
+}
+.stock-tile.is-short .warn {
+  color: #f6b26b;
+  font-weight: 600;
+}
+
+.tour-diagram { margin: 8px 0 6px; padding: 6px; border-radius: 7px; background: rgba(10, 22, 30, 0.72); border: 1px solid rgba(255, 200, 121, 0.28); }
+.tour-diagram svg { display: block; width: 100%; height: auto; }

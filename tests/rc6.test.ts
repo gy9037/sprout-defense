@@ -45,10 +45,14 @@ test('RC6 A01 新档 0 雇佣工可通过默认两工序（装料台 3s + 加工
   assert.equal(s.ammo.pistol1, 0);
   assert.equal(s.flags.firstAmmoTaskPaid, false);
 
-  // 再推进 3s（总 9s）：0 雇佣工完成首批手枪弹，仅产生可领任务（手动领取 +40 金）
+  // 再推进 3s（总 9s）：0 雇佣工完成第 1 批手枪弹（V0.1.9 需满 3 批才可领首批任务金）
   const rep = advance(s, 3000);
   assert.equal(rep.batchesCompleted, 1);
   assert.equal(s.ammo.pistol1, 12);
+  assert.equal(s.flags.firstAmmoTaskCompleted, false);
+  // 再推进 18s 完成第 2、3 批：解锁可领任务（手动领取 +40 金）
+  advance(s, 18000);
+  assert.equal(s.ammo.pistol1, 36);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(s.flags.firstAmmoTaskPaid, false);
   assert.equal(s.money, 0);

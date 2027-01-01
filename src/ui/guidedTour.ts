@@ -4,7 +4,7 @@ import { getAmmoSellTierInfo } from '../core/market.ts';
 import { evaluateProductionReadiness, evaluateSellableParts } from '../core/debtGuide.ts';
 import { isTipSeen } from '../core/onboarding.ts';
 import { idleWorkers, productionWorkers, type GameState } from '../core/state.ts';
-import { createDefaultWorkshopGrid, diagnoseWorkshopGrid, getWorkshopStaffSnapshot, remainingQuota, WORKSHOP_TILE_META, gridCapForLevel } from '../core/workshopGrid.ts';
+import { createDefaultWorkshopGrid, diagnoseWorkshopGrid, getWorkshopStaffSnapshot, gridCapForLevel } from '../core/workshopGrid.ts';
 
 interface Location {
   tab: string;
@@ -24,6 +24,7 @@ interface Cue {
   phase: string;
   title: string;
   body: string;
+  diagramHtml?: string;
   action?: 'first' | 'return';
   slot?: string;
   ready?: boolean;
@@ -31,29 +32,64 @@ interface Cue {
 
 // 新档使用随船设备，按物流方向逐格安装。只读蓝图，不向存档复制整条产线。
 export const starterLine = Object.entries(createDefaultWorkshopGrid().layout);
-const buildTips = [
-  '随船的原料放在这里。从菜单选原料架，不花金币。',
-  '箭头朝上，把原料送到上一格。',
-  '装料台把原料装入弹壳，出口朝右。',
-  '向右铺一段带子，把半成品送到加工台。',
-  '核心技师在这里把装好的弹壳压成手枪弹。',
-  '向右接出成品。还差一个收货箱才能入库。',
-  '接住成品，连通后产线自动开工。'
-];
 
-export function nextBuild(s: GameState) {
-  if (!isTipSeen(s, 'tour_build') || s.flags.firstAmmoTaskPaid || diagnoseWorkshopGrid(s.workshop).ok) return;
-  const i = starterLine.findIndex(([id, wanted]) => {
-    const existing = s.workshop.layout[id];
-    return !existing || existing.type !== wanted.type || (wanted.type !== 'bin' && existing.dir !== wanted.dir);
-  });
-  if (i < 0) return;
-  const [id, cell] = starterLine[i]!;
-  const existing = s.workshop.layout[id];
-  if (existing && existing.type !== cell.type) return {id, cell, step:i+1, fix:'remove', title:'收回错放的设备', body:'点击亮格把设备放回库存，再按箭头补齐这段产线。也可以跳过引导保留自由布局。'};
-  if (existing) return {id, cell, step:i+1, fix:'rotate', title:'调整出料方向', body:'点击亮格，将出口转向下一段输送带或设备。'};
-  if (!remainingQuota(s.workshop,cell.type)) return;
-  return { id, cell, title: `${cell.type === 'belt' ? '铺设' : '放置'}${WORKSHOP_TILE_META[cell.type].name}`, body: buildTips[i]!, step: i + 1 };
+const WIRING_DIAGRAM_HTML = `<div class="tour-diagram" data-k="tour-wiring-diagram" role="img" aria-label="产线示意：原料架、输送带、装料台、输送带、加工台、输送带、收货箱，每条输送带占 1 格且箭头指向下一格">
+  <svg viewBox="0 0 288 76" width="100%" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="td-arr" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+        <path d="M1 1L6 4L1 7" fill="none" stroke="#ffc879" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+    </defs>
+    <!-- 7 real grid cells: 4 machines + 3 belts -->
+    <g font-family="system-ui, sans-serif" text-anchor="middle">
+      <rect x="2" y="8" width="38" height="38" rx="5" fill="#1e3a48" stroke="#6aa6c2" stroke-width="1.2"/>
+      <text x="21" y="25" fill="#e8f5fa" font-size="9" font-weight="700">原料</text>
+      <text x="21" y="37" fill="#9cc3d4" font-size="8">架</text>
+
+      <rect x="43" y="11" width="32" height="32" rx="4" fill="#2b2f24" stroke="#d4aa5a" stroke-dasharray="3 2" stroke-width="1.1"/>
+      <line x1="49" y1="27" x2="67" y2="27" stroke="#ffc879" stroke-width="2" marker-end="url(#td-arr)"/>
+      <text x="59" y="55" fill="#ffd891" font-size="8">带·1格</text>
+
+      <rect x="78" y="8" width="38" height="38" rx="5" fill="#1f3d35" stroke="#69c4a3" stroke-width="1.2"/>
+      <text x="97" y="25" fill="#e8faf3" font-size="9" font-weight="700">装料</text>
+      <text x="97" y="37" fill="#98d9c0" font-size="8">台</text>
+
+      <rect x="119" y="11" width="32" height="32" rx="4" fill="#2b2f24" stroke="#d4aa5a" stroke-dasharray="3 2" stroke-width="1.1"/>
+      <line x1="125" y1="27" x2="143" y2="27" stroke="#ffc879" stroke-width="2" marker-end="url(#td-arr)"/>
+      <text x="135" y="55" fill="#ffd891" font-size="8">带·1格</text>
+
+      <rect x="154" y="8" width="38" height="38" rx="5" fill="#3a2f22" stroke="#e2a656" stroke-width="1.2"/>
+      <text x="173" y="25" fill="#fff4e0" font-size="9" font-weight="700">加工</text>
+      <text x="173" y="37" fill="#e7c38a" font-size="8">台</text>
+
+      <rect x="195" y="11" width="32" height="32" rx="4" fill="#2b2f24" stroke="#d4aa5a" stroke-dasharray="3 2" stroke-width="1.1"/>
+      <line x1="201" y1="27" x2="219" y2="27" stroke="#ffc879" stroke-width="2" marker-end="url(#td-arr)"/>
+      <text x="211" y="55" fill="#ffd891" font-size="8">带·1格</text>
+
+      <rect x="230" y="8" width="38" height="38" rx="5" fill="#2d3448" stroke="#8aa8e2" stroke-width="1.2"/>
+      <text x="249" y="25" fill="#edf2ff" font-size="9" font-weight="700">收货</text>
+      <text x="249" y="37" fill="#adc0ea" font-size="8">箱</text>
+
+      <text x="144" y="70" fill="#c8d9e0" font-size="8.5">每格放 1 台设备或 1 条带子 · 箭头须指向下一格 · 右键/R 旋转</text>
+    </g>
+  </svg>
+</div>`;
+
+export interface BuildGuideStep {
+  id: string;
+  cell: (typeof starterLine)[number][1];
+  step: number;
+  fix?: 'remove' | 'rotate';
+  title: string;
+  body: string;
+}
+
+/**
+ * V0.1.9 (#49-8275655323): 已移除固定格位锁定与自动旋转，玩家可在任意空格自由布线。
+ * 返回 undefined 表示不锁定格位、不代玩家放置或转向。
+ */
+export function nextBuild(_s: GameState): BuildGuideStep | undefined {
+  return undefined;
 }
 
 // 只读取已完成的操作。到账和返航只解锁确认按钮，不替玩家确认。
@@ -232,7 +268,7 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   }
   if (s.expedition || (isTipSeen(s, 'tour_dispatched') && !isTipSeen(s, 'step3_safe_wreck') && s.world.tutorialWreckClaimed)) {
     if (s.expedition && s.expedition.targetTileId !== wreck) return null;
-    if (s.expedition && ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '查看搜救进度', body: '回到区域图，查看小队还有多久返航。' };
+    if (s.expedition && ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '查看搜救进度', body: '回到探索，查看小队还有多久返航。' };
     return { target: s.expedition ? '[data-k="expedition-active"]' : '[data-tab="region"]', phase: phase3, title: '等待搜救小队返航',
       body: s.expedition ? '倒计时结束后，船员自动归队。点击返航物资箱，逐件查看这次的收获。' : '已带回整备台图纸、零件和损坏的武器。下一步去甲板修复武器。',
       action: 'return', ready: s.world.tutorialWreckClaimed };
@@ -277,7 +313,7 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     const hasSellableAmmo =
       s.ammo.pistol1 >= RECIPES.pistol1.roundsPerBatch ||
       s.ammo.rifle1 >= RECIPES.rifle1.roundsPerBatch;
-    // 已研究且已部署但尚未首探拿到 AK-47 时，必须直接沿区域图指路近海漂浮残骸，避免在工坊和区域图之间来回绕圈。
+    // 已研究且已部署但尚未首探拿到 AK-47 时，必须直接沿探索指路近海漂浮残骸，避免在工坊和探索之间来回绕圈。
     if (s.workbench.researched && s.workbench.deployed && !s.damagedTutorialAk47 && !s.world.tutorialWreckClaimed && !s.workbench.firstRifleRepaired) {
       if (!s.workers) {
         if (s.money < ECONOMY.recruitFee) {
@@ -290,10 +326,10 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
         }
         return { target: '[data-act="recruit"]', phase: phase3, title: '招募一名船员', body: `整备台已就绪，但还未取回待修 AK-47。先招募船员（${ECONOMY.recruitFee} 金）再去近海漂浮残骸搜寻。` };
       }
-      if (!s.pistols) return { target: '[data-tab="market"]', phase: phase3, title: '补充手枪', body: '去黑市买一把手枪，再到区域图前往近海漂浮残骸取回武器。' };
+      if (!s.pistols) return { target: '[data-tab="market"]', phase: phase3, title: '补充手枪', body: '去黑市买一把手枪，再到探索前往近海漂浮残骸取回武器。' };
       const stockCue = stockUpCue();
       if (stockCue) return stockCue;
-      if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '前往近海残骸取武器', body: '整备台已就绪，但还未取回待修 AK-47。打开区域图前往近海漂浮残骸搜寻。' };
+      if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '前往近海残骸取武器', body: '整备台已就绪，但还未取回待修 AK-47。打开探索前往近海漂浮残骸搜寻。' };
       if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能取回待修 AK-47。点选地图上的残骸查看出征入口。' };
       return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」取回武器', body: '检查配装后确认出征，把待修 AK-47 带回整备台。' };
     }
@@ -327,54 +363,51 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
   if (intro) {
     const route = toRoom('line', phase1);
     if (route) return route;
-    const build = nextBuild(s);
-    if (build && ui.picker===build.id && !build.fix) return {
-      target:`[data-ws-quick-place="${build.cell.type}"]`,slot:build.id,
-      phase:`01  /  建造　${build.step} / ${starterLine.length}`, title:`选择${WORKSHOP_TILE_META[build.cell.type].name}`,
-      body:build.body+' 点选后才会安装。' };
-    if (build?.fix && ui.selected===build.id) return {
-      target:`[data-k="ws-cell-popover"] [data-ws-act="${build.fix==='remove'?'return':'rotate'}"]`,slot:build.id,
-      phase:phase1,title:build.title,body:build.fix==='remove'?'点收回，设备会回到库存。':'点转向，直到出料口对准下一格。'};
-    if (build) return { target: `[data-ws-cell="${build.id}"]`, slot: build.id,
-      phase: `01  /  建造   ${build.step} / ${starterLine.length}`, title:build.title, body:build.fix ? "点亮格打开设备设置。" : "先点亮格的加号，打开建造菜单。选择设备后才会放下。" };
     const diag = diagnoseWorkshopGrid(s.workshop);
-    if (!s.flags.firstAmmoTaskPaid && !diag.ok) return {target:'[data-ws-act="toggle-build"]',phase:phase1,title:'先接通产线',body:diag.hint};
-    const first = presses.find(([id]) => diag.connectedPressIds.includes(id)) ?? presses[0];
-    if (!first) return { target: '[data-k="ws-board"]', phase: phase1, title: '先放置加工台', body: '在装料台和收货箱之间放置加工台，用传送带连接它们。' };
-    const press = `[data-ws-cell="${first[0]}"]`;
-    if (!isTipSeen(s, 'tour_inspected')) return { target: press, phase: phase1, title: '点击加工台', body: '装料台把原料送到这里，加工台把它压成子弹。点开看看每批能做多少发。' };
+    const doneBatches = Math.min(ECONOMY.firstAmmoTaskTargetBatches, s.proficiency.pistol1);
     if (s.flags.firstAmmoTaskCompleted && !s.flags.firstAmmoTaskPaid) return { target: '[data-act="open-tasks"]', phase: phase1, title: `首批完工 · 手动领取 +${ECONOMY.firstAmmoTaskReward} 金`,
-      body: `首次做出一批子弹。点上方「任务」按钮手动领取一次性启动资金（跳过引导、刷新或离线返回后仍可随时领取）。`, action: 'first', ready: true };
+      body: `已完成 ${ECONOMY.firstAmmoTaskTargetBatches}/${ECONOMY.firstAmmoTaskTargetBatches} 批手枪弹。点上方「任务」按钮手动领取启动资金（跳过引导、刷新或离线返回后仍可随时领取）。`, action: 'first', ready: true };
     if (s.flags.firstAmmoTaskPaid) return { target: '[data-act="guide-first"]', phase: phase1, title: `首批完工 · 奖励 +${ECONOMY.firstAmmoTaskReward} 金`,
       body: `启动资金已入账。点击顶部「金币」查看余额和来源。之后可靠卖弹挣钱。`, action: 'first', ready: true };
-    return { target: ui.selected && s.workshop.layout[ui.selected]?.type === 'press' ? '[data-k="ws-cell-popover"]' : press,
-      phase: phase1, title: '观察首批加工', body: `每批用 ${RECIPES.pistol1.materialsPerBatch} 份原料，做出 ${RECIPES.pistol1.roundsPerBatch} 发手枪弹。第一批完工还会发放一次性任务奖励。`, action: 'first', ready: false };
+    if (!diag.ok) {
+      return {
+        target: '[data-k="ws-board"]',
+        phase: phase1,
+        title: '自由布线：原料架 → 装料台 → 加工台 → 收货箱',
+        body: `点击任意空格选择设备，右键或按 R 旋转出口方向，用输送带连接各设备（输送带占 1 格且箭头须指向下一格）。当前连通状态：${diag.hint}`,
+        diagramHtml: WIRING_DIAGRAM_HTML,
+      };
+    }
+    const first = presses.find(([id]) => diag.connectedPressIds.includes(id)) ?? presses[0];
+    if (!first) return { target: '[data-k="ws-board"]', phase: phase1, title: '先放置加工台', body: '点击空格放置加工台，并用输送带按箭头方向连接装料台与收货箱。', diagramHtml: WIRING_DIAGRAM_HTML };
+    const press = `[data-ws-cell="${first[0]}"]`;
+    return {
+      target: ui.selected && s.workshop.layout[ui.selected]?.type === 'press' ? '[data-k="ws-cell-popover"]' : press,
+      phase: phase1,
+      title: `生产手枪弹 ${doneBatches}/${ECONOMY.firstAmmoTaskTargetBatches} 批`,
+      body: `每批消耗 ${RECIPES.pistol1.materialsPerBatch} 份原料产 ${RECIPES.pistol1.roundsPerBatch} 发。完成 ${ECONOMY.firstAmmoTaskTargetBatches} 批后在「任务」手动领取 ${ECONOMY.firstAmmoTaskReward} 金。`,
+      action: 'first',
+      ready: false,
+    };
   }
   // 欠薪期间优先引导筹钱与手动还款，停止推送「留弹」或「自动买料」引导。
   if (s.wageDebt > 0) return null;
   // 新手可能在第一批完工前就开启了直售。先留足配套所需弹药，避免引导玩家反复开启直售。
   const stockCue = stockUpCue();
   if (stockCue) return stockCue;
-  if (!presses.some(([, c]) => c.autoBuyMaterials && c.autoSellAmmo) && !isTipSeen(s, 'step2_cashflow_recruit') && (s.flags.mainlineStepReached ?? 0) < 3) {
+  if (!presses.some(([, c]) => c.autoBuyMaterials) && !isTipSeen(s, 'step2_cashflow_recruit') && (s.flags.mainlineStepReached ?? 0) < 3) {
     const route = toRoom('line', phase2);
     if (route) return route;
-    const targetEntry = presses.find(([, c]) => c.autoBuyMaterials && !c.autoSellAmmo) ?? presses[0];
+    const targetEntry = presses[0];
     if (targetEntry) {
       const [pid, pcell] = targetEntry;
       const pTarget = `[data-ws-cell="${pid}"]`;
       if (!pcell.autoBuyMaterials) {
         return ui.selected === pid
           ? { target: `[data-press-auto-buy="${pid}"]`, phase: phase2, title: '勾选「缺料自动买料」',
-              body: `缺料时每份花 ${ECONOMY.materialPrice} 金自动补货，仅作用于当前机台（另一台不受影响）。随时点回本台取消勾选即可关闭。` }
-          : { target: pTarget, phase: phase2, title: '点选一台加工台',
-              body: '先点选一台加工台，再在弹窗里逐项勾选自动买料与自动卖弹（不会影响另一条产线）。' };
-      }
-      if (!pcell.autoSellAmmo) {
-        return ui.selected === pid
-          ? { target: `[data-press-auto-sell="${pid}"]`, phase: phase2, title: '勾选「自动卖弹」',
-              body: '仅直售本台新产批次换金，仓库既有弹药会被保留；不影响其他机台，随时可点回本台取消勾选关闭。' }
-          : { target: pTarget, phase: phase2, title: '点回该加工台开启卖弹',
-              body: '点开刚才配置好的加工台，勾选「自动卖弹（仅直售本台新产）」。已入库的弹药会继续保留。' };
+              body: `缺料自动补料：${ECONOMY.materialPrice} 金/料（4 金/组，不赊账；不改动自动卖弹）。与黑市手动买料一次性入库不同，这里仅在本台缺料开工时自动补购。` }
+          : { target: pTarget, phase: phase2, title: '点选一台加工台开启自动买料',
+              body: '点选任意加工台，勾选「缺料自动买料」（2 金/料，4 金/组，不赊账）。不改动自动卖弹开关。' };
       }
     }
   }
@@ -387,15 +420,15 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
     }
     return { target: '[data-act="recruit"]', phase: phase2, title: '招募一名船员', body: `招募花 ${ECONOMY.recruitFee} 金，每分钟还要付 ${ECONOMY.wagePerWorkerPerMinute} 金工资。先让他待命，准备出海。` };
   }
-  if (!s.pistols) return { target: '[data-tab="market"]', phase:phase3, title:'补充手枪', body:'去黑市买一把手枪，再到区域图出发。' };
+  if (!s.pistols) return { target: '[data-tab="market"]', phase:phase3, title:'补充手枪', body:'去黑市买一把手枪，再到探索出发。' };
   if (!s.workbench.researched && s.workbenchBlueprint < WORKBENCH.researchBlueprintCost && !s.world.tutorialWreckClaimed && !isTipSeen(s, 'tour_bench_gap_seen')) {
     const route = toRoom('workbench', phase3);
     if (route) return { ...route, title: '先去整备台查看缺口', body: `研究整备台需要 ${WORKBENCH.researchBlueprintCost} 张图纸与 ${WORKBENCH.researchMoneyCost} 金。先看清缺口，再去出海搜寻。` };
     return { target: '[data-act="go-wreck"]', phase: phase3, title: '缺整备台图纸 · 前往残骸', body: `当前图纸 ${s.workbenchBlueprint}/${WORKBENCH.researchBlueprintCost}，金币 ${s.money}/${WORKBENCH.researchMoneyCost}。点按钮前往近海漂浮残骸搜寻图纸。` };
   }
-  if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '打开区域图', body: '去附近的残骸搜寻图纸。第一次出海不用战斗。' };
+  if (ui.tab !== 'region') return { target: '[data-tab="region"]', phase: phase3, title: '打开探索', body: '去附近的残骸搜寻图纸。第一次出海不用战斗。' };
   if (ui.tile !== wreck || !isTipSeen(s, 'tour_wreck_selected')) return { target: `[data-act="select-tile"][data-tile="${wreck}"]`, phase: phase3, title: '点击近海漂浮残骸', body: '这里能找到整备台图纸。点选地图上的残骸，查看出征入口。' };
-  return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出征」检查配装', body: '先查看小队和弹药。下一步确认后才会派出船员。' };
+  return { target: '[data-act="open-dispatch-modal"]', phase: phase3, title: '点「出发探索」', body: '非战斗打捞无需武器或弹药，选择人数即可出发。' };
 }
 
 export function expansionReason(level: number) {
@@ -406,7 +439,7 @@ export function guideHtml(cue: Cue): string {
   return `<div class="tour-shade" aria-hidden="true" hidden></div>
   <aside class="tour" data-k="coachmark" aria-label="新手引导">
     <div><span>${cue.phase}</span><button data-act="guide-skip">跳过引导</button></div>
-    <strong>${cue.title}</strong><p>${cue.body}</p>
+    <strong>${cue.title}</strong>${cue.diagramHtml ?? ''}<p>${cue.body}</p>
   </aside>`;
 }
 

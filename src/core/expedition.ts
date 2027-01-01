@@ -5,8 +5,10 @@ import {
   type BattleSettlement,
 } from './battle.ts';
 import {
+  computeNonCombatOutingDurationMs,
   EXPEDITION,
   MAP_TILE_IDS,
+  NON_COMBAT_OUTING_CONFIG,
   RECIPES,
   TUTORIAL_WRECK_LOOT,
   WEAPONS,
@@ -50,6 +52,10 @@ export interface ExpeditionPreview {
   rolesAfter: { idle: number; production: number; deployed: number };
   netPerMinuteBefore: number;
   netPerMinuteAfter: number;
+  /** 非战斗探索/打捞标记（免配装，仅选人数与查看预计时长） */
+  isNonCombat?: boolean;
+  /** 预计单程航程时长（ms；1 人保持 10s / 8s 基线） */
+  estimatedDurationMs?: number;
 }
 
 export function formatResourcePointYield(rp?: { yieldMaterialsPerMin: number; yieldMoneyPerMin?: number } | null): string {
@@ -81,6 +87,128 @@ export function summarizeSquad(squad: readonly SquadMemberLoadout[]): LoadoutSum
     weaponsNeeded,
     ammoNeeded,
   };
+}
+
+/** 判断目标格是否为非战斗探索/打捞点（免武器/弹药配装，仅按人数决定耗时） */
+export function isNonCombatTile(tile?: MapTile | null): boolean {
+  return tile?.kind === 'tutorial_wreck' || tile?.kind === 'explore_spot';
+}
+
+export function nonCombatBaseDurationMs(tile?: MapTile | null): number {
+  return tile?.kind === 'explore_spot' ? EXPEDITION.exploreSpotDurationMs : EXPEDITION.tutorialWreckDurationMs;
+}
+
+/** 校验非战斗探索/打捞人数（不校验武器或弹药） */
+export function validateNonCombatOuting(s: GameState, headcount: number): string[] {
+  const issues: string[] = [];
+  const n = Math.floor(Number.isFinite(headcount) ? headcount : 0);
+  if (n < 1) {
+    issues.push('至少需要 1 名待命普通队员出发（核心技师不可出征）');
+    return issues;
+  }
+  const maxCap = NON_COMBAT_OUTING_CONFIG.maxHeadcount;
+  if (n > maxCap) {
+    issues.push(`单次非战斗探索人数上限暂定为 ${maxCap} 人`);
+  }
+  const idle = idleWorkers(s);
+  if (n > idle) {
+    issues.push(`待命普通队员不足：需 ${n} 人，当前待命 ${idle} 人（核心技师不可出征；在岗队员须先调回待命）`);
+  }
+  return issues;
+}
+
+export function previewNonCombatOuting(
+  s: GameState,
+  targetTileId: string,
+  headcount: number,
+): ExpeditionPreview {
+  const tile = findTile(s.world, targetTileId);
+  const n = Math.max(0, Math.floor(Number.isFinite(headcount) ? headcount : 0));
+  const issues = validateNonCombatOuting(s, n);
+  const idle = idleWorkers(s);
+  const prod = productionWorkers(s);
+  const f = forecast(s);
+  const baseMs = nonCombatBaseDurationMs(tile);
+  const estMs = computeNonCombatOutingDurationMs(baseMs, Math.max(1, n));
+
+  let targetTypeLabel = '未知地点';
+  if (tile?.kind === 'tutorial_wreck') {
+    targetTypeLabel = s.world.tutorialWreckClaimed
+      ? '近海漂浮残骸（首探物资已领取，重访无新增奖励 · 无战斗免配装）'
+      : '近海漂浮残骸（首探安全点 · 必得整备台图纸，无战斗免配装）';
+  } else if (tile?.kind === 'explore_spot') {
+    targetTypeLabel = isExploreSpotClosed(tile)
+      ? '普通探索点（测试用分品级配额已全部归零，已关闭）'
+      : '普通探索点（非战斗免配装，仅按人数缩短耗时，不影响掉落/数量/成功率）';
+  }
+
+  let blockReason: string | null = null;
+  if (s.expedition || s.activeBattle) {
+    blockReason = '已有队伍出征或交战中，出发后快照已锁定，不可增援或中途调回';
+  } else if (!tile || !isNonCombatTile(tile)) {
+    blockReason = '目标地点不是非战斗探索点';
+  } else if (tile.kind === 'explore_spot' && isExploreSpotClosed(tile)) {
+    blockReason = '该普通探索点测试配额已全部归零，已关闭';
+  } else if (issues.length > 0) {
+    blockReason = issues[0]!;
+  }
+
+  return {
+    targetTileId,
+    targetName: tile?.name ?? '未知地点',
+    targetTypeLabel,
+    loadoutValid: issues.length === 0,
+    loadoutIssues: issues,
+    canDispatch: blockReason === null,
+    blockReason,
+    summary: {
+      workers: n,
+      weaponsNeeded: { pistol: 0, ak47: 0 },
+      ammoNeeded: { pistol1: 0, rifle1: 0 },
+    },
+    rolesBefore: { idle, production: prod, deployed: s.deployed },
+    rolesAfter: {
+      idle: Math.max(0, idle - n),
+      production: prod,
+      deployed: s.deployed + n,
+    },
+    netPerMinuteBefore: f.netPerMinute,
+    netPerMinuteAfter: f.netPerMinute,
+    isNonCombat: true,
+    estimatedDurationMs: estMs,
+  };
+}
+
+/** 正式派遣非战斗探索/打捞（免武器、免弹药，仅锁定出发人数与航程时长） */
+export function dispatchNonCombatOuting(
+  s: GameState,
+  targetTileId: string,
+  headcount: number,
+): ExpeditionResult {
+  const pv = previewNonCombatOuting(s, targetTileId, headcount);
+  if (!pv.canDispatch) return fail(pv.blockReason ?? '无法出发');
+  const tile = findTile(s.world, targetTileId)!;
+  const n = Math.floor(headcount);
+  const durationMs = computeNonCombatOutingDurationMs(nonCombatBaseDurationMs(tile), n);
+
+  s.deployed += n;
+  if (s.workshop.reservedIdleWorkers) {
+    s.workshop.reservedIdleWorkers = Math.max(0, Math.floor(s.workshop.reservedIdleWorkers) - n);
+  }
+  if (s.workshop.active) syncWorkshopStaffToBaseLine(s);
+
+  s.expedition = {
+    targetTileId,
+    targetName: pv.targetName,
+    startedAtClockMs: s.clockMs,
+    durationMs,
+    remainingMs: durationMs,
+    snapshot: {
+      workers: n,
+      squad: [],
+    },
+  };
+  return ok;
 }
 
 /** 校验人员、武器与适配余弹（不含目标格开放状态） */
@@ -144,7 +272,7 @@ export function previewExpedition(
       case 'tutorial_wreck':
         targetTypeLabel = s.world.tutorialWreckClaimed
           ? '近海漂浮残骸（首探物资已领取，重访无新增奖励、无战斗）'
-          : '近海漂浮残骸（首探安全点 · 必得整备台图纸，无战斗、不扣配额）';
+          : '近海漂浮残骸（首探安全点 · 必得整备台图纸，无战斗免配装、不扣配额）';
         break;
       case 'resource_point': {
         const yDesc = formatResourcePointYield(tile.resourcePoint);
@@ -252,8 +380,7 @@ export function dispatchExpedition(
     return ok;
   }
 
-  const durationMs =
-    tile.kind === 'explore_spot' ? EXPEDITION.exploreSpotDurationMs : EXPEDITION.tutorialWreckDurationMs;
+  const durationMs = computeNonCombatOutingDurationMs(nonCombatBaseDurationMs(tile), sum.workers);
 
   s.expedition = {
     targetTileId,
@@ -400,9 +527,16 @@ export function stepExpedition(s: GameState, dt: number, report: Report): void {
         else if (outcome.kind === 'item') stats.items.push(outcome.itemLabel);
         s.autoLoopStats = stats;
 
-        const nextPv = previewExpedition(s, tile.id, exp.snapshot.squad);
+        const isNonCombatEmpty = exp.snapshot.squad.length === 0;
+        const nextPv = isNonCombatEmpty
+          ? previewNonCombatOuting(s, tile.id, exp.snapshot.workers)
+          : previewExpedition(s, tile.id, exp.snapshot.squad);
         if (nextPv.canDispatch) {
-          dispatchExpedition(s, tile.id, exp.snapshot.squad);
+          if (isNonCombatEmpty) {
+            dispatchNonCombatOuting(s, tile.id, exp.snapshot.workers);
+          } else {
+            dispatchExpedition(s, tile.id, exp.snapshot.squad);
+          }
         } else {
           s.autoLoopExplore[tile.id] = false;
           const lootParts: string[] = [];

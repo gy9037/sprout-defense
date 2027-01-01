@@ -20,13 +20,15 @@ test('无存档返回 null；注册后可读回初始资产', () => {
   assert.equal(loadAndSync(kv, 0), null);
   register(kv, 0);
   const r = loadAndSync(kv, 0)!;
-  assert.equal(r.state.materials, 2);
+  assert.equal(r.state.materials, 6);
   assert.equal(r.report.elapsedMs, 0);
 });
 
 test('刷新与重复登录不重复结算；任务金与在制批次跨存档保持一次', () => {
   const kv = memKV();
   const s = register(kv, 0);
+  s.materials = 2;
+  s.proficiency.pistol1 = 2; // V0.1.9 首批任务需满 3 批
   act.assignCaptain(s, { kind: 'line', lineId: 'base' });
   act.setLineRecipe(s, 'base', 'pistol1');
   act.setLineActive(s, 'base', true);

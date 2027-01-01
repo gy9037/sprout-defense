@@ -153,10 +153,10 @@ export function evaluateOnboarding(
         : {
             id: 'step1_first_batch',
             stepTag: '引导 1/4',
-            title: claimable ? '首批弹药已完工，请手动领取 40 金' : '默认流水线已自动投产',
+            title: claimable ? '首批手枪弹已完工，请手动领取 40 金' : `自由布线生产 3 批手枪弹（${Math.min(3, s.proficiency.pistol1)}/3）`,
             body: claimable
-              ? '首批手枪弹已完工入库。请点击上方「任务」按钮手动领取 +40 金启动资金（跳过引导、离线返回或刷新后仍可随时领取）。'
-              : '原料架 → 装料台 → 加工台已连通运转，9 秒产出首批一级手枪弹；完工后请在「任务」中手动领取 40 金。',
+              ? '首批 3 批手枪弹已完工入库。请点击上方「任务」按钮手动领取 +40 金启动资金（跳过引导、离线返回或刷新后仍可随时领取）。'
+              : '点击任意空格选择设备，右键或按 R 旋转出口方向，用输送带连接「原料架 → 装料台 → 加工台 → 收货箱」。每批 2 料产 12 发，完成 3 批后在「任务」手动领取 40 金。',
             ctaLabel: claimable ? '打开任务领取' : opts.activeTab === 'production' ? undefined : '回工坊查看',
             ctaAct: claimable ? 'open-tasks' : opts.activeTab === 'production' ? undefined : 'go-production',
           },
@@ -179,14 +179,14 @@ export function evaluateOnboarding(
         : {
             id: 'step2_cashflow_recruit',
             stepTag: '引导 2/4',
-            title: '选一台加工台逐项勾选 + 招募首名队员',
-            body: '点选一台加工台，分别勾选「缺料自动买料」与「自动卖弹（仅直售本台新产）」，再花 6 金招募 1 名雇佣工。留弹：仓库既有库存不会被卖掉，也不影响另一条产线；关闭：随时点回该台取消勾选即可。',
+            title: '为加工台开启「缺料自动买料」',
+            body: '点选一台加工台勾选「缺料自动买料」（2 金/料，4 金/组，不赊账；不动自动卖弹开关）。区别：黑市买料是手动一次性入库，工坊自动买料仅在本台缺料开工时自动补购。再花 6 金招募 1 名雇佣工（每分钟工资 1 金）。',
           },
       pulseTargets,
     };
   }
 
-  // Step 3：招到第 1 名雇工后，去区域图安全首探「近海漂浮残骸」
+  // Step 3：招到第 1 名雇工后，去探索安全首探「近海漂浮残骸」
   // 若已有小队在途或正在交战，严禁再弹「催出发」副官气泡或出发脉冲，保持与主线在途状态一致
   if (!s.world.tutorialWreckClaimed) {
     if (s.expedition || s.activeBattle) {
@@ -204,7 +204,7 @@ export function evaluateOnboarding(
             id: 'step3_safe_wreck',
             stepTag: '引导 3/4',
             title: '安全首探「近海漂浮残骸」',
-            body: '前往区域图选中近海漂浮残骸并出发（无战斗、10 秒必返），带回整备台图纸与待修 AK-47。',
+            body: '前往探索选中近海漂浮残骸并出发（无战斗、10 秒必返），带回整备台图纸与待修 AK-47。',
             ctaLabel: opts.activeTab === 'region' ? undefined : '前往残骸',
             ctaAct: opts.activeTab === 'region' ? undefined : 'go-wreck',
           },

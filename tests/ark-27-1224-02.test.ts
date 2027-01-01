@@ -183,7 +183,7 @@ test('ARK-27-1224-02 ④ 返航搜箱按稀有度延迟、放大镜扫视揭示�
 
   // 4) package.json 版本与构建水印同源为 V0.1.1 / 0.1.1
   const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
-  assert.equal(pkg.version, '0.1.8');
+  assert.equal(pkg.version, '0.1.9');
   const viteSrc = readFileSync('vite.config.ts', 'utf8');
   assert.match(viteSrc, /return `V\$\{version\}/);
   assert.doesNotMatch(viteSrc, /-rc9|-rc8/);

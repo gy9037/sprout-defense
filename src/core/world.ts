@@ -91,7 +91,7 @@ export function makeResourcePointState(spec: ResourcePointSpec): ResourcePointSt
   };
 }
 
-/** 生成 5×5 共 25 格近海区域图：方舟 1、教学残骸 1、可占资源点 3（回收场/灯塔/油轮）、普通探索点 2、航道/迷雾 18 */
+/** 生成 5×5 共 25 格近海探索：方舟 1、教学残骸 1、可占资源点 3（回收场/灯塔/油轮）、普通探索点 2、航道/迷雾 18 */
 export function createInitialWorld(): WorldState {
   const tiles: MapTile[] = [];
   for (let y = 0; y < 5; y++) {
