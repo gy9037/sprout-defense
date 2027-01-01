@@ -113,12 +113,13 @@ export const AMMO_SELL_TIERS: Record<RecipeId, readonly AmmoSellTier[]> = {
 export const AUTO_SELL_KEEP_OPTIONS = [0, 24, 48, 96] as const;
 
 export const ECONOMY = {
-  startMaterials: 2,
+  startMaterials: 6,
   materialPrice: 2,
   recruitFee: 6,
   wagePerWorkerPerMinute: 1,
   contractMs: 30_000,
   contractPay: 2,
+  firstAmmoTaskTargetBatches: 3,
   firstAmmoTaskReward: 40,
   sparePistolPrice: 12,
   devicePartBuyPrice: 6,
@@ -143,6 +144,35 @@ export const TUTORIAL_WRECK_LOOT = {
   damagedWeapons: 1,
   materials: 3,
 } as const;
+
+/**
+ * 非战斗探索/打捞多人时长配置表（暂定待拍板：1 人严格保持 10s / 8s 基线）。
+ * 人数仅影响航程耗时，不影响掉落品类、数量、成功率、次数或航程距离。
+ */
+export const NON_COMBAT_OUTING_CONFIG = {
+  /** 可配置人数上限（待拍板试算值） */
+  maxHeadcount: 5,
+  /** 最低航程下限（ms，待拍板试算值） */
+  minDurationMs: 4_000,
+  /** 相对 1 人基线时长的收益递减系数表（index = headcount） */
+  durationMultiplierByHeadcount: {
+    1: 1.0,
+    2: 0.85,
+    3: 0.75,
+    4: 0.68,
+    5: 0.62,
+  } as Record<number, number>,
+} as const;
+
+export function computeNonCombatOutingDurationMs(baseMs: number, headcount: number): number {
+  const n = Math.max(1, Math.min(NON_COMBAT_OUTING_CONFIG.maxHeadcount, Math.floor(headcount) || 1));
+  if (n <= 1) return baseMs;
+  const mult =
+    NON_COMBAT_OUTING_CONFIG.durationMultiplierByHeadcount[n] ??
+    NON_COMBAT_OUTING_CONFIG.durationMultiplierByHeadcount[NON_COMBAT_OUTING_CONFIG.maxHeadcount] ??
+    1.0;
+  return Math.max(NON_COMBAT_OUTING_CONFIG.minDurationMs, Math.round((baseMs * mult) / 100) * 100);
+}
 
 export const EXPEDITION = {
   tutorialWreckDurationMs: 10_000,

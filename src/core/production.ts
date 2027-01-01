@@ -177,9 +177,15 @@ function completeBatch(s: GameState, recipe: RecipeId, report: Report, directSel
   report.batchesCompleted += 1;
   if (!report.batchesCompletedByRecipe) report.batchesCompletedByRecipe = { pistol1: 0, rifle1: 0 };
   report.batchesCompletedByRecipe[recipe] = (report.batchesCompletedByRecipe[recipe] ?? 0) + 1;
-  if (!s.flags.firstAmmoTaskPaid && !s.flags.firstAmmoTaskCompleted) {
+  if (
+    !s.flags.firstAmmoTaskPaid &&
+    !s.flags.firstAmmoTaskCompleted &&
+    s.proficiency.pistol1 >= ECONOMY.firstAmmoTaskTargetBatches
+  ) {
     s.flags.firstAmmoTaskCompleted = true;
-    report.events.push(`首批弹药完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`);
+    report.events.push(
+      `首批手枪弹（${ECONOMY.firstAmmoTaskTargetBatches}/${ECONOMY.firstAmmoTaskTargetBatches} 批）完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`,
+    );
   }
 }
 

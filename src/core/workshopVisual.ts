@@ -1848,7 +1848,7 @@ export function evaluateResearchTree(
         : s.workbenchBlueprint >= WORKBENCH.researchBlueprintCost && s.money >= WORKBENCH.researchMoneyCost
           ? `开始研发（${WORKBENCH.researchMoneyCost} 金）`
           : s.workbenchBlueprint < WORKBENCH.researchBlueprintCost
-            ? '去区域图找图纸 →'
+            ? '去探索找图纸 →'
             : '去工坊筹集金币 →',
       actionType: s.workbench.researched
         ? 'none'
@@ -1922,7 +1922,7 @@ export function evaluateResearchTree(
       iconGapNote: '图集第 8 格为瞄准镜图标（样稿称「精密校准」），工程真实能力为「整备台部署与升 Ⅱ 级」，待后续补独立整备台部署图标',
     },
 
-    // 分支 03：方舟航行（与区域图共用 evaluateMapDispatchReadiness 唯一口径，严格区分在途/交战中(busy)与真实缺弹/缺人/缺枪(short)）
+    // 分支 03：方舟航行（与探索共用 evaluateMapDispatchReadiness 唯一口径，严格区分在途/交战中(busy)与真实缺弹/缺人/缺枪(short)）
     ...(() => {
       const dispatch = evaluateMapDispatchReadiness(s, expeditionPresetCounts);
       const canDispatchAny = dispatch.ready;
@@ -1942,7 +1942,7 @@ export function evaluateResearchTree(
         ? '查看出征进度 →'
         : dispatch.reasonKind === 'ammo'
           ? '去工坊补弹 →'
-          : '去区域图整备 →';
+          : '去探索整备 →';
       const blockedJump = (
         regionTarget: 'region-wreck' | 'region-salvage' | 'region-lighthouse' | 'region-tanker',
       ): ResearchNodeView['jumpTarget'] => {
@@ -1968,7 +1968,7 @@ export function evaluateResearchTree(
           actionLabel: s.world.tutorialWreckClaimed
             ? '✓ 已完成'
             : canDispatchAny
-              ? '去区域图首探 →'
+              ? '去探索首探 →'
               : blockedActionLabel,
           actionType: s.world.tutorialWreckClaimed ? 'none' : 'jump',
           jumpTarget: s.world.tutorialWreckClaimed
@@ -1991,7 +1991,7 @@ export function evaluateResearchTree(
             : canDispatchAny
               ? '6 守军据点 · 每分钟 +3 料 · 小队就绪'
               : `暂不可派遣 · ${dispatch.summary}`,
-          actionLabel: yardOwned ? '✓ 已占领' : canDispatchAny ? '去区域图攻占 →' : blockedActionLabel,
+          actionLabel: yardOwned ? '✓ 已占领' : canDispatchAny ? '去探索攻占 →' : blockedActionLabel,
           actionType: yardOwned ? 'none' : 'jump',
           jumpTarget: yardOwned ? undefined : canDispatchAny ? 'region-salvage' : blockedJump('region-salvage'),
         },
@@ -2008,7 +2008,7 @@ export function evaluateResearchTree(
             : canDispatchAny
               ? '8 守军据点 · 每分钟 +2 料 +1 金 · 小队就绪'
               : `暂不可派遣 · ${dispatch.summary}`,
-          actionLabel: lighthouseOwned ? '✓ 已占领' : canDispatchAny ? '去区域图攻占 →' : blockedActionLabel,
+          actionLabel: lighthouseOwned ? '✓ 已占领' : canDispatchAny ? '去探索攻占 →' : blockedActionLabel,
           actionType: lighthouseOwned ? 'none' : 'jump',
           jumpTarget: lighthouseOwned ? undefined : canDispatchAny ? 'region-lighthouse' : blockedJump('region-lighthouse'),
         },
@@ -2025,7 +2025,7 @@ export function evaluateResearchTree(
             : canDispatchAny
               ? '10 守军据点 · 每分钟 +4 料 +2 金 · 小队就绪'
               : `暂不可派遣 · ${dispatch.summary}`,
-          actionLabel: tankerOwned ? '✓ 已占领' : canDispatchAny ? '去区域图攻占 →' : blockedActionLabel,
+          actionLabel: tankerOwned ? '✓ 已占领' : canDispatchAny ? '去探索攻占 →' : blockedActionLabel,
           actionType: tankerOwned ? 'none' : 'jump',
           jumpTarget: tankerOwned ? undefined : canDispatchAny ? 'region-tanker' : blockedJump('region-tanker'),
         },

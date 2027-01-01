@@ -93,13 +93,19 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
   const items: TaskItem[] = [
     {
       id: 'first_ammo',
-      title: '首批手枪弹完工',
-      desc: '完成首批一级手枪弹生产后，需在此手动领取启动资金（跳过引导、离线返回或刷新后仍可随时领取）。',
+      title: firstPaid || firstClaimable
+        ? `首批手枪弹完工（${ECONOMY.firstAmmoTaskTargetBatches}/${ECONOMY.firstAmmoTaskTargetBatches}）`
+        : `生产 ${ECONOMY.firstAmmoTaskTargetBatches} 批一级手枪弹（${Math.min(ECONOMY.firstAmmoTaskTargetBatches, s.proficiency.pistol1)}/${ECONOMY.firstAmmoTaskTargetBatches}）`,
+      desc: firstPaid
+        ? '已手动领取启动资金（一次性奖励，不重复发放）。'
+        : firstClaimable
+          ? '首批手枪弹已完工，请点击右侧「领取」获取一次性启动资金（跳过引导、离线返回或刷新后仍可随时领取）。'
+          : `每批消耗 2 份原料产出 12 发手枪弹，完成 ${ECONOMY.firstAmmoTaskTargetBatches} 批后可在此手动领取启动资金。`,
       status: statusOf('first_ammo'),
       rewardText: `+${ECONOMY.firstAmmoTaskReward} 金`,
-      rewardLabel: `奖励：金币 +${ECONOMY.firstAmmoTaskReward}`,
+      rewardLabel: `+${ECONOMY.firstAmmoTaskReward} 金`,
       claimedRecordText: firstPaid ? `已领记录：金币 +${ECONOMY.firstAmmoTaskReward}` : undefined,
-      ctaLabel: firstPaid ? '已领取' : firstClaimable ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '去生产间',
+      ctaLabel: firstPaid ? '已领取' : firstClaimable ? '领取' : '去生产间',
       ctaAct: firstPaid ? undefined : firstClaimable ? 'claim-first-ammo' : 'go-production',
     },
     {
@@ -107,16 +113,16 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '完成首笔售弹',
       desc: '在黑市手动出售整批弹药，或开启加工台自动卖弹并完成首笔交易。',
       status: statusOf('first_sale'),
-      rewardNoneText: soldAnyRecorded ? '无额外任务奖励（交易时收入已到账）' : '无额外任务奖励',
+      
       ctaLabel: soldAnyRecorded ? undefined : '去黑市卖弹',
       ctaAct: soldAnyRecorded ? undefined : 'go-market',
     },
     {
       id: 'wreck_blueprint',
       title: '带回整备台图纸',
-      desc: '先在整备台查看所需图纸与金币缺口，再前往区域图「近海漂浮残骸」搜寻带回。',
+      desc: '先在整备台查看所需图纸与金币缺口，再前往探索「近海漂浮残骸」搜寻带回。',
       status: statusOf('wreck_blueprint'),
-      rewardNoneText: hasBlueprintOrBeyond ? '无额外任务奖励（打捞所得返航结算时已入库）' : '无额外任务奖励',
+      
       ctaLabel: hasBlueprintOrBeyond ? undefined : s.expedition ? '查看航程' : '去整备台看缺口',
       ctaAct: hasBlueprintOrBeyond ? undefined : s.expedition ? 'go-voyage' : 'go-workbench',
     },
@@ -125,7 +131,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '研究并部署整备台',
       desc: '使用图纸研究整备台，再消耗设备零件完成部署，机械师升至Ⅱ级并解锁免费扩舱。',
       status: statusOf('bench_deploy'),
-      rewardNoneText: '无额外任务奖励',
+      
       ctaLabel: benchDeployed ? undefined : '前往整备台',
       ctaAct: benchDeployed ? undefined : 'go-workbench',
     },
@@ -134,7 +140,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '修复首把 AK-47',
       desc: '在整备台拆解多余损坏武器取得枪械零件，再修复待修 AK-47 入库。',
       status: statusOf('repair_rifle'),
-      rewardNoneText: '无额外任务奖励',
+      
       ctaLabel: rifleRepaired ? undefined : '前往整备台',
       ctaAct: rifleRepaired ? undefined : 'go-workbench',
     },
@@ -143,17 +149,17 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '首次免费扩舱',
       desc: `机械师Ⅱ级可免费将生产间扩建至 ${Math.max(8, wsCap.cols)}×${Math.max(4, wsCap.rows)} 格，原设备与产线完整保留。`,
       status: statusOf('first_expand'),
-      rewardNoneText: '无额外任务奖励',
+      
       ctaLabel: expanded ? undefined : '去生产间扩舱',
       ctaAct: expanded ? undefined : 'go-production',
     },
     {
       id: 'first_outpost',
       title: '占领首个近海据点',
-      desc: '前往区域图挑战沿岸回收场等资源据点，占领后开启每分钟免费补给。',
+      desc: '前往探索挑战沿岸回收场等资源据点，占领后开启每分钟免费补给。',
       status: statusOf('first_outpost'),
-      rewardNoneText: '无额外任务奖励',
-      ctaLabel: hasOutpost ? undefined : '前往区域图',
+      
+      ctaLabel: hasOutpost ? undefined : '前往探索',
       ctaAct: hasOutpost ? undefined : 'go-salvage',
     },
   ];
@@ -202,6 +208,8 @@ export function partitionTaskItems(items: TaskItem[]): {
       activeItems.push(it);
     }
   }
+  const rank: Record<TaskStatus, number> = { claimable: 0, active: 1, pending: 2, done: 3 };
+  activeItems.sort((a, b) => rank[a.status] - rank[b.status]);
   return { activeItems, doneItems };
 }
 

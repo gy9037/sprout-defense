@@ -226,7 +226,7 @@ export function toggleCaptainContract(s: GameState, enable: boolean): Result {
   return assignCaptain(s, { kind: 'line', lineId: 'base' });
 }
 
-/** 从产线上快速抽调 1 名普通队员转为待命（便于区域图出征时就地补人） */
+/** 从产线上快速抽调 1 名普通队员转为待命（便于探索出征时就地补人） */
 export function pullWorkerFromProduction(s: GameState): Result {
   if (s.workshop.active) {
     syncWorkshopStaffToBaseLine(s);

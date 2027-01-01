@@ -2825,9 +2825,15 @@ export function stepWorkshopGrid(
         clockMs: atClockMs,
         atClockMs,
       });
-      if (!s.flags.firstAmmoTaskPaid && !s.flags.firstAmmoTaskCompleted) {
+      if (
+        !s.flags.firstAmmoTaskPaid &&
+        !s.flags.firstAmmoTaskCompleted &&
+        s.proficiency.pistol1 >= ECONOMY.firstAmmoTaskTargetBatches
+      ) {
         s.flags.firstAmmoTaskCompleted = true;
-        report.events.push(`首批弹药完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`);
+        report.events.push(
+          `首批手枪弹（${ECONOMY.firstAmmoTaskTargetBatches}/${ECONOMY.firstAmmoTaskTargetBatches} 批）完工：可前往「任务」手动领取 +${ECONOMY.firstAmmoTaskReward} 金`,
+        );
       }
       const pressAutoSell =
         cell.autoSellAmmo !== undefined ? Boolean(cell.autoSellAmmo) : Boolean(s.workshop.autoSellAmmo);

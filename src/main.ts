@@ -7,7 +7,7 @@ import { lootRevealDelayMs } from './core/lootReveal.ts';
 import { evaluateTaskBoard, formatClaimedRewardSummary, isTaskRowActionGuarded, markTaskBoardSeen, partitionTaskItems, TASK_ACTION_GUARD_MS } from './core/tasks.ts';
 import { formatWarehouseSummary, resolveWarehouseView } from './core/warehouse.ts';
 import { seaBed } from './ui/seaBed.ts';
-import { nextBuild, guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
+import { guideCue, guideHtml, placeGuide } from './ui/guidedTour.ts';
 let cue: ReturnType<typeof guideCue> = null;
 import { ICON_ASSETS, renderIcon, type IconSlot } from './assets/icons.ts';
 import { SCENE_BGS, WORKSHOP_ART } from './assets/scenes.ts';
@@ -67,6 +67,7 @@ import {
   ECONOMY,
   MAP_TILE_IDS,
   MINUTE_MS,
+  NON_COMBAT_OUTING_CONFIG,
   RECIPES,
   STAGE_NAMES,
   WEAPONS,
@@ -203,8 +204,9 @@ function showMilestoneCard(badge: string, title: string, body: string): void {
     render();
   }, 4600);
 }
-/** 区域图出征选择的各套装备配套数量（key: presetId） */
+/** 探索出征选择的各套装备配套数量（key: presetId） */
 let expeditionPresetCounts: Record<string, number> = {};
+let nonCombatHeadcount = 1;
 /** 备战页「新增配套」表单暂存 */
 let newPresetName = '';
 let newPresetWeapon: WeaponId = 'pistol';
@@ -754,7 +756,7 @@ function render(): void {
       ${tabBtn('workshop', '工坊')}
       ${tabBtn('research', '研发', techSummary.readyCount > 0)}
       ${tabBtn('market', '黑市')}
-      ${tabBtn('region', '区域图')}
+      ${tabBtn('region', '探索')}
       ${(() => {
         const tb = evaluateTaskBoard(s);
         return `<button data-act="open-tasks" class="v17-nav-task${taskPanelOpen ? ' on' : ''}${pulseCls('nav-tasks')}" data-k="nav-tasks">任务${tb.hasUnread ? '<span class="task-red-dot" data-k="task-red-dot" aria-label="任务有新动态"></span>' : ''}${tb.hasClaimable ? `<span class="task-claim-badge" data-k="task-claim-badge">可领 +${ECONOMY.firstAmmoTaskReward}</span>` : ''}</button>`;
@@ -885,7 +887,7 @@ function taskDrawerView(s: GameState): string {
         : it.status === 'done'
           ? '已完成'
           : it.status === 'claimable'
-            ? '可领取'
+            ? '✓ 可领取'
             : it.status === 'active'
               ? '进行中'
               : '待解锁';
@@ -893,7 +895,7 @@ function taskDrawerView(s: GameState): string {
     const statusK = isFirst ? 'task-first-ammo-status' : `task-${it.id}-status`;
     const btnHtml =
       isFirst && (it.status === 'done' || it.status === 'claimable' || !it.ctaAct)
-        ? `<button data-act="claim-first-ammo" class="${it.status === 'claimable' ? 'btn-primary' : 'btn-subtle'}" ${it.status === 'claimable' ? '' : 'disabled'}>${it.status === 'done' ? '已领取' : it.status === 'claimable' ? `领取 ${ECONOMY.firstAmmoTaskReward} 金` : '待完工'}</button>`
+        ? `<button data-act="claim-first-ammo" class="${it.status === 'claimable' ? 'btn-primary task-claim-btn' : 'btn-subtle'}" ${it.status === 'claimable' ? '' : 'disabled'}>${it.status === 'done' ? '已领取' : it.status === 'claimable' ? '领取' : '待完工'}</button>`
         : it.ctaAct && it.ctaLabel
           ? `<button data-act="${it.ctaAct}" data-from-task="1" class="${it.status === 'active' ? 'btn-primary' : 'btn-subtle'}">${esc(it.ctaLabel)}</button>`
           : '';
@@ -907,7 +909,7 @@ function taskDrawerView(s: GameState): string {
         ${it.claimedRecordText ? `<div class="task-claimed-record" data-k="${rowK}-claimed-record">${esc(it.claimedRecordText)}</div>` : ''}
       </div>
       <div class="task-row-action">
-        ${it.rewardLabel ? `<span class="task-reward${it.status === 'done' ? ' is-claimed' : ''}" data-k="${rowK}-reward">${esc(it.rewardLabel)}</span>` : it.rewardNoneText ? `<span class="task-reward-none" data-k="${rowK}-reward-none">${esc(it.rewardNoneText)}</span>` : ''}
+        ${it.rewardLabel ? `<span class="task-reward${it.status === 'done' ? ' is-claimed' : ''}" data-k="${rowK}-reward">${esc(it.rewardLabel)}</span>` : ''}
         ${btnHtml}
       </div>
     </div>`;
@@ -950,7 +952,7 @@ function registerView(): string {
       <span class="badge info">潜航方舟 · 弹药工坊 × 近海战术夺点</span>
       <h2>启动方舟弹药舱</h2>
       <p>修复潜航方舟的弹药产线，武装搜救小队，在 2.5D 近海战场上夺回沿岸补给据点。</p>
-      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入空舱，亲手放置随船设备并连接输送带。首批手枪弹完工后可在「任务」中手动领取一次性奖励 <b>${ECONOMY.firstAmmoTaskReward}</b> 金。</p>
+      <p class="muted">开局配发子弹原料 <b>${ECONOMY.startMaterials}</b> 份、手枪 <b>1</b> 把、免薪核心技师 <b>1</b> 名。进入空舱，亲手放置随船设备并连接输送带。完成 <b>${ECONOMY.firstAmmoTaskTargetBatches}</b> 批手枪弹（每批 2 料产 12 发）后，可在「任务」中手动领取一次性奖励 <b>${ECONOMY.firstAmmoTaskReward}</b> 金。</p>
       <button data-act="register" class="btn-primary register-cta">开始游戏（新建存档）</button>
     </div>
   </section>`;
@@ -1050,8 +1052,8 @@ function header(s: GameState): string {
     </div>
 
     <div class="workforce-bar" data-k="workforce-bar">
-      <span title="核心技师永久免薪，默认自动覆盖首条流水线（不计入雇佣工制造数）">核心技师 <b>1</b>（<span data-k="core-post">${corePostText}</span>）· 雇佣工 <b data-k="workers">${s.workers}</b>/<b data-k="worker-cap">${cap}</b></span>
-      <span class="muted" title="雇佣工分布（不含免薪核心技师）">待命 <b data-k="idle">${idle}</b> · 制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span>
+      <span title="核心技师永久免薪，兼岗不重复计薪"><b>核心技师 ×1 · 免薪</b>（<span data-k="core-post">${corePostText}</span>）· <b>雇佣 <span data-k="workers">${s.workers}</span>/<span data-k="worker-cap">${cap}</span> · 待命 <span data-k="idle">${idle}</span></b></span>
+      <span class="muted" title="雇佣工分布（不含免薪核心技师，待命+制造+出征=雇佣总数）">制造 <b data-k="prod">${prod}</b> · 出征 <b data-k="deployed">${s.deployed}</b></span>
       <label class="top-contract-toggle ${isContract ? 'on' : ''}" data-k="top-contract-wrap" title="开启后核心技师暂离工坊执行代加工，稳定赚取 +4 金/分">
         <input type="checkbox" data-top-contract="1" ${isContract ? 'checked' : ''}>
         <span>代加工 +4金/分</span>
@@ -1072,7 +1074,7 @@ function header(s: GameState): string {
       </span>
       ${offlineHint.workshopIsLoss && totalCashLoss > 0 ? `<span class="loss-warn" data-k="loss-warn">总净耗 -${totalCashLoss}/分${prof.wagesPerMin > 0 ? `（含工资 -${prof.wagesPerMin}）` : ''}</span>` : ''}
       <span class="workforce-actions">
-        <button data-act="recruit" class="${recBlock ? '' : `btn-primary${pulseCls('recruit')}`}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金）</button>
+        <button data-act="recruit" class="${recBlock ? '' : `btn-primary${pulseCls('recruit')}`}" ${recBlock ? 'disabled' : ''} title="${esc(recBlock ?? '招募 1 名雇佣工，费用 6 金，工资 1 金/分')}">＋ 招募（${ECONOMY.recruitFee} 金 / 每分钟工资 ${ECONOMY.wagePerWorkerPerMinute} 金）</button>
         <button data-act="dismiss-idle" ${idle <= 0 ? 'disabled' : ''} title="免费解雇 1 名闲置雇佣工">遣散闲置</button>
       </span>
     </div>
@@ -1572,7 +1574,7 @@ function productionView(s: GameState): string {
           <div class="ws-qs-list">${quickStaffRows.length > 0 ? quickStaffRows.join('') : '<span class="muted">尚未布置装料台或加工台</span>'}</div>
           ${
             totalUnderstaffed > 0
-              ? `<div class="warn" style="margin-top:6px;font-size:12px">有 <b>${totalUnderstaffed}</b> 台机台缺人待机 <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" style="margin-left:4px;font-size:12px" ${recBlock ? 'disabled' : ''}>+ 招募（${ECONOMY.recruitFee} 金）</button></div>`
+              ? `<div class="warn" style="margin-top:6px;font-size:12px">有 <b>${totalUnderstaffed}</b> 台机台缺人待机 <button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" style="margin-left:4px;font-size:12px" ${recBlock ? 'disabled' : ''}>+ 招募（${ECONOMY.recruitFee} 金 / 每分钟工资 ${ECONOMY.wagePerWorkerPerMinute} 金）</button></div>`
               : ''
           }
         </div>
@@ -1765,7 +1767,7 @@ function warehouseView(s: GameState): string {
         ${
           yardOwned
             ? `<span class="ok"><b>沿岸回收场</b>（已占领）：每满 1 分钟自动入仓 <b>3 份子弹原料</b></span>`
-            : `<span class="muted">沿岸回收场尚未占领：前往「区域图」发起占领战即可开启每分钟 +3 份原料周期供给。</span>`
+            : `<span class="muted">沿岸回收场尚未占领：前往「探索」发起占领战即可开启每分钟 +3 份原料周期供给。</span>`
         }
       </div>
     </section>
@@ -1955,7 +1957,7 @@ function marketView(s: GameState): string {
       </div>
       ${
         !wb.researched
-          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}${pulseCls('wb-research')}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${s.workbenchBlueprint < 1 ? '<button data-act="go-wreck" class="btn-primary">去区域图探索残骸</button>' : ''}${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
+          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}${pulseCls('wb-research')}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${s.workbenchBlueprint < 1 ? '<button data-act="go-wreck" class="btn-primary">去探索探索残骸</button>' : ''}${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
           : !wb.deployed
             ? `<div class="row"><button data-act="wb-deploy" class="${deployBlock ? '' : 'btn-primary'}${pulseCls('wb-deploy')}" ${deployBlock ? 'disabled' : ''}>部署整备台（设备零件×${WORKBENCH.deployDevicePartsCost}）</button>${deployBlock ? `<span class="muted">${esc(deployBlock)}</span>` : ''}</div>`
             : `<div class="wb-card">
@@ -1982,7 +1984,7 @@ function marketView(s: GameState): string {
   </div>`;
 }
 
-// ---------- 页签 ④：区域图（实景海岸海图 + 点选详情 + 目标专属出征整备弹窗） ----------
+// ---------- 页签 ④：探索（实景海岸海图 + 点选详情 + 目标专属出征整备弹窗） ----------
 
 interface SeaChartAnchor {
   id: string;
@@ -2057,11 +2059,56 @@ function dispatchSquad(s: GameState, target: string) {
 function dispatchPrepModalView(s: GameState, targetTileId: string): string {
   const tile = findTile(s.world, targetTileId);
   if (!tile || tile.kind === 'ark' || tile.kind === 'fog') return '';
-  const squad = dispatchSquad(s, tile.id);
-  const pvExp = act.previewExpedition(s, tile.id, squad);
   const idle = idleWorkers(s);
   const prod = productionWorkers(s);
   const recBlock = act.recruitBlock(s);
+
+  // V0.1.9 (#25): 非战斗探索/打捞免武器、免弹药，仅显示可用待命人数、人数选择、预计时长与确认出发
+  if (act.isNonCombatTile(tile)) {
+    const maxCap = Math.max(1, Math.min(NON_COMBAT_OUTING_CONFIG.maxHeadcount, Math.max(1, idle)));
+    const headcount = Math.max(1, Math.min(maxCap, nonCombatHeadcount));
+    const pvNC = act.previewNonCombatOuting(s, tile.id, headcount);
+    const estSec = ((pvNC.estimatedDurationMs ?? 10_000) / 1000).toFixed(1).replace(/\.0$/, '');
+    const targetMeta =
+      tile.kind === 'tutorial_wreck'
+        ? `安全首探 · 无战斗免配装 · 单人基线 10 秒`
+        : tile.kind === 'explore_spot' && tile.testQuota
+          ? `普通探索点 · 免配装 · 剩余配额 ${totalQuotaRemaining(tile.testQuota)}/${totalQuotaInitial(tile.testQuota)}`
+          : '非战斗探索 · 免配装';
+    return `<div class="modal" data-k="dispatch-prep-backdrop">
+      <div class="dispatch-prep-modal" data-k="dispatch-prep-modal" data-target-tile="${esc(tile.id)}">
+        <div class="dispatch-modal-head">
+          <div>
+            <h3>出发探索 · ${esc(tile.name)}</h3>
+            <p class="muted" style="margin:2px 0 0;font-size:12.5px">非战斗行程无需武器或弹药。人数仅影响耗时，不影响掉落、数量或成功率。</p>
+            <div class="muted" style="font-size:12px;margin-top:2px">${esc(targetMeta)}</div>
+          </div>
+          <button data-act="close-dispatch-modal" class="v17-popover-close" aria-label="关闭探索弹窗">✕</button>
+        </div>
+        <div class="dispatch-modal-stock">
+          <span>可用待命 <b data-k="modal-idle">${idle}</b> 人</span>
+          <span>预计航程 <b data-k="nc-est-sec">${estSec} 秒</b></span>
+        </div>
+        <div class="row" style="justify-content:space-between;margin:12px 0">
+          <span>派出人数（上限暂定 ${NON_COMBAT_OUTING_CONFIG.maxHeadcount} 人）</span>
+          <div class="row" style="margin:0;gap:8px">
+            <button data-act="nc-headcount-delta" data-d="-1" ${headcount <= 1 ? 'disabled' : ''}>−</button>
+            <b data-k="nc-headcount">${headcount}</b> 人
+            <button data-act="nc-headcount-delta" data-d="1" ${headcount >= maxCap ? 'disabled' : ''}>＋</button>
+          </div>
+        </div>
+        ${idle < 1 ? `<div class="row" style="margin:0 0 8px;gap:8px">${prod > 0 ? '<button data-act="pull-worker">从产线抽调 1 人</button>' : ''}<button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''}>招募 1 人（${ECONOMY.recruitFee} 金 / 每分钟工资 ${ECONOMY.wagePerWorkerPerMinute} 金）</button></div>` : ''}
+        ${pvNC.blockReason ? `<div class="warn" data-k="dispatch-block" style="margin-top:8px">${esc(pvNC.blockReason)}</div>` : '<div class="ok" data-k="loadout-status" style="margin-top:8px">免配装就绪 · 仅点「确认出发」后锁定航程快照</div>'}
+        <div class="dispatch-modal-foot">
+          <button data-act="close-dispatch-modal">取消</button>
+          <button data-act="confirm-dispatch" class="btn-primary" ${pvNC.canDispatch ? '' : 'disabled'}>确认出发</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  const squad = dispatchSquad(s, tile.id);
+  const pvExp = act.previewExpedition(s, tile.id, squad);
 
   if (manualRoster) {
     return rosterView(s,seats,selectedSeat,esc(tile.name),tile.kind==='tutorial_wreck' && !s.world.tutorialWreckClaimed,
@@ -2209,7 +2256,7 @@ function dispatchPrepModalView(s: GameState, targetTileId: string): string {
         <span class="muted">已选出征小队：<b>${squad.length}</b> 人（取消或切换目标不扣任何资源）</span>
         <div class="row" style="margin:0">
           ${idle < Math.max(1, squad.length) && prod > 0 ? '<button data-act="pull-worker">从产线抽调 1 人</button>' : ''}
-          ${idle < Math.max(1, squad.length) ? `<button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''}>就地招募（${ECONOMY.recruitFee} 金）</button>` : ''}
+          ${idle < Math.max(1, squad.length) ? `<button data-act="recruit" class="${recBlock ? '' : 'btn-primary'}" ${recBlock ? 'disabled' : ''}>就地招募（${ECONOMY.recruitFee} 金 / 每分钟工资 ${ECONOMY.wagePerWorkerPerMinute} 金）</button>` : ''}
           ${mode==='play'?'<button data-act="toggle-roster">逐人编队</button>':''}
           <button data-act="exp-quick-solo">单人手枪</button>
           <button data-act="exp-quick-pair">双人手枪+步枪</button>
@@ -2887,13 +2934,7 @@ window.addEventListener('pointercancel', () => {
 
 function onClick(b: HTMLButtonElement): void {
   const d = b.dataset;
-  // 建造教学与自由建造都走选格、选设备两步。关闭菜单不会消耗库存。
-  if (cue?.slot && state) {
-    const step = nextBuild(state);
-    if (d.wsCell && d.wsCell !== step?.id) return;
-    if (d.wsQuickPlace && d.wsQuickPlace !== step?.cell.type) return;
-    if (d.wsPick || d.wsAct === 'toggle-build') return;
-  }
+  // V0.1.9 (#49-8275655323): 已解除固定格位锁定，玩家可自由选格与建造。
   if (d.tab) {
     const nextTab = d.tab as Tab;
     if (nextTab === 'workshop' && tab === 'workshop') {
@@ -2940,11 +2981,10 @@ function onClick(b: HTMLButtonElement): void {
     const kind = d.wsQuickPlace as WorkshopTileType;
     wsQuickBuildCell = null;
     run((s) => {
-      const step = cue?.slot === cid ? nextBuild(s) : null;
-      const res = act.placeWorkshopCell(s, cid, kind, step?.cell.dir ?? wsDir, null);
+      const res = act.placeWorkshopCell(s, cid, kind, wsDir, null);
       if (res.ok) {
         wsNotice = res.message;
-        wsSelected = !step && (kind === 'press' || kind === 'loader') ? cid : null;
+        wsSelected = kind === 'press' || kind === 'loader' ? cid : null;
       }
       return res;
     });
@@ -3389,7 +3429,7 @@ function onClick(b: HTMLButtonElement): void {
         const r = act.repairTutorialRifle(s);
         if (r.ok) {
           if (mode === 'play') receipt = 'rifle';
-          else showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「区域图」点选沿岸回收场并配装出征！');
+          else showMilestoneCard('首把步枪完工', '教学 AK-47 已修复', '防误拆保护已解除，前往「探索」点选沿岸回收场并配装出征！');
         }
         return r;
       }, '已修好教学 AK-47！教学保护解除，余料可正常交易');
@@ -3753,6 +3793,7 @@ function onClick(b: HTMLButtonElement): void {
       if (state) {
         seats = [];
         selectedSeat = 0;
+        nonCombatHeadcount = 1;
         manualRoster = mode === 'play';
         expeditionPresetCounts = mode === 'play' && targetId === MAP_TILE_IDS.tutorialWreck && !state.world.tutorialWreckClaimed
           ? {} : initModalPresetCounts(state, targetId);
@@ -3766,6 +3807,13 @@ function onClick(b: HTMLButtonElement): void {
       showNewPresetForm = false;
       render();
       return;
+    case 'nc-headcount-delta': {
+      const delta = Number(d.d);
+      const maxCap = state ? Math.max(1, Math.min(NON_COMBAT_OUTING_CONFIG.maxHeadcount, Math.max(1, idleWorkers(state)))) : 1;
+      nonCombatHeadcount = Math.max(1, Math.min(maxCap, nonCombatHeadcount + delta));
+      render();
+      return;
+    }
     case 'exp-preset-delta': {
       const pid = d.pid ?? '';
       const delta = Number(d.d);
@@ -3822,8 +3870,10 @@ function onClick(b: HTMLButtonElement): void {
     case 'dispatch':
       return run((s) => {
         const targetId = dispatchModalTileId ?? selectedTileId;
-        const squad = dispatchSquad(s, targetId);
-        const r = act.dispatchExpedition(s, targetId, squad);
+        const tile = findTile(s.world, targetId);
+        const r = act.isNonCombatTile(tile)
+          ? act.dispatchNonCombatOuting(s, targetId, nonCombatHeadcount)
+          : act.dispatchExpedition(s, targetId, dispatchSquad(s, targetId));
         if (r.ok) {
           if (targetId === MAP_TILE_IDS.tutorialWreck && mode === 'play' && !s.world.tutorialWreckClaimed) markTipSeen(s, 'tour_dispatched');
           dispatchModalTileId = null;

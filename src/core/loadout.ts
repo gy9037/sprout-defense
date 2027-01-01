@@ -333,7 +333,7 @@ export function evaluateDispatchAddShortage(
 export interface MapDispatchReadiness {
   ready: boolean;
   reasonKind: 'ready' | 'expedition' | 'battle' | 'worker' | 'weapon' | 'ammo' | 'preset';
-  /** 区域图与研发室共用的可读状态/缺口说明 */
+  /** 探索与研发室共用的可读状态/缺口说明 */
   summary: string;
   missingAmmo?: number;
   requiredAmmo?: number;
@@ -343,7 +343,7 @@ export interface MapDispatchReadiness {
 }
 
 /**
- * 区域图与研发室共用的唯一出征就绪判定：
+ * 探索与研发室共用的唯一出征就绪判定：
  * - 严格按装备配套方案（loadoutPresets / 当前所选方案）核对在途状态、待命人力、武器与带弹量；
  * - 弹药不足（哪怕有 1 发或 11 发但不满足配套需求 12/24 发）一律判未就绪并给出精确缺口。
  */
