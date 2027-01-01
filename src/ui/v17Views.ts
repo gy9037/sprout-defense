@@ -1041,7 +1041,7 @@ export function v17WorkbenchView(
   let shortageBtn = '<button class="v17-jump-btn" data-act="go-production">去生产间 →</button>';
   if (!wbStep1Done) {
     shortageText = '缺少整备台图纸：需先派遣 1 名船员探索「近海漂浮残骸」（无战斗，必得图纸与待修 AK-47）。';
-    shortageBtn = '<button class="v17-jump-btn" data-act="go-wreck">去探索探索残骸 →</button>';
+    shortageBtn = '<button class="v17-jump-btn" data-act="go-wreck">去探索残骸 →</button>';
   } else if (!wb.researched && s.money < WORKBENCH.researchMoneyCost) {
     if (act.isFirstAmmoTaskClaimable(s)) {
       shortageText = `研究整备台还差 ${WORKBENCH.researchMoneyCost - s.money} 金：可先领取首批弹药任务奖励 +${ECONOMY.firstAmmoTaskReward} 金。`;
@@ -1054,7 +1054,7 @@ export function v17WorkbenchView(
     shortageText = `部署整备台需 ${WORKBENCH.deployDevicePartsCost} 个设备零件（当前 ${s.deviceParts} 个）：可在黑市直接购入。`;
     shortageBtn = '<button class="v17-jump-btn" data-tab="market">去黑市购零件 →</button>';
   } else if (wb.deployed && !wb.firstRifleRepaired && !s.damagedTutorialAk47 && !s.world.tutorialWreckClaimed) {
-    shortageText = '尚未取回待修 AK-47：请前往探索探索「近海漂浮残骸」（无战斗，必得待修武器）。';
+    shortageText = '尚未取回待修 AK-47：请前往探索「近海漂浮残骸」（无战斗，必得待修武器）。';
     shortageBtn = '<button class="v17-jump-btn btn-primary" data-act="go-wreck">去探索取武器 →</button>';
   } else if (wb.deployed && !wb.firstRifleRepaired && s.money < WORKBENCH.repairMoneyCost) {
     if (act.isFirstAmmoTaskClaimable(s)) {

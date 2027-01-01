@@ -27,6 +27,9 @@ test('RC2 统一人力体系：新档核心人力默认在基础线就位，选�
   advance(s, 30_000);
   assert.equal(s.ammo.pistol1, 12);
   assert.equal(s.money, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, false);
+  advance(s, 60_000);
+  assert.equal(s.ammo.pistol1, 36);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(act.claimFirstAmmoTask(s).ok, true);
   assert.equal(s.money, 40);

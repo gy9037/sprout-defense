@@ -17,11 +17,17 @@ test('ARK-27-1223-01 ① 首批弹药完工只产生可领任务（绝不自动�
   assert.equal(claimFirstAmmoTask(s).ok, false);
   assert.equal(s.money, 0);
 
-  // 推进 9 秒完工：仅解锁可领状态，不自动发放 40 金
+  // 推进 9 秒完成第 1 批：尚需满 3 批才解锁可领状态
   const rep = advance(s, 9_000);
   assert.equal(rep.batchesCompleted, 1);
   assert.equal(rep.taskRewardIncome, 0);
   assert.equal(s.ammo.pistol1, 12);
+  assert.equal(s.money, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, false);
+  // 再推进 18 秒完成第 2、3 批：解锁可领状态，不自动发放 40 金
+  const rep2 = advance(s, 18_000);
+  assert.equal(rep2.batchesCompleted, 2);
+  assert.equal(s.ammo.pistol1, 36);
   assert.equal(s.money, 0);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(s.flags.firstAmmoTaskPaid, false);
@@ -100,12 +106,12 @@ test('ARK-27-1223-01 ④ 教学 Step2 逐项勾选不推一键全开，并验证
   s.flags.firstAmmoTaskCompleted = true;
   s.flags.firstAmmoTaskPaid = true;
 
-  // Step 2 教学绝不脉冲 enable-all-auto，且文案包含留弹与关闭办法
+  // Step 2 教学绝不脉冲 enable-all-auto，且明确不动自动卖弹开关并说明与黑市买料区别
   const ev = evaluateOnboarding(s, { activeTab: 'production', inProductionBay: true });
   assert.equal(ev.activeTip?.id, 'step2_cashflow_recruit');
   assert.ok(!ev.pulseTargets.has('enable-all-auto'));
-  assert.ok(ev.activeTip?.body.includes('留弹'));
-  assert.ok(ev.activeTip?.body.includes('关闭'));
+  assert.ok(ev.activeTip?.body.includes('不动自动卖弹'));
+  assert.ok(ev.activeTip?.body.includes('黑市买料'));
 
   // 放置第二台加工台 (2,0) 验证双线隔离与旧库存留弹
   assert.equal(placeWorkshopCell(s, '2,0', 'press', 0, null).ok, true);

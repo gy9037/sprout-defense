@@ -1284,7 +1284,8 @@ test('RC7-fix7 #22：新档队长代工开关成对对照（直售模式下开/�
   assert.equal(act.toggleCaptainContract(base, true).ok, true);
   advance(base, 420_000);
   assert.equal(base.money, 28);
-  assert.equal(base.materials, 2);
+  assert.equal(base.materials, 6);
+  base.materials = 2; // 本用例从 2 料临界点开始测自动买料
 
   assert.equal(act.buyRecipe(base, 'rifle1').ok, true);
   base.workshop.layout['2,1']!.recipe = 'rifle1';
@@ -1314,7 +1315,7 @@ test('RC7-fix7 #22：新档队长代工开关成对对照（直售模式下开/�
   assert.equal(rep10m.taskRewardIncome, 0);
   assert.equal(rep10m.contractIncome, 40);
   assert.equal(off10.money, on10.money);
-  assert.equal(off10.flags.firstAmmoTaskCompleted, true);
+  assert.equal(off10.flags.firstAmmoTaskCompleted, false); // 本台产步枪弹，不触发 3 批手枪弹首奖
   assert.equal(off10.flags.firstAmmoTaskPaid, false);
   assert.equal(off10.ammo.rifle1, 0);
 

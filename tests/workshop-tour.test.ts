@@ -37,6 +37,7 @@ test('两人装料、三人加工，自动补料不因产能差而报警，实�
 
 test('已付料的首批不误报，耗尽且未开启自动买料后报缺料', () => {
   const s = newGame(0);
+  s.materials = 2; // 从最后一批料开始测耗尽缺料告警
   s.workshop.active = true;
   for (let i = 0; i < 89; i++) {
     advance(s, 100);
@@ -52,13 +53,14 @@ test('首批到账、关页读档、返航均不替玩家点击引导确认', ()
   markTipSeen(s, 'tour_started');
   const ui = {tab: 'workshop', room: 'deck', selected: null, tile: '', dispatch: null};
   const first = guideCue(s, ui);
-  advance(s, 15000);
+  advance(s, 30000);
   assert.equal(s.flags.firstAmmoTaskCompleted, true);
   assert.equal(s.flags.firstAmmoTaskPaid, false);
   assert.equal(s.money, 0);
   assert.deepEqual(guideCue(deserialize(serialize(s)), ui), first);
   ui.room = 'line';
-  assert.equal(guideCue(s, ui)?.target, '[data-ws-cell="2,1"]');
+  // V0.1.9：完成 3 批后直接指向任务框手动领取
+  assert.equal(guideCue(s, ui)?.target, '[data-act="open-tasks"]');
   markTipSeen(s, 'tour_inspected');
   assert.equal(guideCue(deserialize(serialize(s)), ui)?.target, '[data-act="open-tasks"]');
   assert.equal(claimFirstAmmoTask(s).ok, true);
@@ -94,7 +96,8 @@ test('提前开启直售后，引导玩家手动留弹，库存足够才回到�
   assert.equal(guideCue(s, ui)?.title, '等手枪弹入库');
   for (let i = 0; i < 100 && s.ammo.pistol1 < 12; i++) advance(s, 100);
   assert.equal(s.ammo.pistol1, 12);
-  assert.equal(guideCue(s, ui)?.target, '[data-press-auto-sell="2,1"]');
+  // V0.1.9：留足 12 发后先回甲板看整备台缺口
+  assert.equal(guideCue(s, ui)?.target, '[data-act="go-deck"]');
   setPressAutomation(s, '2,1', { autoSellAmmo: true });
   // V0.1.1：先去整备台看清图纸/金币缺口，再引导去区域图残骸
   assert.equal(guideCue(s, ui)?.target, '[data-act="go-deck"]');
@@ -122,7 +125,7 @@ test('首批手动售空或手枪配套调到两夹，缺原料时先引导单�
   for (const rounds of [12, 24]) {
     const s = newGame(0);
     s.workshop.active = true;
-    advance(s, 15000);
+    advance(s, 30000);
     assert.equal(claimFirstAmmoTask(s).ok, true);
     markTipSeen(s, 'step1_first_batch');
     s.ammo.pistol1 = rounds - 12;
@@ -133,48 +136,52 @@ test('首批手动售空或手枪配套调到两夹，缺原料时先引导单�
     assert.equal(s.workshop.layout['2,1']!.autoSellAmmo, false);
     advance(s, 15000);
     assert.ok(s.ammo.pistol1 >= rounds);
-    assert.equal(guideCue(s, ui)?.target, '[data-press-auto-sell="2,1"]');
+    assert.equal(guideCue(s, ui)?.target, '[data-act="recruit"]');
   }
 });
 
 import { nextBuild } from '../src/ui/guidedTour.ts';
 import { placeWorkshopCell, undoWorkshopLayout, expandWorkshopGrid, rotateWorkshopCell } from '../src/core/workshopGrid.ts';
 
-test('空舱逐格手铺，中途读档和撤销后都能接续，接通前没有产弹或发奖', () => {
+test('空舱自由布线含图示引导，中途读档和撤销后均可继续，接通前没有产弹或发奖', () => {
   let s = newGame(0);
   s.workshop.layout = {};
   s.workshop.active = true;
   markTipSeen(s,'tour_started');
   markTipSeen(s,'tour_build');
   const ui = {tab:'workshop',room:'line',selected:null,tile:'',dispatch:null};
-  for (const id of ['0,3','0,2','0,1','1,1','2,1','3,1','4,1']) {
+  // V0.1.9: nextBuild 恒返回 undefined，不锁定格位、不代摆或自动转向；引导附带真实格图示
+  assert.equal(nextBuild(s), undefined);
+  const startCue = guideCue(s, ui);
+  assert.equal(startCue?.target, '[data-k="ws-board"]');
+  assert.ok(startCue?.diagramHtml?.includes('tour-wiring-diagram'));
+  const starterCells = [
+    ['0,3', 'source', 3], ['0,2', 'belt', 3], ['0,1', 'loader', 0],
+    ['1,1', 'belt', 0], ['2,1', 'press', 0], ['3,1', 'belt', 0], ['4,1', 'bin', 0],
+  ] as const;
+  for (const [id, type, dir] of starterCells) {
     s = deserialize(serialize(s));
     advance(s, 12000);
     assert.equal(s.money, 0);
     assert.equal(s.ammo.pistol1, 0);
-    assert.equal(guideCue(s,ui)?.slot, id);
-    const piece = nextBuild(s)!;
-    assert.equal(guideCue(s,{...ui,picker:id})?.target,`[data-ws-quick-place="${piece.cell.type}"]`);
-    assert.equal(s.workshop.layout[id],undefined);
-    assert.ok(placeWorkshopCell(s,id,piece.cell.type,piece.cell.dir).ok);
+    assert.equal(nextBuild(s), undefined);
+    assert.ok(placeWorkshopCell(s, id, type, dir).ok);
   }
-  assert.equal(nextBuild(s),undefined);
   assert.ok(undoWorkshopLayout(s).ok);
-  assert.equal(nextBuild(s)?.id,'4,1');
-  assert.ok(placeWorkshopCell(s,'4,1','bin',0).ok);
-  assert.ok(rotateWorkshopCell(s,'0,2',0).ok);
-  assert.equal(nextBuild(s)?.fix,'rotate');
-  assert.ok(rotateWorkshopCell(s,'0,2',3).ok);
-  advance(s,12000);
-  assert.equal(s.ammo.pistol1,12);
-  assert.equal(s.money,0);
-  assert.equal(s.flags.firstAmmoTaskCompleted,true);
-  assert.equal(s.flags.firstAmmoTaskPaid,false);
-  markTipSeen(s,'tour_inspected');
-  assert.equal(guideCue(deserialize(serialize(s)),ui)?.target,'[data-act="open-tasks"]');
-  assert.equal(claimFirstAmmoTask(s).ok,true);
-  assert.equal(s.money,40);
-  assert.equal(guideCue(deserialize(serialize(s)),ui)?.target,'[data-act="guide-first"]');
+  assert.ok(placeWorkshopCell(s, '4,1', 'bin', 0).ok);
+  assert.ok(rotateWorkshopCell(s, '0,2', 0).ok);
+  assert.equal(guideCue(s, ui)?.target, '[data-k="ws-board"]');
+  assert.ok(rotateWorkshopCell(s, '0,2', 3).ok);
+  advance(s, 30000);
+  assert.equal(s.ammo.pistol1, 36);
+  assert.equal(s.money, 0);
+  assert.equal(s.flags.firstAmmoTaskCompleted, true);
+  assert.equal(s.flags.firstAmmoTaskPaid, false);
+  markTipSeen(s, 'tour_inspected');
+  assert.equal(guideCue(deserialize(serialize(s)), ui)?.target, '[data-act="open-tasks"]');
+  assert.equal(claimFirstAmmoTask(s).ok, true);
+  assert.equal(s.money, 40);
+  assert.equal(guideCue(deserialize(serialize(s)), ui)?.target, '[data-act="guide-first"]');
 });
 
 test('首航先选人后配装，缺弹时返回补给，出征确认由可用库存决定', () => {
@@ -204,7 +211,7 @@ test('每级扩舱保留设备、方向和库存，旧版稍后提示不阻止�
     assert.ok(expandWorkshopGrid(s).ok);
     assert.deepEqual([s.workshop.cols,s.workshop.rows],[cols,rows]);
     assert.deepEqual(s.workshop.layout,original);
-    assert.equal(s.materials,2);
+    assert.equal(s.materials,6);
     // V0.1.1：结束引导前须先实际打开任务框查看下一步目标（独立 postExpandTaskSeen 标志）
     assert.equal(guideCue(s,ui)?.target,'[data-act="open-tasks"]');
     s.flags.postExpandTaskSeen = true;

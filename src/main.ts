@@ -1957,7 +1957,15 @@ function marketView(s: GameState): string {
       </div>
       ${
         !wb.researched
-          ? `<div class="row"><button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}${pulseCls('wb-research')}" ${researchBlock ? 'disabled' : ''}>研究整备台（图纸×1 + ${WORKBENCH.researchMoneyCost} 金）</button>${s.workbenchBlueprint < 1 ? '<button data-act="go-wreck" class="btn-primary">去探索探索残骸</button>' : ''}${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}</div>`
+          ? `<div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+              <span class="${s.workbenchBlueprint >= WORKBENCH.researchBlueprintCost ? 'ok' : 'warn'}">整备台图纸 <b>${s.workbenchBlueprint}/${WORKBENCH.researchBlueprintCost}</b>${s.workbenchBlueprint >= WORKBENCH.researchBlueprintCost ? ' ✓' : ''}</span>
+              <span class="${s.money >= WORKBENCH.researchMoneyCost ? 'ok' : 'warn'}">金币 <b>${s.money}/${WORKBENCH.researchMoneyCost}</b>${s.money >= WORKBENCH.researchMoneyCost ? ' ✓' : ''}</span>
+              ${
+                s.workbenchBlueprint < WORKBENCH.researchBlueprintCost
+                  ? `<button data-act="go-wreck" class="btn-primary${pulseCls('wb-research')}">去探索找图纸</button>`
+                  : `<button data-act="wb-research" class="${researchBlock ? '' : 'btn-primary'}${pulseCls('wb-research')}" ${researchBlock ? 'disabled' : ''}>研究整备台</button>${researchBlock ? `<span class="muted">${esc(researchBlock)}</span>` : ''}`
+              }
+            </div>`
           : !wb.deployed
             ? `<div class="row"><button data-act="wb-deploy" class="${deployBlock ? '' : 'btn-primary'}${pulseCls('wb-deploy')}" ${deployBlock ? 'disabled' : ''}>部署整备台（设备零件×${WORKBENCH.deployDevicePartsCost}）</button>${deployBlock ? `<span class="muted">${esc(deployBlock)}</span>` : ''}</div>`
             : `<div class="wb-card">

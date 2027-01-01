@@ -95,8 +95,9 @@ test('SD-8084068042 #4b: 技师独岗装料时收支抽屉显式显示「实际 
 
   const viewsSrc = readFileSync(new URL('../src/ui/v17Views.ts', import.meta.url), 'utf8');
   assert.match(viewsSrc, /snap\.overlapSlots > 0 \|\| snap\.coreSoloLoaderId/);
-  assert.match(viewsSrc, /实际 \$\{snap\.totalStaffAssigned\} 人 · 覆盖 \$\{snap\.coveredSlots\} 岗/);
-  assert.match(viewsSrc, /data-k="drawer-core-solo"/);
+  assert.match(viewsSrc, /工坊 \$\{snap\.totalStaffAssigned\} 人 · \$\{snap\.coveredSlots\} 岗/);
+  assert.match(viewsSrc, /核心技师 ×1 · 免薪/);
+  assert.match(viewsSrc, /核心技师独岗装料/);
 });
 
 test('SD-8084068042 #2a: 东直达与南绕行汇入同一加工台时，单批只走东路仅标东口 1/3', () => {

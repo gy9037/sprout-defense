@@ -17,7 +17,7 @@ test('SD-8140976277: 既有奖励种类与数量源自配置，无奖励任务�
   const first = board.items.find((it) => it.id === 'first_ammo');
   assert.ok(first);
   assert.equal(first.rewardText, `+${ECONOMY.firstAmmoTaskReward} 金`);
-  assert.equal(first.rewardLabel, `奖励：金币 +${ECONOMY.firstAmmoTaskReward}`);
+  assert.equal(first.rewardLabel, `+${ECONOMY.firstAmmoTaskReward} 金`);
   assert.equal(first.rewardNoneText, undefined);
   assert.equal(first.claimedRecordText, undefined);
 

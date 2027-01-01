@@ -5033,3 +5033,6 @@ body > h1 {
   color: #f6b26b;
   font-weight: 600;
 }
+
+.tour-diagram { margin: 8px 0 6px; padding: 6px; border-radius: 7px; background: rgba(10, 22, 30, 0.72); border: 1px solid rgba(255, 200, 121, 0.28); }
+.tour-diagram svg { display: block; width: 100%; height: auto; }

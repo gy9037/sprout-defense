@@ -113,7 +113,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '完成首笔售弹',
       desc: '在黑市手动出售整批弹药，或开启加工台自动卖弹并完成首笔交易。',
       status: statusOf('first_sale'),
-      
+      rewardNoneText: soldAnyRecorded ? '无额外任务奖励（交易时收入已到账）' : '无额外任务奖励',
       ctaLabel: soldAnyRecorded ? undefined : '去黑市卖弹',
       ctaAct: soldAnyRecorded ? undefined : 'go-market',
     },
@@ -122,7 +122,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '带回整备台图纸',
       desc: '先在整备台查看所需图纸与金币缺口，再前往探索「近海漂浮残骸」搜寻带回。',
       status: statusOf('wreck_blueprint'),
-      
+      rewardNoneText: hasBlueprintOrBeyond ? '无额外任务奖励（打捞所得返航结算时已入库）' : '无额外任务奖励',
       ctaLabel: hasBlueprintOrBeyond ? undefined : s.expedition ? '查看航程' : '去整备台看缺口',
       ctaAct: hasBlueprintOrBeyond ? undefined : s.expedition ? 'go-voyage' : 'go-workbench',
     },
@@ -131,7 +131,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '研究并部署整备台',
       desc: '使用图纸研究整备台，再消耗设备零件完成部署，机械师升至Ⅱ级并解锁免费扩舱。',
       status: statusOf('bench_deploy'),
-      
+      rewardNoneText: '无额外任务奖励',
       ctaLabel: benchDeployed ? undefined : '前往整备台',
       ctaAct: benchDeployed ? undefined : 'go-workbench',
     },
@@ -140,7 +140,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '修复首把 AK-47',
       desc: '在整备台拆解多余损坏武器取得枪械零件，再修复待修 AK-47 入库。',
       status: statusOf('repair_rifle'),
-      
+      rewardNoneText: '无额外任务奖励',
       ctaLabel: rifleRepaired ? undefined : '前往整备台',
       ctaAct: rifleRepaired ? undefined : 'go-workbench',
     },
@@ -149,7 +149,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '首次免费扩舱',
       desc: `机械师Ⅱ级可免费将生产间扩建至 ${Math.max(8, wsCap.cols)}×${Math.max(4, wsCap.rows)} 格，原设备与产线完整保留。`,
       status: statusOf('first_expand'),
-      
+      rewardNoneText: '无额外任务奖励',
       ctaLabel: expanded ? undefined : '去生产间扩舱',
       ctaAct: expanded ? undefined : 'go-production',
     },
@@ -158,7 +158,7 @@ export function evaluateTaskBoard(s: GameState): TaskBoardState {
       title: '占领首个近海据点',
       desc: '前往探索挑战沿岸回收场等资源据点，占领后开启每分钟免费补给。',
       status: statusOf('first_outpost'),
-      
+      rewardNoneText: '无额外任务奖励',
       ctaLabel: hasOutpost ? undefined : '前往探索',
       ctaAct: hasOutpost ? undefined : 'go-salvage',
     },

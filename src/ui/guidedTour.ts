@@ -24,6 +24,7 @@ interface Cue {
   phase: string;
   title: string;
   body: string;
+  diagramHtml?: string;
   action?: 'first' | 'return';
   slot?: string;
   ready?: boolean;
@@ -31,15 +32,48 @@ interface Cue {
 
 // 新档使用随船设备，按物流方向逐格安装。只读蓝图，不向存档复制整条产线。
 export const starterLine = Object.entries(createDefaultWorkshopGrid().layout);
-const _buildTips = [
-  '随船的原料放在这里。从菜单选原料架，不花金币。',
-  '箭头朝上，把原料送到上一格。',
-  '装料台把原料装入弹壳，出口朝右。',
-  '向右铺一段带子，把半成品送到加工台。',
-  '核心技师在这里把装好的弹壳压成手枪弹。',
-  '向右接出成品。还差一个收货箱才能入库。',
-  '接住成品，连通后产线自动开工。'
-];
+
+const WIRING_DIAGRAM_HTML = `<div class="tour-diagram" data-k="tour-wiring-diagram" role="img" aria-label="产线示意：原料架、输送带、装料台、输送带、加工台、输送带、收货箱，每条输送带占 1 格且箭头指向下一格">
+  <svg viewBox="0 0 288 76" width="100%" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="td-arr" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+        <path d="M1 1L6 4L1 7" fill="none" stroke="#ffc879" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </marker>
+    </defs>
+    <!-- 7 real grid cells: 4 machines + 3 belts -->
+    <g font-family="system-ui, sans-serif" text-anchor="middle">
+      <rect x="2" y="8" width="38" height="38" rx="5" fill="#1e3a48" stroke="#6aa6c2" stroke-width="1.2"/>
+      <text x="21" y="25" fill="#e8f5fa" font-size="9" font-weight="700">原料</text>
+      <text x="21" y="37" fill="#9cc3d4" font-size="8">架</text>
+
+      <rect x="43" y="11" width="32" height="32" rx="4" fill="#2b2f24" stroke="#d4aa5a" stroke-dasharray="3 2" stroke-width="1.1"/>
+      <line x1="49" y1="27" x2="67" y2="27" stroke="#ffc879" stroke-width="2" marker-end="url(#td-arr)"/>
+      <text x="59" y="55" fill="#ffd891" font-size="8">带·1格</text>
+
+      <rect x="78" y="8" width="38" height="38" rx="5" fill="#1f3d35" stroke="#69c4a3" stroke-width="1.2"/>
+      <text x="97" y="25" fill="#e8faf3" font-size="9" font-weight="700">装料</text>
+      <text x="97" y="37" fill="#98d9c0" font-size="8">台</text>
+
+      <rect x="119" y="11" width="32" height="32" rx="4" fill="#2b2f24" stroke="#d4aa5a" stroke-dasharray="3 2" stroke-width="1.1"/>
+      <line x1="125" y1="27" x2="143" y2="27" stroke="#ffc879" stroke-width="2" marker-end="url(#td-arr)"/>
+      <text x="135" y="55" fill="#ffd891" font-size="8">带·1格</text>
+
+      <rect x="154" y="8" width="38" height="38" rx="5" fill="#3a2f22" stroke="#e2a656" stroke-width="1.2"/>
+      <text x="173" y="25" fill="#fff4e0" font-size="9" font-weight="700">加工</text>
+      <text x="173" y="37" fill="#e7c38a" font-size="8">台</text>
+
+      <rect x="195" y="11" width="32" height="32" rx="4" fill="#2b2f24" stroke="#d4aa5a" stroke-dasharray="3 2" stroke-width="1.1"/>
+      <line x1="201" y1="27" x2="219" y2="27" stroke="#ffc879" stroke-width="2" marker-end="url(#td-arr)"/>
+      <text x="211" y="55" fill="#ffd891" font-size="8">带·1格</text>
+
+      <rect x="230" y="8" width="38" height="38" rx="5" fill="#2d3448" stroke="#8aa8e2" stroke-width="1.2"/>
+      <text x="249" y="25" fill="#edf2ff" font-size="9" font-weight="700">收货</text>
+      <text x="249" y="37" fill="#adc0ea" font-size="8">箱</text>
+
+      <text x="144" y="70" fill="#c8d9e0" font-size="8.5">每格放 1 台设备或 1 条带子 · 箭头须指向下一格 · 右键/R 旋转</text>
+    </g>
+  </svg>
+</div>`;
 
 export interface BuildGuideStep {
   id: string;
@@ -341,10 +375,11 @@ export function guideCue(s: GameState, ui: Location): Cue | null {
         phase: phase1,
         title: '自由布线：原料架 → 装料台 → 加工台 → 收货箱',
         body: `点击任意空格选择设备，右键或按 R 旋转出口方向，用输送带连接各设备（输送带占 1 格且箭头须指向下一格）。当前连通状态：${diag.hint}`,
+        diagramHtml: WIRING_DIAGRAM_HTML,
       };
     }
     const first = presses.find(([id]) => diag.connectedPressIds.includes(id)) ?? presses[0];
-    if (!first) return { target: '[data-k="ws-board"]', phase: phase1, title: '先放置加工台', body: '点击空格放置加工台，并用输送带按箭头方向连接装料台与收货箱。' };
+    if (!first) return { target: '[data-k="ws-board"]', phase: phase1, title: '先放置加工台', body: '点击空格放置加工台，并用输送带按箭头方向连接装料台与收货箱。', diagramHtml: WIRING_DIAGRAM_HTML };
     const press = `[data-ws-cell="${first[0]}"]`;
     return {
       target: ui.selected && s.workshop.layout[ui.selected]?.type === 'press' ? '[data-k="ws-cell-popover"]' : press,
@@ -404,7 +439,7 @@ export function guideHtml(cue: Cue): string {
   return `<div class="tour-shade" aria-hidden="true" hidden></div>
   <aside class="tour" data-k="coachmark" aria-label="新手引导">
     <div><span>${cue.phase}</span><button data-act="guide-skip">跳过引导</button></div>
-    <strong>${cue.title}</strong><p>${cue.body}</p>
+    <strong>${cue.title}</strong>${cue.diagramHtml ?? ''}<p>${cue.body}</p>
   </aside>`;
 }
 
